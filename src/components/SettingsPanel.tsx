@@ -2999,6 +2999,7 @@ function BackupSection() {
 }
 
 // ---------- 词典与查词（v32，D31；v48.70/D114 由「词典/下载」改名）----------
+const DICT_LOCAL_IMPORT_ID = "__local_import__"; // 与主进程 dict:importFile 的进度通道 id 一致
 function DictSection() {
   const T = useT();
   const [mode, setMode] = useState<"local" | "online" | "auto">("auto");
@@ -3009,6 +3010,7 @@ function DictSection() {
   const [progress, setProgress] = useState<Record<string, { progress: number; state: string; count?: number }>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [importName, setImportName] = useState<string | null>(null);
 
   useEffect(() => {
     settingsStore.get<string>("app", "dictMode", "auto").then((v) => {
@@ -3024,7 +3026,7 @@ function DictSection() {
     settingsStore.get<boolean>("app", "dictAutoSpeak", true).then((v) => setAutoSpeak(!!v));
     refreshSources();
     const off = window.dictAPI?.onDownloadProgress((msg) => {
-      setProgress((p) => ({ ...p, [msg.id]: { progress: msg.progress, state: msg.state } }));
+      setProgress((p) => ({ ...p, [msg.id]: { progress: msg.progress, state: msg.state, count: msg.count } }));
       if (msg.state === "done" || msg.state === "done-capped") {
         setBusy(null);
         setNotice(
@@ -3077,7 +3079,7 @@ function DictSection() {
     setNotice(null);
     setProgress((p) => ({ ...p, [item.id]: { progress: 0, state: "downloading" } }));
     try {
-      await window.dictAPI.download({ id: item.id, url: item.url, mirrorUrl: item.mirrorUrl, format: item.format, name: item.name });
+      await window.dictAPI.download({ id: item.id, url: item.url, mirrorUrl: item.mirrorUrl, format: item.format, name: item.name, estBytes: item.estBytes });
     } catch (err) {
       setBusy(null);
       setProgress((p) => ({ ...p, [item.id]: { progress: 0, state: "error" } }));
@@ -3086,18 +3088,31 @@ function DictSection() {
   }
 
   async function importLocal() {
-    if (!window.dictAPI) return;
+    if (!window.dictAPI || busy) return;
     const picked = await window.dictAPI.pickFile();
     if (!picked) return;
     setNotice(null);
+    setBusy(DICT_LOCAL_IMPORT_ID);
+    setImportName(picked.name);
+    setProgress((p) => ({ ...p, [DICT_LOCAL_IMPORT_ID]: { progress: 0, state: "parsing", count: 0 } }));
     try {
       const r = await window.dictAPI.importFile(picked.path);
       setNotice(r ? T("已导入「{name}」（{n} 词条），可在阅读器选中查词", { name: r.name, n: r.count }) : T("导入取消"));
       refreshSources();
     } catch (err) {
       setNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+      setImportName(null);
+      setProgress((p) => {
+        const next = { ...p };
+        delete next[DICT_LOCAL_IMPORT_ID];
+        return next;
+      });
     }
   }
+
+  const imp = progress[DICT_LOCAL_IMPORT_ID];
 
   return (
     <SettingsSection id="sec-dict" title={T("词典与查词")}>
@@ -3170,8 +3185,17 @@ function DictSection() {
         );
       })}
       <div className="settings-row">
-        <button className="btn btn-outline btn-sm" onClick={importLocal}>{T("本地导入词典文件…")}</button>
+        <button className="btn btn-outline btn-sm" disabled={!!busy} onClick={importLocal}>{T("本地导入词典文件…")}</button>
       </div>
+      {importName && (
+        <p className="form-hint" data-testid="dict-import-progress">
+          {imp?.state === "indexing"
+            ? T("正在导入「{name}」并建索引… 已 {n} 词条（期间界面可能变慢）", { name: importName, n: imp?.count ?? 0 })
+            : (imp?.count ?? 0) > 0
+              ? T("正在导入「{name}」… 已扫描 {n} 行", { name: importName, n: imp?.count ?? 0 })
+              : T("正在导入「{name}」…（大词典约需 1–3 分钟）", { name: importName })}
+        </p>
+      )}
 
       {sources.length > 0 && (
         <>

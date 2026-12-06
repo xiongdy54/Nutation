@@ -128,6 +128,8 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
   // v48.39（D79）：多段选择按手势全程判定修饰键——壳层要在拖选起手采样修饰位，故 pointerdown 一并中继
   const pointerDownHandlers = new Set<(pos: ContentPointerDownInfo) => void>();
   const imageHandlers = new Set<(image: ReaderImageRef) => void>();
+  // v49.181 / D351：Ctrl/Cmd+滚轮与触控板捏合——原始 wheel 载荷交给壳层换算缩放步进
+  const zoomHandlers = new Set<(info: { deltaY: number; deltaMode?: number; ctrlKey?: boolean; metaKey?: boolean }) => void>();
   let appearance: ReaderAppearance | null = null;
   let darkFilterOn = false;
   // v48.23（D61 §6.8-11）：多段选择高亮——PDF 的选区在宿主文档里，::highlight(multi-select)
@@ -475,6 +477,18 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
       h({ x: ev.clientX, y: ev.clientY, ctrlKey: ev.ctrlKey, altKey: ev.altKey, shiftKey: ev.shiftKey, metaKey: ev.metaKey })
     );
   });
+  // v49.181 / D351：Ctrl/Cmd+滚轮与触控板捏合＝缩放，不再交给滚动容器。
+  // 捕获相位 + passive:false：必须在 PDF.js 的滚动处理前 preventDefault；
+  // 只改缩放，不改变普通滚轮的纵向滚动语义。
+  const onZoomWheel = (ev: WheelEvent) => {
+    if (!(ev.ctrlKey || ev.metaKey)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    zoomHandlers.forEach((h) =>
+      h({ deltaY: ev.deltaY, deltaMode: ev.deltaMode, ctrlKey: ev.ctrlKey, metaKey: ev.metaKey })
+    );
+  };
+  container.addEventListener("wheel", onZoomWheel, { passive: false, capture: true });
   // 链接：annotation 层 <a> 点击拦截（外链走系统浏览器，内链按 dest 跳页）
   viewerEl.addEventListener("click", (ev: MouseEvent) => {
     const target = ev.target as HTMLElement | null;
@@ -905,6 +919,17 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
       return true;
     },
 
+    // v49.181 / D351：从 fit 模式接续 Ctrl+滚轮——page-width/page-fit 也按当前 currentScale 折算。
+    getZoomPercent() {
+      if (!doc) return null;
+      try {
+        const scale = viewer.currentScale;
+        return typeof scale === "number" && Number.isFinite(scale) && scale > 0 ? Math.round(scale * 100) : null;
+      } catch {
+        return null;
+      }
+    },
+
     destroy() {
       destroyed = true;
       // 高亮注册在宿主文档上，销毁内核时一并撤掉（否则残影跟着下一个内核）
@@ -913,6 +938,7 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
       container.removeEventListener("mousemove", onMarkMove);
       container.removeEventListener("mouseleave", onMarkLeave);
       container.removeEventListener("click", onMarkClick, true);
+      container.removeEventListener("wheel", onZoomWheel, { capture: true });
       container.removeEventListener("scroll", syncMarks);
       container.removeEventListener("scroll", onScrollTick);
       scrollHandlers.clear();
@@ -945,6 +971,7 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
         : event === "imageClick" ? imageHandlers
         : event === "markHover" ? markHoverHandlers
         : event === "markClick" ? markClickHandlers
+        : event === "zoomGesture" ? zoomHandlers
         : null;
       if (!set) throw new Error(`未知事件: ${event}`);
       set.add(handler as never);

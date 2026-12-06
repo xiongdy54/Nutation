@@ -10,6 +10,89 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.15",
+    date: "2026-12-06",
+    items: [
+      {
+        kind: "new",
+        text: {
+          zh: "书架支持从系统文件管理器或桌面直接拖入文件导入。",
+          en: "You can now drag files from your file manager or desktop directly onto the shelf to import them."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "阅读页新增快速缩放：按住 Ctrl（Mac 为 ⌘）滚动鼠标滚轮，或在触控板上双指捏合、张开，即可按百分比放大、缩小正文；也可以使用 Ctrl/⌘ + = 放大、Ctrl/⌘ + - 缩小、Ctrl/⌘ + 0 恢复 100%。PDF 与 EPUB 等重排格式现在使用同一套百分比缩放：文字与图片整体按比例放大，滚动模式下版心随之变宽；分页模式保持页面尺寸并自动重算页数。缩放比例会记住。",
+          en: "Quick zoom in the reader: hold Ctrl (⌘ on Mac) and scroll the mouse wheel, or pinch on the trackpad, to zoom the page content by percentage. You can also press Ctrl/⌘ + = to zoom in, Ctrl/⌘ + - to zoom out, and Ctrl/⌘ + 0 to reset to 100%. PDFs and reflowable formats such as EPUB now share the same percentage zoom: text and images scale together, the reading column widens in scrolled mode, and pagination keeps the page size while recalculating the page count. The zoom level is remembered."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "结构全景支持纯键盘缩放：Ctrl/⌘ + 加号放大、Ctrl/⌘ + 减号缩小、Ctrl/⌘ + 0 回到 100%，焦点不在画布上时同样可用。",
+          en: "The structure overview now supports keyboard zoom: Ctrl/⌘ + plus to zoom in, Ctrl/⌘ + minus to zoom out, and Ctrl/⌘ + 0 to reset to 100%, even when the canvas is not focused."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "阅读 PDF 时，随文结构不再绘制连接正文与右侧结构图的彩带（PDF 的正文定位尚不稳定，彩带容易与段落错位）；现在只保留右侧结构图，正文保持干净。其他格式的彩带样式不变",
+          en: "When reading a PDF, the inline structure no longer draws the colored ribbons between the body text and the structure diagram on the right (PDF paragraph positioning is not yet stable, so the ribbons often drift out of alignment); only the structure diagram is kept, leaving the body text clean. Ribbons in other formats are unchanged"
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "优化阅读器与摘录页左侧边栏的展开、收起及固定动效：切换过程更加顺滑不卡顿，瑞士皮肤改为左右滑入滑出，悬停展开后点击固定也不再先收起重开",
+          en: "Smoother expand, collapse, and pin animations for the left sidebar in the reader and excerpt views: transitions stay responsive without stutter, the Swiss theme slides smoothly in and out, and pinning while already open on hover no longer collapses and reopens first"
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "优化右侧制卡台面板开合、图片遮挡工具切换滑块及各处进度条的过渡动效：切换与推拉过程更加顺滑流畅，减少界面卡顿",
+          en: "Smoother animations when opening or closing the card creation dock, switching tools in the image occlusion editor, and updating progress bars across views, reducing visual stutter"
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "顶栏除按钮外的所有空白区域现在都可以按住拖动窗口，修复「数据」页签右侧空白无法拖动的问题；英文版等较长页签在展开制卡台时也不再与标题重叠或遮挡点击",
+          en: "All blank non-button areas of the top bar can now be dragged to move the window, fixing the dead zone to the right of the Stats tab; longer tab labels (such as in English) no longer collide with the title or block clicks when the card workbench is open"
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复书架上的无封面材料在书名或作者名很长时，封面被文字撑宽、挤压到旁边书卡的问题；现在书名与作者名都会收在卡片内显示，过长的作者名单行省略",
+          en: "Fixed coverless book cards on the shelf being stretched wider by long titles or author names and overlapping neighboring cards; titles and authors now stay within the card, with long author names truncated on one line"
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复书架在「手动顺序」下重命名时，在书名输入框里拖动选择文字会误把整张书卡拖走、文字无法选中的问题；现在改名时可以正常拖选文字，退出改名后仍可拖拽调整书籍顺序",
+          en: "Fixed an issue on the shelf in Manual order where dragging to select text in the rename field could drag the whole book card instead; text selection now works normally while renaming, and you can still drag to reorder books after renaming"
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "导入本地词典文件后立即显示「正在导入…」提示，并实时更新已扫描行数和已建索引词条数",
+          en: "Importing a local dictionary file now immediately shows an “Importing…” notice with live scanned-line and indexed-entry counts"
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复「本地导入词典文件…」在 Windows 上只能选择文件夹、选不中词典压缩包的问题；现在可以直接选中下载好的 .zip 导入（无需解压），也支持 .db、.csv 等文件",
+          en: "Fixed the local dictionary import on Windows only allowing folder selection, which made downloaded dictionary archives impossible to pick; you can now select the .zip directly (no unzipping needed), along with .db, .csv, and other files"
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.14",
     date: "2026-11-28",
     summary: {

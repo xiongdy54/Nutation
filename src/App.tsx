@@ -11,6 +11,7 @@ import CardBrowser from "./components/CardBrowser";
 import PasteMaterialModal from "./components/PasteMaterialModal";
 // 选单「导入文件」的进度/报告模态（挂载即开文件选择器）
 import ImportFilesModal from "./components/ImportFilesModal";
+import type { PickedFile } from "./lib/importRouter";
 import type { ThemeMode } from "./components/SettingsPanel";
 // v49.66（D237）：设置面板（全部设置分区，~0.1MB）按需装载——点开齿轮才解析；首开 Suspense 回落为空一帧，
 // 面板自身的入场动效照常播放（不是跨视图切换，不经 View Transitions 快照）
@@ -54,7 +55,14 @@ import { loadLocale, useT, t } from "./lib/i18n";
 import { useFlash } from "./lib/useFlash";
 import { dayLabel } from "./lib/shelf";
 import { useThemePlugin } from "./lib/themePlugins";
-import { WB_STATE_EVENT, getLastWorkbenchOpen, requestWorkbenchToggle, type WorkbenchState } from "./lib/workbenchLayout";
+import {
+  WB_STATE_EVENT,
+  discardPendingDockShift,
+  getLastWorkbenchOpen,
+  registerDockHost,
+  requestWorkbenchToggle,
+  type WorkbenchState
+} from "./lib/workbenchLayout";
 
 declare global {
   interface Window {
@@ -200,6 +208,13 @@ export default function App() {
     window.addEventListener(WB_STATE_EVENT, on);
     return () => window.removeEventListener(WB_STATE_EVENT, on);
   }, []);
+  // D347：顶栏标题（.topbar-title）随制卡台页内开合做 FLIP 平移（左缘对齐）
+  const topTitleRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    return registerDockHost({
+      capture: () => (topTitleRef.current ? [{ el: topTitleRef.current, anchor: "left" }] : [])
+    });
+  }, []);
   // D123：独立制卡台窗口建卡后，主窗口各页刷新
   useEffect(() => window.windowAPI?.onCardsChanged?.(() => eventBus.emit("cards/changed")), []);
   // v36（M8-A）：添加材料模态提升到 App 级——书架入口与全局快捷键共用；且快捷键呼出时
@@ -208,6 +223,18 @@ export default function App() {
   // Ctrl+Alt+N（直达粘贴编辑器）走 pasteOpen；选单「导入文件」项走 importOpen。
   const [pasteOpen, setPasteOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  // v49.182 / D354：拖入书架的文件直接交给导入模态（initialFiles）；seq 让连续拖入重挂模态
+  const [importFiles, setImportFiles] = useState<PickedFile[] | null>(null);
+  const [importSeq, setImportSeq] = useState(0);
+  const openImportFiles = useCallback(() => {
+    setImportFiles(null);
+    setImportOpen(true);
+  }, []);
+  const openDroppedFiles = useCallback((files: PickedFile[]) => {
+    setImportFiles(files);
+    setImportSeq((n) => n + 1);
+    setImportOpen(true);
+  }, []);
   /* v48.15 / D51：顶栏「书架」被点时自增——已在书架时点它也要能退出文件夹回顶层（Bookshelf 的第二条出路） */
   const [shelfTopTick, setShelfTopTick] = useState(0);
   const [view, setView] = useState<View>({ name: "shelf" });
@@ -528,6 +555,7 @@ export default function App() {
     const dir = viewDirOf(cur, nextView);
     if (typeof host.startViewTransition !== "function") {
       // 降级（§5.1）：不写 dataset，瞬时切换，方向动效自然不在场
+      discardPendingDockShift();
       setView(nextView);
       viewRef.current = nextView; // LOW-1：镜像同步推进（同帧双 changeView 不读旧值）
       return;
@@ -546,6 +574,8 @@ export default function App() {
     if (vtWb) root.dataset.vtWb = vtWb;
     else delete root.dataset.vtWb;
     delete root.dataset.wbAnim;
+    // D347：切页前立即复位未完成或待消费的页内 FLIP 平移，避免半途 transform 落入旧页快照
+    discardPendingDockShift();
     const gen = ++vtGenRef.current;
     const clearVtMarkers = () => {
       if (vtGenRef.current !== gen) return; // 已被更新的过渡接管，其清理负责删除
@@ -892,8 +922,9 @@ export default function App() {
     mainContent = (
       <Bookshelf
         onOpenBook={openBook}
-        onImportFiles={() => setImportOpen(true)}
+        onImportFiles={openImportFiles}
         onPasteMaterial={() => setPasteOpen(true)}
+        onImportDropped={openDroppedFiles}
         topLevelSignal={shelfTopTick}
       />
     );
@@ -935,7 +966,7 @@ export default function App() {
         </nav>
         {/* D219：标题＋右控占顶栏右半网格列（.topbar-half）——标题 hairline 左缘恒钉窗口中点，与详情面板左缘同线 */}
         <div className="topbar-half">
-          {view.name !== "shelf" && <span className="topbar-title">{topTitle}</span>}
+          {view.name !== "shelf" && <span ref={topTitleRef} className="topbar-title">{topTitle}</span>}
           <div className="topbar-right">
             {/* D123：制卡台入口（手动制卡 / AI 制卡 / AI 解释同一模块）；快捷键只在悬停提示里。
                 D265（v49.99）：侧栏制卡台只出现在阅读上下文（阅读器 / 摘录复习），其余页面用 Ctrl+Alt+K 独立窗口 */}
@@ -992,7 +1023,13 @@ export default function App() {
         {changelog.notice}
         <BackgroundActivity onOpenMap={(documentId, mapId, resumeRunId) => void openMaterialMap(documentId, mapId, resumeRunId)} />
       </ToastStack>
-      {importOpen && <ImportFilesModal onClose={() => setImportOpen(false)} />}
+      {importOpen && (
+        <ImportFilesModal
+          key={importSeq}
+          initialFiles={importFiles ?? undefined}
+          onClose={() => { setImportOpen(false); setImportFiles(null); }}
+        />
+      )}
       {pasteOpen && (
         <PasteMaterialModal
           onSave={async (title, markdown, lang, destination) => {

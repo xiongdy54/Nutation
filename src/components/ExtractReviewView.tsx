@@ -27,7 +27,8 @@ import { extractSettings, fetchSessionQueue, type ExtractEngine, type Limits, ty
 import { useSelectionActions } from "../lib/useSelectionActions";
 // 审计 #14：短时提示的唯一计时面（一个 timer ref、显示前清上一条、卸载回收）
 import { useFlash } from "../lib/useFlash";
-import { WB_WIDTH } from "../lib/workbenchLayout";
+import { WB_WIDTH, registerDockHost } from "../lib/workbenchLayout";
+import { captureShift, playShift, type ShiftSnapshot, type ShiftTarget } from "../lib/railShift";
 // D248（T8）：摘录复习会话/呈现/结果埋点（落库动作本身由主进程 tap 记）
 import { track, newUuid7, getTrackConfig, setTrackContext } from "../lib/behavior/track";
 import { createAttention } from "../lib/behavior/attention";
@@ -587,6 +588,56 @@ export default function ExtractReviewView({ onJumpToDoc, bookItemIds, scopeLimit
   // 只有用户亲手点过开关/首次悬停之后才允许轨宽/面板位移做过渡；
   // 页面进入时的初始布局（含 loading 壳→正式布局）与挂载读到的固定态一律瞬时落位。
   const [railAnimate, setRailAnimate] = useState(false);
+  // v49.176 / D346：固定/取消固定的让位＝FLIP——主列 padding / 底栏 margin 一次落位，
+  // 居中内列（头带 / 卡面 / 底栏按钮列）各自从旧位置 transform 平移回终位（push 态才有位移；overlay 为 0）。
+  const pinShiftRef = useRef<{ snap: ShiftSnapshot; pin: boolean } | null>(null);
+  const setRailPinnedShifted = useCallback((pin: boolean) => {
+    if (railPinnedRef.current !== pin) {
+      const page = pageRef.current;
+      const q = (s: string) => page?.querySelector<HTMLElement>(s) ?? null;
+      pinShiftRef.current = {
+        snap: captureShift([q(".extract-page-head-inner"), q(".extract-face"), q(".stage-bar-inner")]),
+        pin
+      };
+    }
+    setRailPinned(pin);
+  }, []);
+  useLayoutEffect(() => {
+    const pending = pinShiftRef.current;
+    pinShiftRef.current = null;
+    if (!pending || pending.pin !== railPinned) return;
+    if (pending.pin) playShift(pending.snap);
+    else playShift(pending.snap, "--dur-peek-slide-out", "--ease-peek-slide-out");
+  }, [railPinned]);
+
+  // D347 / D348：制卡台页内开合 FLIP 让位——在 dockOpen 变更前捕获头带内列直接子元素
+  // （.extract-crumbs 走左缘锚定，防止窄窗收台过程态侵入固定开关区并回弹；其余可见子项走中心锚定）
+  // 以及卡面 / 底栏内列 / 空态；跨越 1040px 触发左栏 push↔overlay 同步切换时按净位移单次滑过。
+  useEffect(() => {
+    return registerDockHost({
+      capture: () => {
+        const page = pageRef.current;
+        if (!page) return [];
+        const targets: ShiftTarget[] = [];
+        const headInner = page.querySelector<HTMLElement>(".extract-page-head-inner");
+        if (headInner) {
+          for (const child of Array.from(headInner.children)) {
+            if (!(child instanceof HTMLElement)) continue;
+            if (!(child.getBoundingClientRect().width > 0)) continue;
+            targets.push({
+              el: child,
+              anchor: child.matches(".extract-crumbs") ? "left" : "center"
+            });
+          }
+        }
+        for (const sel of [".extract-face", ".stage-bar-inner", ".empty-state"]) {
+          const el = page.querySelector<HTMLElement>(sel);
+          if (el) targets.push({ el, anchor: "center" });
+        }
+        return targets;
+      }
+    });
+  }, []);
 
   // v49.106（D272）：固定模式跨重启记忆（与阅读器同一键；只在挂载读一次，脏值按 false）
   useEffect(() => {
@@ -695,23 +746,24 @@ export default function ExtractReviewView({ onJumpToDoc, bookItemIds, scopeLimit
   const toggleRailPinned = useCallback(() => {
     clearRailCloseTimer();
     if (railPinnedRef.current) {
+      // v49.176 / D346：取消固定＝面板滑出 + 内列回位（原单帧切换无动效）
       const pointerOnToggle = railToggleRef.current?.matches(":hover") ?? false;
-      setRailAnimate(false);
+      setRailAnimate(true);
       railSuppressedRef.current = pointerOnToggle;
       railHoverRef.current = pointerOnToggle;
       setRailPeek(false);
-      setRailPinned(false);
+      setRailPinnedShifted(false);
       void settingsStore.set("app", "sidebarPinned", false)
         .catch((err) => console.warn("[rail] 持久化 sidebarPinned=false 失败", err));
     } else {
       setRailAnimate(true);
       railSuppressedRef.current = false;
       setRailPeek(false);
-      setRailPinned(true);
+      setRailPinnedShifted(true);
       void settingsStore.set("app", "sidebarPinned", true)
         .catch((err) => console.warn("[rail] 持久化 sidebarPinned=true 失败", err));
     }
-  }, [clearRailCloseTimer]);
+  }, [clearRailCloseTimer, setRailPinnedShifted]);
 
   // 收起态让侧栏退出可聚焦树（淡出期间也不再接受键盘）；展开当帧解除。
   // 若收起时焦点正在面板内，把焦点送回开关钮（否则 inert 会把焦点丢到 body，Tab 从头开始）。
@@ -1199,7 +1251,7 @@ export default function ExtractReviewView({ onJumpToDoc, bookItemIds, scopeLimit
 
   if (!loaded) {
     return (
-      <div className="extract-page">
+      <div className="extract-page" ref={pageRef}>
         <div className="empty-state"><p className="empty-text">{T("加载中…")}</p></div>
       </div>
     );
@@ -1207,7 +1259,7 @@ export default function ExtractReviewView({ onJumpToDoc, bookItemIds, scopeLimit
 
   if (!current && !viewing) {
     return (
-      <div className="extract-page">
+      <div className="extract-page" ref={pageRef}>
         {/* D126：D88 §6.5 的 8px accent 预览方点退役——计数只留「数字 + 条待处理」（数字 mono 600，间距走既有 gap） */}
         <div className="review-count mono"><b>0</b> {T("条待处理")}</div>
         <div className="empty-state">

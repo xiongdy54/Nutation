@@ -35,6 +35,8 @@ export interface StructureFlowHostProps {
   documentId: string | null;
   title: string;
   open: boolean;
+  /** 阅读引擎（D350）：PDF 中隐藏段落高亮与彩带，只保留右侧结构列；缺省按 foliate 处理 */
+  engineKind?: "pdf" | "foliate";
   /** 结构全景正盖着正文（走关闭编排） */
   covered: boolean;
   /** 关闭方式：fade＝原有淡出编排；handoff＝结构全景交接（瞬时收起渲染层，复位延后） */
@@ -67,6 +69,63 @@ const FALLBACK_COLORS: FlowColors = {
 
 const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
 const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+
+function isCssOwnedAnimation(anim: Animation): boolean {
+  if (typeof CSSAnimation !== "undefined" && anim instanceof CSSAnimation) return true;
+  if (typeof CSSTransition !== "undefined" && anim instanceof CSSTransition) return true;
+  return "animationName" in anim || "transitionProperty" in anim;
+}
+
+/** D346/D347：扫描 viewportEl 向上至 .reader-wrap 的祖先（含 .reader-engine-col，跳过自带 CSS 过渡的
+ *  .flow-shift-target）以及 viewportEl 本身与 .reader-engine-host 上运行/待命的 WAAPI FLIP 动画。 */
+export function getActiveFlipAnimations(viewportEl: HTMLElement | null): Animation[] {
+  if (!viewportEl) return [];
+  const doc = viewportEl.ownerDocument;
+  const targets = new Set<Element>();
+  let cur: HTMLElement | null = viewportEl;
+  while (cur && cur !== doc?.body && cur !== doc?.documentElement) {
+    if (!cur.classList?.contains("flow-shift-target")) targets.add(cur);
+    if (cur.classList?.contains("reader-wrap")) break;
+    cur = cur.parentElement;
+  }
+  if (typeof viewportEl.querySelectorAll === "function") {
+    for (const host of Array.from(viewportEl.querySelectorAll<HTMLElement>(".reader-engine-host"))) {
+      if (!host.classList?.contains("flow-shift-target")) targets.add(host);
+    }
+  }
+  const out: Animation[] = [];
+  for (const el of targets) {
+    if (typeof el.getAnimations !== "function") continue;
+    for (const anim of el.getAnimations()) {
+      if (!anim || typeof anim !== "object" || isCssOwnedAnimation(anim)) continue;
+      const ps = anim.playState as string;
+      if (ps === "running" || ps === "pending" || (anim.pending && ps !== "finished" && ps !== "idle")) {
+        out.push(anim);
+      }
+    }
+  }
+  return out;
+}
+
+/** 等待活跃 WAAPI FLIP 全部落定并经过一帧（让合成器归零到终态后再采样几何）；
+ *  已过期时返回 false。无活跃动画时调用方应先判空走同步快路径。 */
+async function waitFlipSettled(
+  viewportEl: HTMLElement | null,
+  isStale?: () => boolean,
+): Promise<boolean> {
+  const seen = new WeakSet<Animation>();
+  for (;;) {
+    if (isStale?.()) return false;
+    const anims = getActiveFlipAnimations(viewportEl).filter((a) => !seen.has(a));
+    if (anims.length === 0) break;
+    for (const a of anims) seen.add(a);
+    await Promise.allSettled(anims.map((a) => Promise.resolve(a.finished)));
+    if (isStale?.()) return false;
+    await nextFrame();
+    if (isStale?.()) return false;
+  }
+  return !isStale?.();
+}
 
 function luminance(color: string): number {
   const m = /rgba?\(\s*(\d+)[^\d]+(\d+)[^\d]+(\d+)/.exec(color);
@@ -145,6 +204,8 @@ const EMPTY_LAYOUT = (): PatternLayout => ({ items: [], ports: [], prims: [], ex
 
 export default function StructureFlowHost(props: StructureFlowHostProps) {
   const { kernel, documentId, title, open, covered, scrolled, viewportEl, shiftEl, gutterEl, onClose, onOpenInMap } = props;
+  /** D350：PDF 正文定位不稳 → 不画段落高亮 / Sankey 彩带，只留右侧结构列 */
+  const hideRibbons = props.engineKind === "pdf";
   const T = useT();
   const active = open && !covered && !!viewportEl;
   const data = useStructureFlow(kernel, documentId, title, active, { paged: !scrolled });
@@ -175,6 +236,11 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
   const geoShiftRef = useRef(0);
   const sigRef = useRef("");
   const ticketRef = useRef(0);
+  const pendingReserveRef = useRef<number | null>(null);
+  const reserveGenRef = useRef(0);
+  const resizeEpochRef = useRef(0);
+  const turnGenRef = useRef(0);
+  const trackGenRef = useRef(0);
   const openTimer = useRef<number | null>(null);
   const motionTimer = useRef<number | null>(null);
   const turnTimer = useRef<number | null>(null);
@@ -337,6 +403,7 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
   const paintFrame = useCallback(() => {
     const base = geoRef.current;
     if (!smooth || !base || !kernel?.getFrameOffsets) return;
+    if (hideRibbons) return; // D350：PDF 不画彩带，无需逐帧写形状
     const dx = (planRef.current?.shift ?? 0) - geoShiftRef.current;
     const g = geometryAt(base, shiftOffsets(base, kernel.getFrameOffsets(), dx));
     // ① 先【读】：当前代的标签实际位置（16.5），所有 getBoundingClientRect 集中在写之前
@@ -362,7 +429,7 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
         el.style.setProperty("d", `path("${d}")`);
       }
     }
-  }, [smooth, kernel, readLiveShift]);
+  }, [smooth, kernel, readLiveShift, hideRibbons]);
 
   const settleMotion = useCallback((ms = 900, next: FlowMotion = "steady") => {
     if (motionTimer.current != null) window.clearTimeout(motionTimer.current);
@@ -392,24 +459,40 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
 
   const changeReserve = useCallback(
     async (r: number) => {
-      if (r === currentReserve.current) return;
-      setMotion("turn");
-      setArmed(false);
-      bump();
-      await sleep(180);
-      if (shiftEl) shiftEl.style.opacity = "0";
-      applyGutter(r);
-      await waitRelayout();
-      await nextFrame();
-      sampleGeometry(true);
-      syncPlan();
-      if (shiftEl) shiftEl.style.opacity = "1";
-      setMotion("turn");
-      setArmed(true);
-      bump();
-      settleMotion(760);
+      if (pendingReserveRef.current === r) return;
+      if (pendingReserveRef.current === null && r === currentReserve.current) return;
+      pendingReserveRef.current = r;
+      const gen = ++reserveGenRef.current;
+      const ticket = ticketRef.current;
+      const stale = () => gen !== reserveGenRef.current || ticket !== ticketRef.current;
+      try {
+        setMotion("turn");
+        setArmed(false);
+        bump();
+        await sleep(180);
+        if (stale()) return;
+        if (shiftEl) shiftEl.style.opacity = "0";
+        applyGutter(r);
+        await waitRelayout();
+        if (stale()) return;
+        await nextFrame();
+        if (stale()) return;
+        if (getActiveFlipAnimations(viewportEl).length > 0) {
+          const ok = await waitFlipSettled(viewportEl, stale);
+          if (!ok) return;
+        }
+        sampleGeometry(true);
+        syncPlan();
+        if (shiftEl) shiftEl.style.opacity = "1";
+        setMotion("turn");
+        setArmed(true);
+        bump();
+        settleMotion(760);
+      } finally {
+        if (gen === reserveGenRef.current) pendingReserveRef.current = null;
+      }
     },
-    [applyGutter, sampleGeometry, shiftEl, syncPlan, bump, settleMotion, waitRelayout],
+    [applyGutter, sampleGeometry, shiftEl, syncPlan, bump, settleMotion, waitRelayout, viewportEl],
   );
 
   // ---------------------------------------------------------------- 打开 / 关闭
@@ -442,16 +525,26 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
     bump();
     await waitRailClosed();
     if (ticket !== ticketRef.current) return;
+    if (getActiveFlipAnimations(viewportEl).length > 0) {
+      const ok = await waitFlipSettled(viewportEl, () => ticket !== ticketRef.current);
+      if (!ok) return;
+    }
     sampleGeometry(true);
     syncPlan();
     await nextFrame();
     if (ticket !== ticketRef.current) return;
     const p = planRef.current;
-    if (p && p.reserve > 0) await changeReserve(p.reserve);
-    else if (p && p.shift > 0) {
+    if (p && p.reserve > 0) {
+      await changeReserve(p.reserve);
+      if (ticket !== ticketRef.current) return;
+    } else if (p && p.shift > 0) {
       applyShift(p.shift);
       await sleep(420);
       if (ticket !== ticketRef.current) return;
+      if (getActiveFlipAnimations(viewportEl).length > 0) {
+        const ok = await waitFlipSettled(viewportEl, () => ticket !== ticketRef.current);
+        if (!ok) return;
+      }
       sampleGeometry(true);
       syncPlan();
     }
@@ -464,10 +557,18 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
       setStage("open");
       setMotion("steady");
     }, 1500);
-  }, [waitRailClosed, sampleGeometry, syncPlan, changeReserve, applyShift, bump]);
+  }, [viewportEl, waitRailClosed, sampleGeometry, syncPlan, changeReserve, applyShift, bump]);
 
   const closeSeq = useCallback(async () => {
     const ticket = ++ticketRef.current;
+    reserveGenRef.current++;
+    pendingReserveRef.current = null;
+    turnGenRef.current++;
+    trackGenRef.current++;
+    if (turnTimer.current != null) {
+      window.clearTimeout(turnTimer.current);
+      turnTimer.current = null;
+    }
     setStage("closing");
     setMotion("close");
     setArmed(true);
@@ -488,6 +589,14 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
 
   const handoffClose = useCallback(async () => {
     const ticket = ++ticketRef.current;
+    reserveGenRef.current++;
+    pendingReserveRef.current = null;
+    turnGenRef.current++;
+    trackGenRef.current++;
+    if (turnTimer.current != null) {
+      window.clearTimeout(turnTimer.current);
+      turnTimer.current = null;
+    }
     setStage("closed");
     setMotion("steady");
     setArmed(false);
@@ -534,6 +643,14 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
     prevDocRef.current = documentId;
     if (prev == null || prev === documentId) return; // 首次挂载由开场流程负责，不在这里重来
     ticketRef.current++;
+    reserveGenRef.current++;
+    pendingReserveRef.current = null;
+    turnGenRef.current++;
+    trackGenRef.current++;
+    if (turnTimer.current != null) {
+      window.clearTimeout(turnTimer.current);
+      turnTimer.current = null;
+    }
     baseWRef.current = null;
     sigRef.current = "";
     geoRef.current = null;
@@ -561,43 +678,77 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
 
   useEffect(() => () => {
     ticketRef.current++;
+    reserveGenRef.current++;
+    pendingReserveRef.current = null;
+    turnGenRef.current++;
+    trackGenRef.current++;
     for (const t of [openTimer.current, motionTimer.current, turnTimer.current, shiftTimer.current]) if (t != null) window.clearTimeout(t);
     relayoutCleanup.current?.();
   }, []);
 
   // ---------------------------------------------------------------- 几何事件（翻页 / 滚动）
   const beginTurn = useCallback(() => {
+    const gen = ++turnGenRef.current;
+    const ticket = ticketRef.current;
     setMotion("turn");
     setArmed(false);
     bump();
     if (turnTimer.current != null) window.clearTimeout(turnTimer.current);
-    turnTimer.current = window.setTimeout(() => {
-      turnTimer.current = null;
+    const finish = () => {
+      if (gen !== turnGenRef.current || ticket !== ticketRef.current) return;
       sampleGeometry(true);
       syncPlan();
       setArmed(true);
       bump();
       settleMotion(760);
+    };
+    turnTimer.current = window.setTimeout(() => {
+      turnTimer.current = null;
+      if (gen !== turnGenRef.current || ticket !== ticketRef.current) return;
+      if (getActiveFlipAnimations(viewportEl).length === 0) {
+        finish();
+        return;
+      }
+      void waitFlipSettled(viewportEl, () => gen !== turnGenRef.current || ticket !== ticketRef.current).then((ok) => {
+        if (ok) finish();
+      });
     }, FLOW.TURN_RESAMPLE_MS);
-  }, [sampleGeometry, syncPlan, bump, settleMotion]);
+  }, [viewportEl, sampleGeometry, syncPlan, bump, settleMotion]);
 
   const finishTrack = useCallback(() => {
     trackingRef.current = false;
-    setTracking(false);
-    setMotion("steady");
-    sampleGeometry(true);
-    bump();
-  }, [sampleGeometry, bump]);
+    const gen = ++trackGenRef.current;
+    const ticket = ticketRef.current;
+    const applyFinish = () => {
+      if (gen !== trackGenRef.current || ticket !== ticketRef.current) return;
+      setTracking(false);
+      setMotion("steady");
+      sampleGeometry(true);
+      syncPlan();
+      bump();
+    };
+    if (getActiveFlipAnimations(viewportEl).length === 0) {
+      applyFinish();
+      return;
+    }
+    void waitFlipSettled(viewportEl, () => gen !== trackGenRef.current || ticket !== ticketRef.current).then((ok) => {
+      if (ok) applyFinish();
+    });
+  }, [viewportEl, sampleGeometry, syncPlan, bump]);
 
   const beginTrack = useCallback(() => {
     if (trackingRef.current) return;
+    const gen = ++trackGenRef.current;
+    const ticket = ticketRef.current;
     trackingRef.current = true;
     setTracking(true);
     setMotion("track");
     bump();
     const loop = () => {
-      if (!trackingRef.current) return;
-      sampleGeometry();
+      if (!trackingRef.current || gen !== trackGenRef.current || ticket !== ticketRef.current) return;
+      if (getActiveFlipAnimations(viewportEl).length === 0) {
+        sampleGeometry();
+      }
       if (performance.now() - lastRelocateAt.current >= FLOW.TRACK_IDLE_MS) {
         finishTrack();
         return;
@@ -605,13 +756,15 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
       requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
-  }, [sampleGeometry, finishTrack, bump]);
+  }, [viewportEl, sampleGeometry, finishTrack, bump]);
 
   // §13.3.4：平滑滚动模式下正文 scroll 逐帧驱动（不再依赖 relocate 的 250ms 防抖）
   useEffect(() => {
     if (!smooth || !kernel?.onContentScroll || stage === "closed" || stage === "closing") return;
     let idle: number | null = null;
+    let cancelled = false;
     const off = kernel.onContentScroll(() => {
+      const gen = ++trackGenRef.current;
       if (!trackingRef.current) {
         trackingRef.current = true;
         setTracking(true);
@@ -622,38 +775,74 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
       idle = window.setTimeout(() => {
         idle = null;
         trackingRef.current = false;
-        for (const el of neckEls.current.values()) el.style.transition = "";
-        sampleGeometry(true); // 停下后刷新文档坐标（可能有新段落载入）；不做对齐
-        setTracking(false);
-        setMotion("steady");
+        const ticket = ticketRef.current;
+        const finish = () => {
+          if (cancelled || gen !== trackGenRef.current || ticket !== ticketRef.current) return;
+          for (const el of neckEls.current.values()) el.style.transition = "";
+          sampleGeometry(true); // 停下后刷新文档坐标（可能有新段落载入）；不做对齐
+          syncPlan();
+          setTracking(false);
+          setMotion("steady");
+        };
+        if (getActiveFlipAnimations(viewportEl).length === 0) {
+          finish();
+          return;
+        }
+        void waitFlipSettled(viewportEl, () => cancelled || gen !== trackGenRef.current || ticket !== ticketRef.current).then((ok) => {
+          if (ok) finish();
+        });
       }, FLOW.TRACK_IDLE_MS);
     });
     return () => {
+      cancelled = true;
       off();
       if (idle != null) window.clearTimeout(idle);
     };
-  }, [smooth, kernel, stage, paintFrame, sampleGeometry]);
+  }, [smooth, kernel, stage, viewportEl, paintFrame, sampleGeometry, syncPlan]);
 
   useEffect(() => {
     if (!viewportEl || !kernel) return;
     if (stage === "closed" || stage === "closing") return;
+    let cancelled = false;
+    let smoothRelocGen = 0;
     const off = kernel.on("relocate", () => {
       lastRelocateAt.current = performance.now();
       if (smooth) {
         // 平滑模式：relocate 只做章节载入 / 跳转后的重采，不启动跟踪循环
-        sampleGeometry(true);
-        syncPlan();
+        const rGen = ++smoothRelocGen;
+        const ticket = ticketRef.current;
+        if (getActiveFlipAnimations(viewportEl).length === 0) {
+          sampleGeometry(true);
+          syncPlan();
+          return;
+        }
+        void waitFlipSettled(viewportEl, () => cancelled || rGen !== smoothRelocGen || ticket !== ticketRef.current).then((ok) => {
+          if (!ok) return;
+          sampleGeometry(true);
+          syncPlan();
+        });
         return;
       }
       if (scrolled) beginTrack();
       else beginTurn();
     });
     const kick = requestAnimationFrame(() => {
-      sampleGeometry(true);
-      syncPlan();
-      bump();
+      const ticket = ticketRef.current;
+      if (getActiveFlipAnimations(viewportEl).length === 0) {
+        sampleGeometry(true);
+        syncPlan();
+        bump();
+        return;
+      }
+      void waitFlipSettled(viewportEl, () => cancelled || ticket !== ticketRef.current).then((ok) => {
+        if (!ok) return;
+        sampleGeometry(true);
+        syncPlan();
+        bump();
+      });
     });
     return () => {
+      cancelled = true;
       off();
       cancelAnimationFrame(kick);
     };
@@ -665,33 +854,56 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
     if (!viewportEl) return;
     let idle: number | null = null;
     let raf = 0;
+    let cancelled = false;
     const doc = viewportEl.ownerDocument;
+    const finishResize = (epoch: number) => {
+      if (cancelled || epoch !== resizeEpochRef.current) return;
+      resizingRef.current = false;
+      doc.body.removeAttribute("data-flow-resizing");
+      // D254 修复：只有随文结构开着才评估预留——关着时（例如开合侧栏引起视口变化）若照样 changeReserve，
+      // 正文会被淡出→挤进左侧窄栏→淡入（右侧空出一大片），收起侧栏时再闪回居中
+      if (stageRef.current !== "open" && stageRef.current !== "opening") {
+        if (currentReserve.current !== 0) applyGutter(0);
+        return;
+      }
+      sampleGeometry(true);
+      syncPlan();
+      const p = planRef.current;
+      if (p && p.reserve !== currentReserve.current) void changeReserve(p.reserve);
+      bump();
+    };
     const onResize = () => {
+      const epoch = ++resizeEpochRef.current;
       resizingRef.current = true;
       doc.body.setAttribute("data-flow-resizing", "1");
-      if (raf === 0) raf = requestAnimationFrame(() => { raf = 0; syncPlan(); });
+      if (raf === 0) {
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          if (cancelled) return;
+          if (getActiveFlipAnimations(viewportEl).length > 0) return;
+          syncPlan();
+        });
+      }
       if (idle != null) window.clearTimeout(idle);
       idle = window.setTimeout(() => {
         idle = null;
-        resizingRef.current = false;
-        doc.body.removeAttribute("data-flow-resizing");
-        // D254 修复：只有随文结构开着才评估预留——关着时（例如开合侧栏引起视口变化）若照样 changeReserve，
-        // 正文会被淡出→挤进左侧窄栏→淡入（右侧空出一大片），收起侧栏时再闪回居中
-        if (stageRef.current !== "open" && stageRef.current !== "opening") {
-          if (currentReserve.current !== 0) applyGutter(0);
+        if (cancelled || epoch !== resizeEpochRef.current) return;
+        if (getActiveFlipAnimations(viewportEl).length === 0) {
+          finishResize(epoch);
           return;
         }
-        const p = planRef.current;
-        if (p && p.reserve !== currentReserve.current) void changeReserve(p.reserve);
-        sampleGeometry(true);
-        syncPlan();
-        bump();
+        void waitFlipSettled(viewportEl, () => cancelled || epoch !== resizeEpochRef.current).then((ok) => {
+          if (ok) finishResize(epoch);
+        });
       }, FLOW.RESIZE_IDLE_MS);
     };
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
     ro?.observe(viewportEl);
     window.addEventListener("resize", onResize);
     return () => {
+      cancelled = true;
+      resizeEpochRef.current++;
+      resizingRef.current = false;
       if (idle != null) window.clearTimeout(idle);
       if (raf) cancelAnimationFrame(raf);
       doc.body.removeAttribute("data-flow-resizing");
@@ -954,11 +1166,11 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
     const dx = (plan?.shift ?? 0) - geoShiftRef.current;
     const offs = geoNow ? (smooth && kernel?.getFrameOffsets ? kernel.getFrameOffsets() : null) : null;
     const gNow = geoNow ? geometryAt(geoNow, shiftOffsets(geoNow, offs, dx)) : null;
-    const shapes = gNow && F && base.layout.items.length ? buildShapes(gNow, F.lay, F.dy, F.opts) : [];
+    const shapes = !hideRibbons && gNow && F && base.layout.items.length ? buildShapes(gNow, F.lay, F.dy, F.opts) : [];
     shapeSigRef.current = shapes.map((s) => s.id).join("|");
     return { ...base, shapes };
     // frameTick：颈部集合变化时强制重渲染一次（逐帧本身不走 React）
-  }, [base, geo, frameTick, smooth, kernel]);
+  }, [base, geo, frameTick, smooth, kernel, hideRibbons]);
 
   lastSceneRef.current = scene;
 

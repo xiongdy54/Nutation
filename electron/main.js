@@ -629,9 +629,10 @@ ipcMain.handle("library:pickImportFiles", async () => {
   return result.filePaths.map((p) => ({ name: path.basename(p), path: p }));
 });
 
-// D-TEST-26：把「任意本地文件读」收窄为「只读用户在本会话里通过系统对话框选中的文件」。
+// D-TEST-26：把「任意本地文件读」收窄为「只读用户在本会话里通过系统对话框选中、或真实拖入的文件」。
 // 集中劫持 showOpenDialog 记录返回值，避免逐个选择点散改（main.js 6 处 + dictStore 1 处）；
-// 现有唯一生产者是 AddBookModal → pickImportFiles，所以这条白名单覆盖了全部合法用途。
+// 拖入路径由 preload 隔离世界的 library:allowDroppedPaths 登记（v49.182 / D354），
+// 通道不在 contextBridge 上，渲染层无法自行登记任意路径。
 const pickedReadAllowlist = new Set();
 const _rawShowOpenDialog = dialog.showOpenDialog.bind(dialog);
 dialog.showOpenDialog = async (...args) => {
@@ -639,6 +640,26 @@ dialog.showOpenDialog = async (...args) => {
   if (r && !r.canceled && Array.isArray(r.filePaths)) for (const f of r.filePaths) pickedReadAllowlist.add(path.resolve(f));
   return r;
 };
+
+// v49.182 / D354：书架外部文件拖入——preload 在真实 drop 事件里取到路径后调用此通道登记。
+// 只接受导入白名单内的扩展名 + 真实存在的普通文件；单批上限 200 条。
+ipcMain.handle("library:allowDroppedPaths", (_e, paths) => {
+  if (!Array.isArray(paths)) return 0;
+  let added = 0;
+  for (const raw of paths.slice(0, 200)) {
+    const abs = path.resolve(String(raw || ""));
+    const ext = path.extname(abs).replace(/^\./, "").toLowerCase();
+    if (!IMPORT_ALL_EXTENSIONS.includes(ext)) continue;
+    try {
+      if (!fs.statSync(abs).isFile()) continue;
+    } catch {
+      continue;
+    }
+    pickedReadAllowlist.add(abs);
+    added += 1;
+  }
+  return added;
+});
 
 // 渲染层解析用（epub/html）：只许读上面登记过的路径
 ipcMain.handle("library:readFileBytes", (_e, filePath) => {
@@ -1381,6 +1402,10 @@ async function importDictRowsFromPath(p, onScanProgress = null) {
     return { rows: dictStore.starDictRowsFromDir(p), format: "stardict" };
   }
   const ext = path.extname(lower);
+  // StarDict 三件套：文件选择框只能选文件（不能选目录），选中 .ifo 即导入其所在目录
+  if (ext === ".ifo") {
+    return { rows: dictStore.starDictRowsFromDir(path.dirname(p)), format: "stardict" };
+  }
   if (ext === ".csv") {
     return { rows: dictStore.parseEcdictCsv(await fs.promises.readFile(p, "utf-8")), format: "ecdict-csv" };
   }
@@ -1444,20 +1469,32 @@ async function indexDictSource({ name, format, path: filePath, url, rows, onProg
   return { id, name, format, count, capped };
 }
 
+const DICT_LOCAL_IMPORT_ID = "__local_import__"; // 本地导入进度通道 id（与渲染层 SettingsPanel 常量一致）
 ipcMain.handle("dict:pickFile", () => dictStore.pickDictFile());
-ipcMain.handle("dict:importFile", async (_e, filePath) => {
+ipcMain.handle("dict:importFile", async (e, filePath) => {
   const p = String(filePath || "");
   if (!p) return null;
-  const { rows, format } = await importDictRowsFromPath(p);
-  const r = await indexDictSource({ name: path.basename(p), format, path: p, rows });
+  // 本地导入没有下载阶段：先报「读取/解析」，再报「建索引」词条数——大词典解析+入库要 1–3 分钟，
+  // 没有这两类事件时界面会长时间无任何反馈（用户实测）。两种状态共用 dict:downloadProgress 通道。
+  const send = (state, count = 0) => {
+    try {
+      if (!e.sender.isDestroyed()) e.sender.send("dict:downloadProgress", { id: DICT_LOCAL_IMPORT_ID, progress: 0, state, count });
+    } catch { /* 忽略 */ }
+  };
+  send("parsing");
+  const { rows, format } = await importDictRowsFromPath(p, (lines) => send("parsing", lines));
+  send("indexing");
+  const r = await indexDictSource({ name: path.basename(p), format, path: p, rows, onProgress: (count) => send("indexing", count) });
   if (r.count === 0) throw new Error("未能从该文件中解析出词条");
   return { ...r, parsed: true };
 });
 
-// 一键下载：直链（目录档已实测核验）→ 落盘 userData/dicts → 流式解析+建索引（进度实时上报）→ count>0 登记来源；
-// 状态语义：done=已建索引可查；saved=文件已下载但 0 词条（不登记来源，按钮保持可重试）
+// 一键下载：直链（目录档已实测核验）→ 流式落盘 userData/dicts（真实字节进度）→ 流式解析+建索引 → count>0 登记来源；
+// 状态语义：done=已建索引可查；saved=文件已下载但 0 词条（不登记来源，按钮保持可重试）。
+// 进度口径（v49.x）：按 Content-Length 折算真实百分比（缺失时退化为目录估计体积）；超时改为「空闲超时」——
+// 原先 AbortSignal.timeout(120s) 是整包总时限，207MB 慢网必然超时，且进度条只在内置的 2%/55%/100% 三档跳。
 ipcMain.handle("dict:download", async (e, item) => {
-  const { id, url, mirrorUrl, name } = item || {};
+  const { id, url, mirrorUrl, name, estBytes } = item || {};
   if (!url) throw new Error("该词典暂无一键下载地址");
   const send = (pct, state, count) => {
     try {
@@ -1467,25 +1504,58 @@ ipcMain.handle("dict:download", async (e, item) => {
   const urls = [url, mirrorUrl].filter(Boolean);
   let lastErr = null;
   for (const u of urls) {
+    const dir = path.join(app.getPath("userData"), "dicts", String(id));
+    const filename = `source${path.extname(new URL(u).pathname) || ".bin"}`;
+    const file = path.join(dir, filename);
+    const part = `${file}.part`;
+    const controller = new AbortController();
+    let stall = null;
+    let out = null;
+    // 有数据就续期：慢网下 207MB 不会被总时限砍掉；连续 60 秒无字节才判超时
+    const armStall = () => {
+      clearTimeout(stall);
+      stall = setTimeout(() => controller.abort(), 60000);
+    };
     try {
-      send(2, "downloading");
+      send(0, "downloading");
+      armStall();
       const res = await net.fetch(u, {
         headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36" },
-        signal: AbortSignal.timeout(120000),
+        signal: controller.signal,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const dir = path.join(app.getPath("userData"), "dicts", String(id));
+      if (!res.body) throw new Error("响应无正文");
       fs.mkdirSync(dir, { recursive: true });
-      const filename = `source${path.extname(new URL(u).pathname) || ".bin"}`;
-      const file = path.join(dir, filename);
-      const buf = Buffer.from(await res.arrayBuffer());
-      fs.writeFileSync(file, buf);
-      send(55, "indexing", 0);
+      const total = Number(res.headers.get("content-length")) || Number(estBytes) || 0;
+      let received = 0;
+      let lastPct = -1;
+      out = fs.createWriteStream(part);
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        received += value.byteLength;
+        armStall();
+        if (!out.write(Buffer.from(value.buffer, value.byteOffset, value.byteLength))) {
+          await new Promise((r) => out.once("drain", r));
+        }
+        const pct = total > 0 ? Math.min(99, Math.floor((received / total) * 100)) : 0;
+        if (pct > lastPct) { lastPct = pct; send(pct, "downloading"); }
+      }
+      await new Promise((res2, rej) => {
+        out.once("error", rej);
+        out.end(res2);
+      });
+      out = null;
+      fs.renameSync(part, file);
+      send(100, "downloading");
+      send(0, "indexing", 0);
       // v38：kaikki 原始包扫描阶段（GB 级解压逐行）以行数回报进度，避免长时间 0 进度像卡死
-      const { rows, format } = await importDictRowsFromPath(file, (lines) => send(55, "indexing", lines));
+      const { rows, format } = await importDictRowsFromPath(file, (lines) => send(0, "indexing", lines));
       const r = await indexDictSource({
         name: name || id, format, path: file, url: u, rows,
-        onProgress: (count) => send(55, "indexing", count),
+        onProgress: (count) => send(100, "indexing", count),
       });
       if (r.count === 0) {
         send(100, "saved", 0);
@@ -1495,6 +1565,10 @@ ipcMain.handle("dict:download", async (e, item) => {
       return { ...r, file, parsed: true };
     } catch (err) {
       lastErr = err;
+      try { out?.destroy(); } catch { /* 忽略 */ }
+      try { fs.unlinkSync(part); } catch { /* 无残留可删 */ }
+    } finally {
+      clearTimeout(stall);
     }
   }
   send(0, "error");

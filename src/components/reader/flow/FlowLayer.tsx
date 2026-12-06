@@ -64,6 +64,7 @@ function readDrawMs(): number {
 }
 
 const stagger = (i: number, step: number, cap: number) => Math.min(i * step, cap);
+const clamp01 = (v: number): number => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
 const vars = (delay: number) => ({ "--flow-delay": `${Math.round(delay)}ms` }) as CSSProperties;
 /** §16.1.5：所有 defs id 都带代前缀——两代同时在文档里时不能互相解析到对方的渐变 / marker */
 const genNs = (genKey: string) => genKey.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -181,7 +182,14 @@ export default function FlowLayer({ scene, onEvent, registerShape }: FlowLayerPr
             {scene.panel.kind === "feeding" ? (
               <>
                 <div>{T("原文读取中 {i}/{n}", { i: scene.panel.feedDone, n: scene.panel.feedTotal })}</div>
-                <div className="flow-progress"><i style={{ width: `${scene.panel.feedTotal ? (scene.panel.feedDone / scene.panel.feedTotal) * plan.labelW : 0}px` }} /></div>
+                <div className="flow-progress">
+                  <i
+                    key="feeding"
+                    style={{
+                      transform: `scaleX(${scene.panel.feedTotal > 0 ? clamp01(scene.panel.feedDone / scene.panel.feedTotal) : 0})`,
+                    }}
+                  />
+                </div>
               </>
             ) : scene.panel.kind === "empty" ? (
               <>
@@ -195,7 +203,7 @@ export default function FlowLayer({ scene, onEvent, registerShape }: FlowLayerPr
             ) : (
               <>
                 <div>{T("正在生成…")}</div>
-                <div className="flow-progress flow-progress-busy"><i /></div>
+                <div className="flow-progress flow-progress-busy"><i key="busy" /></div>
               </>
             )}
           </div>

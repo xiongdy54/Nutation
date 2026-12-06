@@ -19,6 +19,12 @@ export interface CommandDef {
   title: string;
   scene: "阅读" | "复习";
   defaultKey: string;
+  /**
+   * v49.181 / D351：同一动作的额外默认键（例如放大同时接受 Ctrl+= 与 Ctrl+Shift+=）。
+   * 只在用户未改键时生效——一旦有覆盖项，别名整体失效，避免「改键后旧键还在动」。
+   * 别名不参与设置页展示，只参与匹配与冲突检测。
+   */
+  aliases?: string[];
 }
 
 // M4 默认键位（用户锁定表）。阅读场景五键 v49.36 / D207（审计 C-26，决策 D-03=B）改 SuperMemo
@@ -34,6 +40,10 @@ export const COMMANDS: CommandDef[] = [
   // PageUp/PageDown/空格不进表：避免与滚动场景的空格语义冲突，且不在「可自定义」诉求内）
   { id: "reader.turnPrev",    title: "上一页",     scene: "阅读", defaultKey: "ArrowLeft" },
   { id: "reader.turnNext",    title: "下一页",     scene: "阅读", defaultKey: "ArrowRight" },
+  // v49.181 / D351：阅读页快速缩放（Ctrl/Cmd+= / - / 0；放大兼容 Shift+= 与数字键盘 +）
+  { id: "reader.zoomIn",      title: "放大",       scene: "阅读", defaultKey: "Mod+=", aliases: ["Mod+Shift++", "Mod++"] },
+  { id: "reader.zoomOut",     title: "缩小",       scene: "阅读", defaultKey: "Mod+-" },
+  { id: "reader.zoomReset",   title: "重置缩放",   scene: "阅读", defaultKey: "Mod+0" },
   { id: "review.showAnswer",  title: "显示答案",   scene: "复习", defaultKey: "Space" },
   { id: "review.again",       title: "评分 Again", scene: "复习", defaultKey: "1" },
   { id: "review.hard",        title: "评分 Hard",  scene: "复习", defaultKey: "2" },
@@ -120,6 +130,15 @@ function getBinding(id: string): string {
   return resolveMod(typeof o === "string" && o ? o : def.defaultKey);
 }
 
+/** 生效键集合（v49.181 / D351）：主键 + 别名；用户覆盖后只剩覆盖键（别名失效） */
+function getBindings(id: string): string[] {
+  const def = DEFS_BY_ID.get(id);
+  if (!def) return [];
+  const o = overrides[id];
+  if (typeof o === "string" && o) return [resolveMod(o)];
+  return [resolveMod(def.defaultKey), ...(def.aliases ?? []).map(resolveMod)];
+}
+
 /**
  * 生效键的**显示串**（给按钮 title 用；无绑定＝空串）。
  * 走 getBinding ⇒ 用户在设置里改了键位，界面提示跟着变（不许把「空格」写死在按钮上）。
@@ -169,7 +188,7 @@ async function resetAll(): Promise<void> {
 function conflictWith(combo: string, excludeId: string): CommandDef | null {
   for (const def of COMMANDS) {
     if (def.id === excludeId) continue;
-    if (getBinding(def.id) === combo) return def;
+    if (getBindings(def.id).includes(combo)) return def;
   }
   return null;
 }
@@ -218,7 +237,7 @@ function dispatchKey(e: ComboInput & { repeat?: boolean; target?: unknown }): bo
   const combo = eventToCombo(e);
   if (!combo) return false;
   for (const def of COMMANDS) {
-    if (getBinding(def.id) !== combo) continue;
+    if (!getBindings(def.id).includes(combo)) continue;
     for (const source of actionSources.values()) {
       const actions = source();
       const action = actions ? actions[def.id] : undefined;

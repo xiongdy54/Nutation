@@ -206,6 +206,12 @@ body.skin-claude.motion-full .annot-editor .annot-ta {
   transition: box-shadow var(--dur-hover) var(--ease-out-soft), background var(--dur-hover) var(--ease-out-soft);
 }
 
+/* 书架外部文件拖入（v49.182 / D354）：只保留居中提示卡（外框与蒙层已按用户要求退役）；
+   提示卡的表面 / 圆角 / 阴影已随组件 Token（--surface-overlay / --radius-dialog / --shadow-dialog）
+   自动生效，此处只补结构差异。不加 transition/transform（动效由基线 Token 承担，A6）。 */
+/* 单一边框原则（CDS 规则 4）：图标块在软底上不再叠描边 */
+body.skin-claude .shelf-drop-icon { border-color: transparent; }
+
 /* ============ 4. 动效规则（全部在 motion-full 作用域下，A6） ============ */
 
 /* D206 设置页通知框：陶土保留有机「出现」档（用户 2026-10-23 裁定——该动效适配陶土，
@@ -313,6 +319,48 @@ body.skin-claude .reader-sidebar .tabs-seg > button[role="tab"] { border-radius:
 body.skin-claude .reader-sidebar .tabs-seg > button[role="tab"].on { background: var(--reader-bg, var(--paper)); box-shadow: none; }
 body.skin-claude .reader-toc-item { border-left-color: transparent; border-radius: var(--radius-control); }
 body.skin-claude .reader-toc-item.active { background: color-mix(in srgb, var(--reader-fg, #1a1a1a) 12%, transparent); }
+
+/* 雨林：侧栏保持 D271/D272 渐显 + 4px 微移（Swiss 默认皮肤为纯滑入，见 theme.css）；
+   全部动效与位移规则挂 .motion-full（不变量 A6）。 */
+body.skin-claude.motion-full .reader-side-rail .reader-sidebar,
+body.skin-claude.motion-full .extract-annot-rail .annot-side {
+  transform: translateX(-4px);
+}
+body.skin-claude.motion-full .reader-side-rail:not(.is-closed) .reader-sidebar,
+body.skin-claude.motion-full .reader-side-rail.is-peek .reader-sidebar,
+body.skin-claude.motion-full .extract-annot-rail:not(.is-closed) .annot-side,
+body.skin-claude.motion-full .extract-annot-rail.is-peek .annot-side {
+  transform: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* v49.176 / D346：轨宽不过渡（两皮肤同一架构：布局一次落位 + 正文 transform 平移，见 lib/railShift.ts） */
+  body.skin-claude.motion-full .reader-engine-layout[data-rail-anim] .reader-side-rail,
+  body.skin-claude.motion-full .extract-page[data-rail-anim] .extract-annot-rail {
+    transition: z-index 0s linear var(--dur-peek-move);
+  }
+  body.skin-claude.motion-full .reader-engine-layout[data-rail-anim] .reader-side-rail.is-peek,
+  body.skin-claude.motion-full .reader-engine-layout[data-rail-anim] .reader-side-rail:not(.is-closed),
+  body.skin-claude.motion-full .extract-page[data-rail-anim] .extract-annot-rail.is-peek,
+  body.skin-claude.motion-full .extract-page[data-rail-anim] .extract-annot-rail:not(.is-closed),
+  body.skin-claude.motion-full .extract-page[data-rail-mode="overlay"][data-rail-anim] .extract-annot-rail {
+    transition: z-index 0s linear 0s;
+  }
+  body.skin-claude.motion-full .reader-engine-layout[data-rail-anim] .reader-side-rail::after,
+  body.skin-claude.motion-full .extract-page[data-rail-anim] .extract-annot-rail::after {
+    transition: opacity 0s linear var(--dur-peek-move);
+  }
+  body.skin-claude.motion-full .reader-engine-layout[data-rail-anim] .reader-side-rail:not(.is-closed)::after,
+  body.skin-claude.motion-full .reader-engine-layout[data-rail-anim] .reader-side-rail.is-peek::after,
+  body.skin-claude.motion-full .extract-page[data-rail-anim] .extract-annot-rail:not(.is-closed)::after,
+  body.skin-claude.motion-full .extract-page[data-rail-anim] .extract-annot-rail.is-peek::after {
+    transition: opacity 0s linear 0s;
+  }
+  body.skin-claude.motion-full .reader-engine-layout[data-rail-anim] .reader-side-rail .reader-sidebar,
+  body.skin-claude.motion-full .extract-page[data-rail-anim] .extract-annot-rail .annot-side {
+    transition: opacity var(--dur-peek) ease,
+                transform var(--dur-peek-move) var(--ease-peek-move);
+  }
+}
 
 /* 下拉菜单项：左缘选中条 → 软底（含阅读引擎控件、母语多选、⋯ 选单等同族） */
 body.skin-claude .dd-item { border-left-color: transparent; }

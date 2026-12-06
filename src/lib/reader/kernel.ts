@@ -110,6 +110,19 @@ export interface LinkInfo {
   href: string;
 }
 
+/**
+ * 正文内缩放手势（v49.181 / D351）：适配器在正文源捕获 Ctrl/Cmd + 滚轮并原样上报。
+ * 触控板双指捏合在 Chromium 里会被合成为 ctrlKey=true 的 wheel 事件，因此同一通道覆盖
+ * 「Ctrl+鼠标滚轮」与「触控板捏合/张开」；壳层负责换算步进与持久化。
+ */
+export interface ZoomGestureInfo {
+  deltaY: number;
+  /** WheelEvent.deltaMode（0=pixel / 1=line / 2=page） */
+  deltaMode?: number;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+}
+
 /** 正文内指针抬起载荷（宿主视口坐标 + 指针事件的修饰位；修饰位供多段选择判定，见 §6.8-11） */
 export interface ContentPointerUpInfo {
   x: number;
@@ -297,6 +310,12 @@ export interface ReaderKernel {
   captureViewPoint?(): { pageIndex: number; x: number; y: number } | null;
   restoreViewPoint?(point: { pageIndex: number; x: number; y: number }): boolean;
   /**
+   * 当前**生效**缩放百分比（v49.181 / D351，可选能力，仅 PDF）：`appearance.zoom` 为
+   * page-width/page-fit 时按 pdf.js 的 currentScale 折算，供 Ctrl+滚轮从 fit 模式平滑接续。
+   * 未就绪 / 引擎无此概念时返回 null（调用方按 100% 起步）。
+   */
+  getZoomPercent?(): number | null;
+  /**
    * 源锚几何采集（v48.24 批3 §4，可选能力）：当前选区在源文档里的落点（PDF 回页内百分比矩形），
    * 供摘录的 `contextRef.sourceAnchor` 落库——留痕据此重画。无选区/引擎无几何概念时返回 null。
    */
@@ -349,4 +368,6 @@ export interface ReaderKernel {
   on(event: "markHover", handler: (info: MarkPointerInfo) => void): () => void;
   /** 点中文中标记（v48.24 批3 §4）：壳层据此钉住浮层（标记只读，编辑永远在卡片上做） */
   on(event: "markClick", handler: (info: MarkPointerInfo) => void): () => void;
+  /** 正文内缩放手势（v49.181 / D351）：Ctrl/Cmd+滚轮与触控板捏合统一上报原始 wheel 载荷 */
+  on(event: "zoomGesture", handler: (info: ZoomGestureInfo) => void): () => void;
 }

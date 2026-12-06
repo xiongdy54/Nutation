@@ -1,12 +1,15 @@
-// 制卡台布局与全局信号（v48.79 / D123；v49.104 / D270：固定右侧、内推单轨）
+// 制卡台布局与全局信号（v48.79 / D123；v49.104 / D270：固定右侧、内推单轨；v49.177 / D347：宿主 FLIP 协调）
 // 职责：① 开合时把「内推」写到 <html> 数据属性（CSS 据此给 .app-main 让出 400px）；
-// ② 顶栏按钮 ↔ 宿主面板的轻量 DOM 事件桥（不动 eventBus 的锁定事件表）；③ 跨页「开着」意图。
+// ② 顶栏按钮 ↔ 宿主面板的轻量 DOM 事件桥（不动 eventBus 的锁定事件表）；③ 跨页「开着」意图；
+// ④ 宿主 FLIP 捕获注册表（状态变更前统一捕获 → 同步落位后统一播放合成器平移）。
 //
 // D270 口径：
 //  · 放置固定右侧，窗口**不外延**（不调用 win:dockExtend / win:dockRestore），无底部放置；
 //  · 展开在宿主 useLayoutEffect 内同步落地（页面过渡快照首帧即最终宽度）；
 //  · 宿主卸载＝同步释放布局（releaseDockLayout），新页快照不得带 400px 空带；
 //  · 开合动画只服务「同一页面内的用户开合」；页面切换的首帧一律瞬时落位，位移交给 View Transitions。
+import { cancelShift, captureShift, playShift, type ShiftSnapshot, type ShiftTarget } from "./railShift";
+
 export type WorkbenchPlacement = "right";
 /** 独立窗口里的制卡台：不占布局、不推让 */
 export type WorkbenchDockPlacement = WorkbenchPlacement | "window";
@@ -45,6 +48,88 @@ export function publishWorkbenchState(s: WorkbenchState): void {
   window.dispatchEvent(new CustomEvent<WorkbenchState>(WB_STATE_EVENT, { detail: s }));
 }
 
+// ---------- 页内开合 FLIP 宿主注册表（D347） ----------
+export interface DockShiftHost {
+  capture: () => ReadonlyArray<ShiftTarget | null | undefined>;
+  beforeToggle?: () => void;
+}
+
+interface PendingDockSnap {
+  snap: ShiftSnapshot;
+  used: boolean;
+}
+
+const dockHosts = new Set<DockShiftHost>();
+let pendingSnap: PendingDockSnap | null = null;
+let pendingCleanupTimer: number | null = null;
+
+function clearPendingCleanupTimer(): void {
+  if (pendingCleanupTimer !== null) {
+    window.clearTimeout(pendingCleanupTimer);
+    pendingCleanupTimer = null;
+  }
+}
+
+function schedulePendingSnapClear(): void {
+  clearPendingCleanupTimer();
+  pendingCleanupTimer = window.setTimeout(() => {
+    pendingCleanupTimer = null;
+    if (pendingSnap?.used) pendingSnap = null;
+  }, 0);
+}
+
+/** 注册参与制卡台页内开合 FLIP 让位的宿主（返回注销函数） */
+export function registerDockHost(host: DockShiftHost): () => void {
+  dockHosts.add(host);
+  return () => {
+    dockHosts.delete(host);
+  };
+}
+
+/** 变更 dockOpen 之前同步调用：捕获宿主旧视觉坐标；同批已有未消费快照则保留批初坐标 */
+export function prepareDockToggle(): void {
+  if (typeof document === "undefined") return;
+  if (pendingSnap && !pendingSnap.used) return;
+  clearPendingCleanupTimer();
+  const targets: Array<ShiftTarget | null | undefined> = [];
+  for (const host of dockHosts) {
+    const list = host.capture();
+    if (list?.length) targets.push(...list);
+  }
+  const snap = captureShift(targets);
+  pendingSnap = snap.length ? { snap, used: false } : null;
+}
+
+/** 提交后若未消费（如批内反向切换净变化为零），当即清理未用快照 */
+export function clearUnusedPendingDockShift(): void {
+  if (pendingSnap && !pendingSnap.used) {
+    clearPendingCleanupTimer();
+    pendingSnap = null;
+  }
+}
+
+/** 丢弃让位快照并取消进行中的 FLIP 平移动画（切页 / 卸载复位） */
+export function discardPendingDockShift(): void {
+  clearPendingCleanupTimer();
+  pendingSnap = null;
+  cancelShift();
+}
+
+function consumePendingSnap(shouldPlay: boolean): void {
+  const entry = pendingSnap;
+  if (!entry) return;
+  if (shouldPlay) {
+    entry.used = true;
+    schedulePendingSnapClear();
+    if (entry.snap.length) {
+      playShift(entry.snap, "--dur-panel", "--ease");
+    }
+  } else {
+    clearPendingCleanupTimer();
+    pendingSnap = null;
+  }
+}
+
 // ---------- 内推布局仲裁 ----------
 // 页面切换的交叠帧里新旧宿主的 effect 清理与挂载次序不可靠——登记表里「最后登记且展开」的宿主说了算；
 // 旧宿主注销时若新宿主已登记，则布局保持不动（不收起再展开）。
@@ -78,14 +163,18 @@ function applyOpen(onCommit: (() => void) | undefined, animate: boolean): void {
   if (applied) {
     // 页面切换的新宿主已接手旧宿主的布局：只同步宿主可见态，绝不重播动画
     onCommit?.();
+    clearPendingCleanupTimer();
+    pendingSnap = null;
     return;
   }
+  for (const host of dockHosts) host.beforeToggle?.();
   clearAnimTimer();
   const gen = ++chainGen;
   const el = root();
+  const shouldAnim = animate && !el.dataset.vt;
   el.dataset.wbPlace = "right";
   el.dataset.wbOpen = "1";
-  if (animate) {
+  if (shouldAnim) {
     el.dataset.wbAnim = "1";
     settleOpenLater(gen);
   } else {
@@ -93,26 +182,37 @@ function applyOpen(onCommit: (() => void) | undefined, animate: boolean): void {
   }
   applied = true;
   onCommit?.();
+  consumePendingSnap(shouldAnim);
 }
 
-function applyClose(onCommit: (() => void) | undefined): void {
+function applyClose(onCommit: (() => void) | undefined, animate: boolean): void {
   if (!applied) {
     onCommit?.();
+    clearPendingCleanupTimer();
+    pendingSnap = null;
     return;
   }
+  for (const host of dockHosts) host.beforeToggle?.();
   clearAnimTimer();
   const gen = ++chainGen;
   const el = root();
-  el.dataset.wbAnim = "1";
+  const shouldAnim = animate && !el.dataset.vt;
   delete el.dataset.wbOpen; // margin 回落与坞体滑出同帧
-  applied = false;
-  onCommit?.();
-  animTimer = window.setTimeout(() => {
-    animTimer = null;
-    if (gen !== chainGen) return;
+  if (shouldAnim) {
+    el.dataset.wbAnim = "1";
+    animTimer = window.setTimeout(() => {
+      animTimer = null;
+      if (gen !== chainGen) return;
+      delete el.dataset.wbPlace;
+      delete el.dataset.wbAnim;
+    }, ANIM_MS);
+  } else {
     delete el.dataset.wbPlace;
     delete el.dataset.wbAnim;
-  }, ANIM_MS);
+  }
+  applied = false;
+  onCommit?.();
+  consumePendingSnap(shouldAnim);
 }
 
 /** 宿主登记自己的制卡台展开态（open=false 即注销）。
@@ -127,9 +227,11 @@ export function setDockLayout(owner: symbol, open: boolean, onCommit?: () => voi
   owners.delete(owner);
   if (owners.size > 0) {
     onCommit?.();
+    clearPendingCleanupTimer();
+    pendingSnap = null;
     return;
   }
-  applyClose(onCommit);
+  applyClose(onCommit, animate);
 }
 
 /** 宿主卸载（页面切换）：同步释放，不能等 260ms——新页第一帧就必须是满宽。
@@ -144,4 +246,9 @@ export function releaseDockLayout(owner: symbol): void {
   delete el.dataset.wbPlace;
   delete el.dataset.wbAnim;
   applied = false;
+  if (el.dataset.vt) {
+    discardPendingDockShift();
+  } else {
+    cancelShift();
+  }
 }

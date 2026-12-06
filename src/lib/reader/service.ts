@@ -20,7 +20,8 @@ import type {
   ReaderTocItem,
   ReaderTheme,
   RelocateInfo,
-  SourceAnchorGeometry
+  SourceAnchorGeometry,
+  ZoomGestureInfo
 } from "./kernel";
 import {
   CUSTOM_THEMES_MAX,
@@ -35,6 +36,12 @@ import {
   type ReaderSettings
 } from "./foliate/appearance";
 import { READER_ENGINE_VERSION, PDF_ENGINE_VERSION } from "./foliate/version";
+import {
+  consumeWheelSteps,
+  stepZoomPercent,
+  wheelDeltaToPixels,
+  WHEEL_ZOOM_THRESHOLD_PX
+} from "./zoom";
 
 export type {
   BookSource,
@@ -55,9 +62,12 @@ export type {
   ReaderTocItem,
   ReaderTheme,
   RelocateInfo,
-  SourceAnchorGeometry
+  SourceAnchorGeometry,
+  ZoomGestureInfo
 };
 export { READER_ENGINE_VERSION, PDF_ENGINE_VERSION, DEFAULT_READER_SETTINGS, DEFAULT_READER_FONT_SIZE, resolveAppearance, normalizeReaderSettings, normalizeTurnEffect, readerThemeTone, CUSTOM_THEMES_MAX };
+// v49.181 / D351：阅读页快速缩放（Ctrl+滚轮 / 捏合 / 键盘）共用的纯函数
+export { consumeWheelSteps, stepZoomPercent, wheelDeltaToPixels, WHEEL_ZOOM_THRESHOLD_PX };
 export type { ReaderSettings, CustomThemeEntry, ReaderAppearanceEx };
 
 /** 阅读引擎选择（v28 PDF 原生阅读）：默认 foliate（存量调用全部走此分支，零改动） */

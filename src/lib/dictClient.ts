@@ -31,7 +31,7 @@ declare global {
       cacheSet: (providerId: string, language: string, word: string, entry: DictionaryEntry) => Promise<boolean>;
       pickFile: () => Promise<{ name: string; path: string } | null>;
       importFile: (filePath: string) => Promise<{ id: string; name: string; format: string; count: number } | null>;
-      download: (item: { id: string; url: string; mirrorUrl?: string; format: string; name: string }) => Promise<{ id: string; count: number; file: string; parsed: boolean }>;
+      download: (item: { id: string; url: string; mirrorUrl?: string; format: string; name: string; estBytes?: number }) => Promise<{ id: string; count: number; file: string; parsed: boolean }>;
       onDownloadProgress: (cb: (msg: { id: string; progress: number; state: string; count?: number }) => void) => () => void;
     };
   }

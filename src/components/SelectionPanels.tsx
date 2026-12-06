@@ -163,13 +163,10 @@ export default function SelectionPanels({
   const toggleRef = useRef<() => void>(() => {});
   toggleRef.current = () => {
     if (placementOverride === "window") return;
-    if (!sel.dockEverOpened || !sel.dockOpen) {
+    if (sel.toggleDock()) {
       setManualCollapsed(false);
       setCardsTab("manual"); // D144：唤坞回到默认「手动制卡」页签（点开即可打字）
-      sel.expandDock();
       focusManual();
-    } else {
-      sel.collapseDock();
     }
   };
   useEffect(() => {
@@ -187,10 +184,24 @@ export default function SelectionPanels({
     }
   }, [sel.manualOpen, sel.manualImage]);
 
-  // 独立窗口：制卡台常开（不读跨页意图）；主窗口的跨页「开着」状态由
+  // D347：挂载后页内首次打开才允许 CardDock 播滑入动效；跨页进入与 data-vt 期间静默落位（cleanup 对称复位匹配 StrictMode）
+  const mountedRef = useRef(false);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // 独立窗口：制卡台常开（不读跨页意图，且不触发主窗口宿主 FLIP）；主窗口的跨页「开着」状态由
   // useSelectionActions 在挂载时同步初始化（D270）。
   useLayoutEffect(() => {
-    if (placementOverride === "window") sel.expandDock();
+    const isWindow = placementOverride === "window";
+    sel.setWindowPlacement?.(isWindow);
+    if (isWindow) sel.expandDock();
+    return () => {
+      if (isWindow) sel.setWindowPlacement?.(false);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [placementOverride]);
 
@@ -559,6 +570,7 @@ export default function SelectionPanels({
             onTabChange={changeCardsTab}
             placement={placement}
             dockOpen={dockOpen}
+            animateMount={placement !== "window" && mountedRef.current && !document.documentElement.dataset.vt}
             manualCollapsed={manualCollapsed}
             onToggleManual={() => setManualCollapsed((v) => !v)}
             onCollapse={sel.collapseDock}

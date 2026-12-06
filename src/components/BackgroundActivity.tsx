@@ -30,6 +30,7 @@ import { useT } from "../lib/i18n";
 
 /** 超过这个条数就折到「另有 N 项」后面（卡片高度 = 24×N + 120，不封顶会顶出屏幕） */
 const ROW_CAP = 8;
+const clamp01 = (v: number): number => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
 
 interface BackgroundActivityProps {
   /**
@@ -191,7 +192,7 @@ export function BackgroundActivity({ onOpenMap }: BackgroundActivityProps) {
                 <div className="bg-activity-extra-in">
                   <p className="bg-activity-detail">{v.detail}</p>
                   <div className={`bg-activity-bar${v.percent === null ? " is-unknown" : ""}`} aria-hidden="true">
-                    {v.percent !== null && <span style={{ width: `${v.percent}%` }} />}
+                    {v.percent !== null && <span style={{ transform: `scaleX(${clamp01(v.percent / 100)})` }} />}
                   </div>
                   <div className="bg-activity-actions">
                     {v.canOpen && (

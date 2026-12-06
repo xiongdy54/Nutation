@@ -66,6 +66,22 @@ export const DEFAULT_READER_FONT_STACK =
   '"Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif';
 /** D241：默认正文字号（17 → 18：桌面阅读距离下 18px 正文更从容，720px 版心≈每行 40 个全角字） */
 export const DEFAULT_READER_FONT_SIZE = 18;
+/** v49.181 / D351：快速缩放的统一边界——设置页字号滑杆与快捷手势共用同一值域 */
+export const READER_FONT_SIZE_MIN = 10;
+export const READER_FONT_SIZE_MAX = 40;
+/** 阅读页百分比缩放值域（PDF 百分比；v49.181 / D352 起 EPUB 等重排格式共用） */
+export const READER_ZOOM_MIN = 50;
+export const READER_ZOOM_MAX = 300;
+/**
+ * v49.181 / D352：阅读页百分比缩放 → 注入章节文档的 CSS zoom 系数。
+ * 仅数值档生效（50–300）；"page-width"/"page-fit"/缺省一律视为 100%（1）。
+ * PDF 由 pdf.js 自己消费同一字段，不走本函数。
+ */
+export function readerZoomFactor(zoom: ReaderAppearance["zoom"]): number {
+  return typeof zoom === "number" && Number.isFinite(zoom) && zoom >= READER_ZOOM_MIN && zoom <= READER_ZOOM_MAX
+    ? zoom / 100
+    : 1;
+}
 const READER_CODE_FONT_STACK =
   '"JetBrains Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, "Liberation Mono", "Noto Sans Mono CJK SC", monospace';
 /** 默认字体栈下按语言换用对应地区字形（D245：日文 / 繁体 / 韩文同样走黑体，仅换地区字形）——仅在用户未自定义字体时注入 */
@@ -186,12 +202,12 @@ export function resolveAppearance(s: ReaderSettings | null, baseTone: "light" | 
   const preset = theme === "custom" ? null : PRESETS[theme];
   // v29 PDF 缩放：预设字符串或 50-300 百分比，非法值回退适应宽度
   const zoom = a.zoom === "page-width" || a.zoom === "page-fit" ? a.zoom
-    : typeof a.zoom === "number" && a.zoom >= 50 && a.zoom <= 300 ? a.zoom
+    : typeof a.zoom === "number" && a.zoom >= READER_ZOOM_MIN && a.zoom <= READER_ZOOM_MAX ? a.zoom
     : "page-width";
   return {
     theme,
     fontFamily: a.fontFamily?.trim() || DEFAULT_READER_FONT_STACK,
-    fontSize: a.fontSize && a.fontSize >= 10 && a.fontSize <= 40 ? a.fontSize : DEFAULT_READER_FONT_SIZE,
+    fontSize: a.fontSize && a.fontSize >= READER_FONT_SIZE_MIN && a.fontSize <= READER_FONT_SIZE_MAX ? a.fontSize : DEFAULT_READER_FONT_SIZE,
     lineHeight: a.lineHeight && a.lineHeight >= 1.2 && a.lineHeight <= 2.4 ? a.lineHeight : 1.7,
     bgColor: theme === "custom" && a.bgColor ? a.bgColor : preset?.bg ?? PRESETS.paper.bg,
     fgColor: theme === "custom" && a.fgColor ? a.fgColor : preset?.fg ?? PRESETS.paper.fg,
@@ -335,8 +351,17 @@ function forcedPublisherFontCss(family: string): string {
   ].join("\n");
 }
 
-/** 向章节 iframe 文档注入外观样式（每次 section 加载与外观变更时调用；flow 用于按模式微调媒体规则） */
-export function injectAppearanceStyle(doc: Document, a: ReaderAppearanceEx, flow?: "scrolled" | "paged") {
+/**
+ * 向章节 iframe 文档注入外观样式（每次 section 加载与外观变更时调用；flow 用于按模式微调媒体规则）。
+ * opts.cssZoom=false 用于固定版式（foliate-fxl）：它的 zoom 由 renderer 属性做 transform 缩放，
+ * 再在文档里套一层 CSS zoom 会双重放大。
+ */
+export function injectAppearanceStyle(
+  doc: Document,
+  a: ReaderAppearanceEx,
+  flow?: "scrolled" | "paged",
+  opts?: { cssZoom?: boolean }
+) {
   void flow;
   const id = "kernel-appearance";
   let style = doc.getElementById(id) as HTMLStyleElement | null;
@@ -348,6 +373,8 @@ export function injectAppearanceStyle(doc: Document, a: ReaderAppearanceEx, flow
   const family = cssFontFamily(a.fontFamily);
   const isDefaultStack = family === cssFontFamily(DEFAULT_READER_FONT_STACK);
   const force = a.ignorePublisherFont === true;
+  const cssZoom = opts?.cssZoom !== false;
+  const zoom = cssZoom ? readerZoomFactor(a.zoom) : 1;
   for (const el of [doc.documentElement, doc.body]) {
     if (!el) continue;
     if (force) el.setAttribute(FORCE_FONT_ATTR, "");
@@ -355,7 +382,7 @@ export function injectAppearanceStyle(doc: Document, a: ReaderAppearanceEx, flow
   }
   style.textContent = [
     proseCss(hostRadius()),
-    `html { font-family: ${family} !important; font-size: ${a.fontSize}px !important; }`,
+    `html { font-family: ${family} !important; font-size: ${a.fontSize}px !important;${cssZoom ? ` zoom: ${zoom} !important;` : ""} }`,
     // 默认栈下按语言换地区字形（用户自定义了字体则尊重用户，不覆盖）
     ...(isDefaultStack ? LANG_FONT_OVERRIDES.map(([sel, stack]) => `${sel.split(", ").map((lang) => `html${lang}`).join(", ")} { font-family: ${stack} !important; }`) : []),
     `body { background: ${a.bgColor} !important; color: ${a.fgColor} !important; line-height: ${a.lineHeight} !important; }`,

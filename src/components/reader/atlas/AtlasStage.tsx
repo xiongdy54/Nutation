@@ -2,6 +2,7 @@
 // 相机 / 渲染 / 进出场 / 裁剪 / 悬停透视 / 键盘；所有几何来自 atlasLayout 的纯场景。
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as RKeyboardEvent, type MouseEvent as RMouseEvent, type PointerEvent as RPointerEvent, type ReactNode } from "react";
 import { isImeComposing } from "../../../lib/ime";
+import { isTextEntryTarget } from "../../../lib/keyTarget";
 import { useT } from "../../../lib/i18n";
 import { motionPreference } from "../../../lib/mindmap/v2/animate";
 import { ancestors } from "../../../lib/mindmap/v2/graph";
@@ -905,6 +906,14 @@ export default function AtlasStage(props: AtlasStageProps) {
     doc?.querySelector<HTMLInputElement>(".atlas-toolbar [data-atlas-search]")?.focus();
   }, []);
 
+  const zoomIn = () => props.onZoom(clamp(props.zoom * CAM.ZOOM_STEP, CAM.ZOOM_MIN, CAM.ZOOM_MAX));
+  const zoomOut = () => props.onZoom(clamp(props.zoom / CAM.ZOOM_STEP, CAM.ZOOM_MIN, CAM.ZOOM_MAX));
+  const zoomReset = () => {
+    userMovedRef.current = false;
+    props.onZoom(1);
+    setLocalCenter((n) => n + 1);
+  };
+
   const onKeyDown = (e: RKeyboardEvent<HTMLDivElement>) => {
     if (isImeComposing(e)) return;
     const dir = e.key === "ArrowUp" ? "up" : e.key === "ArrowDown" ? "down" : e.key === "ArrowLeft" ? "left" : e.key === "ArrowRight" ? "right" : null;
@@ -948,21 +957,50 @@ export default function AtlasStage(props: AtlasStageProps) {
     }
     if (e.key === "+" || e.key === "=") {
       e.preventDefault();
-      props.onZoom(clamp(props.zoom * CAM.ZOOM_STEP, CAM.ZOOM_MIN, CAM.ZOOM_MAX));
+      zoomIn();
       return;
     }
     if (e.key === "-") {
       e.preventDefault();
-      props.onZoom(clamp(props.zoom / CAM.ZOOM_STEP, CAM.ZOOM_MIN, CAM.ZOOM_MAX));
+      zoomOut();
       return;
     }
     if (e.key === "0") {
       e.preventDefault();
-      userMovedRef.current = false;
-      props.onZoom(1);
-      setLocalCenter((n) => n + 1);
+      zoomReset();
     }
   };
+
+  // v49.181 / D353：舞台不持有焦点（焦点在工具栏 / 卡片）时，Ctrl/Cmd + = / - / 0 也要能缩放。
+  // 舞台自身 onKeyDown 先跑并 preventDefault，本监听据 defaultPrevented 让路，避免同一次按键走两步。
+  useEffect(() => {
+    if (props.phase === "exiting") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (isImeComposing(e) || isTextEntryTarget(e.target) || e.defaultPrevented) return;
+      if (e.key === "=" || e.key === "+") {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onZoom(clamp(props.zoom * CAM.ZOOM_STEP, CAM.ZOOM_MIN, CAM.ZOOM_MAX));
+        return;
+      }
+      if (e.key === "-") {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onZoom(clamp(props.zoom / CAM.ZOOM_STEP, CAM.ZOOM_MIN, CAM.ZOOM_MAX));
+        return;
+      }
+      if (e.key === "0") {
+        e.preventDefault();
+        e.stopPropagation();
+        userMovedRef.current = false;
+        props.onZoom(1);
+        setLocalCenter((n) => n + 1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [props.phase, props.zoom, props.onZoom]);
 
   // window 级 Esc（冒泡阶段；输入中 / 菜单展开时不退出）
   useEffect(() => {

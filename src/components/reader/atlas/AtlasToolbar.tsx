@@ -7,9 +7,11 @@ import type { MaterialMapMeta } from "../../../lib/mindmap";
 import type { GraphEstimate } from "../../../lib/mindmapV2";
 import { isImeComposing } from "../../../lib/ime";
 import { useT } from "../../../lib/i18n";
+import { motionPreference } from "../../../lib/mindmap/v2/animate";
 import { CAM, atlasChain, defaultExpanded } from "../../../lib/flow/atlasLayout";
 import { IconChevronDown } from "../../icons";
 
+const clamp01 = (v: number): number => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
 const V2_GENERATOR = "m15v2-engine-1";
 
 /** D338：导出格式（图片两种 + 可编辑大纲三种） */
@@ -75,6 +77,7 @@ type MenuId = "gen" | "versions" | "view" | "crumbs";
 
 export default function AtlasToolbar(p: AtlasToolbarProps) {
   const T = useT();
+  const motionOff = motionPreference() === "off";
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [narrow, setNarrow] = useState(false);
   const [openMenu, setOpenMenu] = useState<MenuId | null>(null);
@@ -96,7 +99,7 @@ export default function AtlasToolbar(p: AtlasToolbarProps) {
   const busy = !!(p.genRun || p.allRun);
   const isNotice = !p.unsupported && !p.feedLine && !p.genRun && !p.allRun && !!p.notice;
   const run = p.genRun ?? p.allRun;
-  const progress = run && run.total > 0 ? run.done / run.total : null;
+  const progress = run && run.total > 0 ? clamp01(run.done / run.total) : null;
 
   const chain = useMemo(() => atlasChain(p.graph, p.focus), [p.graph, p.focus]);
   const crumbs = useMemo(() => {
@@ -214,7 +217,14 @@ export default function AtlasToolbar(p: AtlasToolbarProps) {
   })();
 
   return (
-    <div className="atlas-toolbar" role="toolbar" aria-label={T("结构全景")} data-narrow={narrow ? "1" : undefined} ref={rootRef}>
+    <div
+      className="atlas-toolbar"
+      role="toolbar"
+      aria-label={T("结构全景")}
+      data-narrow={narrow ? "1" : undefined}
+      data-motion={motionOff ? "off" : undefined}
+      ref={rootRef}
+    >
       <div className="atlas-crumbs">
         {crumbNodes.map((c, i) =>
           c.kind === "gap" ? (
@@ -272,7 +282,7 @@ export default function AtlasToolbar(p: AtlasToolbarProps) {
         <div className="atlas-status" data-atlas-status data-busy={busy ? "1" : undefined} title={status}>
           <i className="atlas-status-dot" aria-hidden="true" />
           <span className="atlas-status-text">{status}</span>
-          {progress != null ? <span className="atlas-status-bar" aria-hidden="true"><i style={{ width: `${Math.round(progress * 100)}%` }} /></span> : null}
+          {progress != null ? <span className="atlas-status-bar" aria-hidden="true"><i style={{ transform: `scaleX(${progress})` }} /></span> : null}
           {isNotice ? <button type="button" className="atlas-status-x" aria-label={T("关闭提示")} onClick={p.onClearNotice}>×</button> : null}
         </div>
       ) : null}

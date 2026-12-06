@@ -24,6 +24,8 @@ import { sanitizeDomain, udcLabel, UDC_LEAVES, UDC_MAX, UDC_OTHER } from "../lib
 import { eventBus } from "../lib/eventbus";
 import { readingStats } from "../lib/stats";
 import { useUnitReadDwell } from "../lib/unitReadDwell";
+import { captureShift, playShift, type ShiftSnapshot, type ShiftTarget } from "../lib/railShift";
+import { WB_WIDTH, registerDockHost } from "../lib/workbenchLayout";
 import Dropdown from "./Dropdown";
 import OcclusionShapes from "./OcclusionShapes";
 import OcclusionEditor from "./editor/OcclusionEditor";
@@ -74,7 +76,11 @@ import {
   type ReaderSettings,
   type ReaderTocItem,
   type RelocateInfo,
-  type SourceAnchorGeometry
+  type SourceAnchorGeometry,
+  type ZoomGestureInfo,
+  consumeWheelSteps,
+  stepZoomPercent,
+  wheelDeltaToPixels
 } from "../lib/reader/service";
 // v48.24 批3（§4 文中留痕）：标记的数据面（哪些根摘录要画、浮层显示什么）——纯函数，零 DOM
 import { aggregateCardCounts, buildAnnotationItems, buildDocMarks } from "../lib/reader/marks";
@@ -707,6 +713,24 @@ export default function Reader({
   // 与摘录批注轨 data-rail-anim 同一口径（2026-10-09 裁定「进入页面不左→右滑入」）。
   // v49.105（D271）：悬停覆盖层的淡入/位移也走同一道门（用户首次悬停即视为手势）。
   const [railAnimate, setRailAnimate] = useState(false);
+  // v49.176 / D346：固定/取消固定的正文让位＝FLIP（轨宽一次落位 + 正文列与全景钮 transform 平移）。
+  // 改 sidebarPinned 前由 setPinnedShifted 拍下旧位置，提交后在 layout effect 里播放。
+  const engineColRef = useRef<HTMLDivElement | null>(null);
+  const pinShiftRef = useRef<{ snap: ShiftSnapshot; pin: boolean } | null>(null);
+  const setPinnedShifted = useCallback((pin: boolean) => {
+    if (sidebarPinnedRef.current !== pin) {
+      pinShiftRef.current = { snap: captureShift([engineColRef.current, atlasBtnRef.current]), pin };
+    }
+    setSidebarPinned(pin);
+  }, []);
+  useLayoutEffect(() => {
+    const pending = pinShiftRef.current;
+    pinShiftRef.current = null;
+    if (!pending || pending.pin !== sidebarPinned) return;
+    // 固定＝与轨/侧栏展开同参（--dur-panel）；取消固定＝与侧栏滑出同参，两缘同拍
+    if (pending.pin) playShift(pending.snap);
+    else playShift(pending.snap, "--dur-peek-slide-out", "--ease-peek-slide-out");
+  }, [sidebarPinned]);
   /** 工具栏两个弹出组（更多 / 阅读设置）：同刻只开一个，点外部/Esc 收起（D5-B） */
   const [toolMenu, setToolMenu] = useState<"more" | "settings" | null>(null);
   /** D130 P1：主题命名就地表（false=未在命名；命名草稿单独存，确认/失焦写入 customThemes） */
@@ -857,7 +881,7 @@ export default function Reader({
     lensClosedBySidebarRef.current = false;
     if (sidebarPinned) {
       setRailAnimate(true);
-      setSidebarPinned(false);
+      setPinnedShifted(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lensOpen]);
@@ -877,7 +901,7 @@ export default function Reader({
     if (restore) {
       setRailAnimate(true);
       setSidebarPeek(false);
-      setSidebarPinned(true);
+      setPinnedShifted(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lensOpen]);
@@ -1039,10 +1063,37 @@ export default function Reader({
     });
   }, [engineMode]);
 
-  const persistReaderSettings = (next: ReaderSettings) => {
+  /**
+   * v49.181 / D351：快捷缩放在滚轮/捏合期间可能连续多步——界面每步即时生效，
+   * 但设置写入去抖到最后一次手势后一次（避免每个 wheel 事件一趟 IPC + JSON 写）。
+   * 键盘/菜单等离散操作仍即时写。readerSettingsRef 同步更新，保证同一帧内连续步进不读到旧值。
+   */
+  const persistTimerRef = useRef<number | null>(null);
+  const persistReaderSettings = (next: ReaderSettings, opts?: { debounce?: boolean }) => {
+    readerSettingsRef.current = next;
     setReaderSettings(next);
+    if (opts?.debounce) {
+      if (persistTimerRef.current !== null) window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = window.setTimeout(() => {
+        persistTimerRef.current = null;
+        void settingsStore.set("app", "readerSettings", readerSettingsRef.current);
+      }, 280);
+      return;
+    }
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
     void settingsStore.set("app", "readerSettings", next);
   };
+  // 去抖窗口内离开阅读器：把最后一档写进设置，不能把用户刚调的大小丢掉
+  useEffect(() => () => {
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+      void settingsStore.set("app", "readerSettings", readerSettingsRef.current);
+    }
+  }, []);
 
   const changeReaderMode = (mode: ReaderModeConfig) => {
     const next = { ...readerSettingsRef.current, mode };
@@ -1063,25 +1114,82 @@ export default function Reader({
     kernelRef.current?.applyAppearance(resolveAppearanceT(next));
     // D297：不再写应用明暗设置——明暗档覆盖由下方 effect 按解析后的阅读主题派生（视图态）
   };
-  // v29 PDF 专用缩放（foliate 引擎无此控件）
-  const changeReaderZoom = (zoom: NonNullable<ReaderAppearance["zoom"]>) => {
+  // v29 PDF 专用缩放（foliate 引擎无此控件；v49.181 / D351 起快捷手势也走这里）
+  const changeReaderZoom = (zoom: NonNullable<ReaderAppearance["zoom"]>, opts?: { debounce?: boolean }) => {
     track("reader.appearance", { libraryItemId: itemId, props: { key: "zoom" } });
     const next = { ...readerSettingsRef.current, appearance: { ...readerSettingsRef.current.appearance, zoom } };
-    persistReaderSettings(next);
+    persistReaderSettings(next, opts);
     kernelRef.current?.applyAppearance(resolveAppearanceT(next));
   };
 
   // ---------- D130 R3：个性化外观（行距/边距/版心/翻页过渡/自定义主题） ----------
   /** 行距/边距/版心/动画过渡：与快捷菜单、设置页读写同一字段（appearance.*），双向即时一致 */
-  const changeReaderAppearance = (patch: Partial<ReaderAppearanceEx>) => {
+  const changeReaderAppearance = (patch: Partial<ReaderAppearanceEx>, opts?: { debounce?: boolean }) => {
     track("reader.appearance", { libraryItemId: itemId, props: { key: Object.keys(patch).slice(0, 6).join(",") } });
     const next = normalizeReaderSettings({
       ...readerSettingsRef.current,
       appearance: { ...readerSettingsRef.current.appearance, ...patch }
     });
-    persistReaderSettings(next);
+    persistReaderSettings(next, opts);
     kernelRef.current?.applyAppearance(resolveAppearanceT(next));
   };
+  // ---------- v49.181 / D351：快速缩放（Ctrl+滚轮 / 触控板捏合 / 键盘） ----------
+  // 滚轮累积器：一次手势由多个 wheel 事件组成，满 100px 才走一步（鼠标一格≈一步）。
+  const zoomWheelAccRef = useRef(0);
+  const zoomTrackAtRef = useRef(0);
+  /**
+   * steps>0＝放大、<0＝缩小。所有格式共用 `appearance.zoom` 百分比：
+   * PDF 由 pdf.js 消费；EPUB 等重排格式由章节文档的 CSS zoom 消费（v49.181 / D352），
+   * 文字、图片、版心一起缩放，而不是只改字号。
+   */
+  const applyZoomSteps = (steps: number, opts?: { debounce?: boolean }) => {
+    if (!engineMode || !Number.isFinite(steps) || steps === 0) return;
+    const cur = readerSettingsRef.current;
+    const raw = cur.appearance.zoom;
+    // PDF 的 fit 模式先按 pdf.js 当前 scale 折算成百分比，再从这一档继续放大/缩小
+    const base = typeof raw === "number"
+      ? raw
+      : engineKind === "pdf"
+        ? kernelRef.current?.getZoomPercent?.() ?? 100
+        : 100;
+    const next = stepZoomPercent(base, steps);
+    if (typeof raw === "number" && next === raw) return;
+    const nextSettings = { ...cur, appearance: { ...cur.appearance, zoom: next } };
+    const now = Date.now();
+    if (now - zoomTrackAtRef.current > 800) {
+      zoomTrackAtRef.current = now;
+      track("reader.appearance", { libraryItemId: itemId, props: { key: "zoom" } });
+    }
+    persistReaderSettings(nextSettings, opts);
+    kernelRef.current?.applyAppearance(resolveAppearanceT(nextSettings));
+  };
+
+  function resetReaderZoom() {
+    if (engineKind === "pdf") {
+      if (readerSettingsRef.current.appearance.zoom === "page-width") return;
+      changeReaderZoom("page-width");
+      return;
+    }
+    // 重排格式：100% = 原始版式（字号仍是设置页独立字段，不被缩放改写）
+    if (readerSettingsRef.current.appearance.zoom === 100) return;
+    changeReaderZoom(100);
+  }
+
+  function handleZoomGesture(info: ZoomGestureInfo) {
+    // 与键盘缩小/放大同一守卫：弹层/挖空编辑器在场时不抢正文手势
+    if (manualOpen || aiPanel || occlEditor) return;
+    const px = wheelDeltaToPixels(info.deltaY, info.deltaMode ?? 0);
+    if (px === 0) return;
+    // 反向手势先清掉上一方向的未满一档余量，否则先往下再往上会「半天没反应」
+    if (zoomWheelAccRef.current !== 0 && Math.sign(px) !== Math.sign(zoomWheelAccRef.current)) {
+      zoomWheelAccRef.current = 0;
+    }
+    const { steps, remainder } = consumeWheelSteps(zoomWheelAccRef.current, px);
+    zoomWheelAccRef.current = remainder;
+    // wheel 向下（steps>0）＝缩小；取反后交给统一步进
+    if (steps !== 0) applyZoomSteps(-steps, { debounce: true });
+  }
+
   /** P1 应用已存主题：写 custom 档 + 该套色值；**不回写**条目本身（重复「保存」才新增，避免别名漂移） */
   const applySavedTheme = (t: CustomThemeEntry) => {
     changeReaderAppearance({ theme: "custom", bgColor: t.bgColor, fgColor: t.fgColor });
@@ -1215,6 +1323,43 @@ export default function Reader({
     window.removeEventListener("keydown", g.endOnGesture);
     reflowGuardRef.current = null;
   }, []);
+  useEffect(() => () => clearReflowGuard(), [clearReflowGuard]);
+
+  /** 安装瞬时 ReflowGuard（幂等：先清旧 guard 再安装）——侧栏固定切换与制卡台开合共用 */
+  const installReflowGuard = useCallback(() => {
+    const k = kernelRef.current;
+    const zoom = readerSettingsRef.current.appearance.zoom;
+    const cfi = k?.getCurrentLocation?.()?.cfi ?? null;
+    // 数值缩放才需要页内锚点还原；fit 模式只保当前页（引擎自适应）
+    const point = typeof zoom === "number" ? k?.captureViewPoint?.() ?? null : null;
+    const restore = () => {
+      if (point) k?.restoreViewPoint?.(point);
+      else if (cfi) void k?.goTo?.({ cfi });
+    };
+    // 用户手势＝布局窗口结束（之后属于用户自己的导航，照常写进度）
+    const endOnGesture = () => clearReflowGuard();
+    const guard: ReflowGuard = { restore, restoring: false, clearTimer: null, endOnGesture };
+    clearReflowGuard();
+    if (!k) return;
+    reflowGuardRef.current = guard;
+    window.addEventListener("wheel", endOnGesture, { passive: true });
+    window.addEventListener("pointerdown", endOnGesture);
+    window.addEventListener("keydown", endOnGesture);
+    if (point) {
+      // PDF 数值缩放：宽度变化不产生 relocate（页码没变）⇒ 布局落地后自己还原（两帧足够）
+      window.requestAnimationFrame(() =>
+        window.requestAnimationFrame(() => {
+          if (reflowGuardRef.current !== guard || !guard.restore) return;
+          guard.restore = undefined;
+          guard.restoring = true;
+          restore();
+        })
+      );
+    }
+    // 兜底（有界）：还原的 relocate 迟迟不来（引擎无 relocate / 位置本就未变）时也要收掉守卫，
+    // 不让它长期压制用户后续的进度写入
+    guard.clearTimer = window.setTimeout(() => clearReflowGuard(), 3000);
+  }, [clearReflowGuard]);
 
   // 引擎进度：relocate 防抖落进度 + 阅读统计（charPos = fraction × 全书字符数近似，热力图口径不变）
   const handleEngineRelocate = useCallback(
@@ -1268,58 +1413,160 @@ export default function Reader({
   /** 侧栏开关（D5-B 入口；v49.105 / D271 两态）：未固定 → 固定展开并持久化；已固定 → 立即收起并抑制到指针离开。
    *  先快照+布防，再改宽度——布局引起的 relocate 不写进度；悬停覆盖层不重排，不走本函数。 */
   const toggleSidebar = useCallback(() => {
-    const k = kernelRef.current;
-    const zoom = readerSettingsRef.current.appearance.zoom;
-    const cfi = k?.getCurrentLocation?.()?.cfi ?? null;
-    // 数值缩放才需要页内锚点还原；fit 模式只保当前页（引擎自适应）
-    const point = typeof zoom === "number" ? k?.captureViewPoint?.() ?? null : null;
-    const restore = () => {
-      if (point) k?.restoreViewPoint?.(point);
-      else if (cfi) void k?.goTo?.({ cfi });
-    };
-    // 用户手势＝布局窗口结束（之后属于用户自己的导航，照常写进度）
-    const endOnGesture = () => clearReflowGuard();
-    const guard: ReflowGuard = { restore, restoring: false, clearTimer: null, endOnGesture };
-    clearReflowGuard();
-    reflowGuardRef.current = guard;
-    window.addEventListener("wheel", endOnGesture, { passive: true });
-    window.addEventListener("pointerdown", endOnGesture);
-    window.addEventListener("keydown", endOnGesture);
+    installReflowGuard();
     clearPeekTimer();
     if (sidebarPinnedRef.current) {
-      // 取消固定＝立即收起（参考实现单帧切换）；指针仍在按钮上时抑制自动展开
+      // 取消固定＝面板滑出 + 正文回位（v49.176 / D346：原「单帧切换」无动效，现与悬停移出同一条滑出）；
+      // 指针仍在按钮上时抑制自动展开
       const pointerOnToggle = sidebarToggleRef.current?.matches(":hover") ?? false;
-      setRailAnimate(false);
+      setRailAnimate(true);
       peekSuppressedRef.current = pointerOnToggle;
       sidebarHoverRef.current = pointerOnToggle;
       setSidebarPeek(false);
-      setSidebarPinned(false);
+      setPinnedShifted(false);
       void settingsStore.set("app", "sidebarPinned", false)
         .catch((err) => console.warn("[rail] 持久化 sidebarPinned=false 失败", err));
     } else {
-      // 固定＝轨宽 280 占位（D139 的 240ms 轨宽过渡），悬停覆盖层并回布局
+      // 固定＝轨宽 280 一次落位、正文 transform 平移让位；若此刻正悬停展开，面板已在终位、
+      // 不收起不重放（is-peek → 固定的 transform 均为 none）
       setRailAnimate(true);
       peekSuppressedRef.current = false;
       setSidebarPeek(false);
-      setSidebarPinned(true);
+      setPinnedShifted(true);
       void settingsStore.set("app", "sidebarPinned", true)
         .catch((err) => console.warn("[rail] 持久化 sidebarPinned=true 失败", err));
     }
-    if (point) {
-      // PDF 数值缩放：宽度变化不产生 relocate（页码没变）⇒ 布局落地后自己还原（两帧足够）
-      window.requestAnimationFrame(() =>
-        window.requestAnimationFrame(() => {
-          if (reflowGuardRef.current !== guard || !guard.restore) return;
-          guard.restore = undefined;
-          guard.restoring = true;
-          restore();
-        })
-      );
+  }, [clearPeekTimer, installReflowGuard, setPinnedShifted]);
+
+  // D347：制卡台页内开合 FLIP 让位与 ReflowGuard 联动。
+  // 严禁捕获 .reader-engine-main（.flow-shift-target，避免与 StructureFlowHost 内联 transform 冲突）；
+  // engineColRef 在右侧开合下 left 恒为 0（无效）；按阅读模式分场景捕获受影响元素。
+  useEffect(() => {
+    return registerDockHost({
+      beforeToggle: installReflowGuard,
+      capture: () => {
+        const targets: ShiftTarget[] = [];
+        const wbOpen = document.documentElement.dataset.wbOpen === "1";
+        const col = engineColRef.current;
+        if (col) {
+          const controlsRight = col.querySelector<HTMLElement>(".reader-engine-controls-right");
+          if (controlsRight) targets.push({ el: controlsRight, anchor: "left" });
+          const pageInfo = col.querySelector<HTMLElement>(".reader-pageinfo");
+          if (pageInfo && pageInfo.getBoundingClientRect().width > 0) {
+            targets.push({ el: pageInfo, anchor: "left" });
+          }
+          const vp = viewportRef.current;
+          if (vp) {
+            if (engineKind === "pdf") {
+              // 统一捕获 .reader-engine-host（不单独捕获 .page 或 .spread）：
+              // 避免被内层真滚动容器 .pdf-viewer-container（overflow: auto）裁切，并保持标记层/角标层同层刚体平移。
+              const host = vp.querySelector<HTMLElement>(".reader-engine-host");
+              if (host) {
+                const hostRect = host.getBoundingClientRect();
+                const container = host.querySelector<HTMLElement>(".pdf-viewer-container") ?? host;
+                const cRect = container.getBoundingClientRect();
+                const rows = new Map<Element, { left: number; right: number }>();
+                for (const el of Array.from(host.querySelectorAll<HTMLElement>(".pdfViewer .page"))) {
+                  const rect = el.getBoundingClientRect();
+                  if (!(rect.width > 0 && rect.height > 0 && rect.bottom > cRect.top && rect.top < cRect.bottom)) continue;
+                  const rowEl = el.closest(".spread") ?? el;
+                  const cur = rows.get(rowEl);
+                  if (cur) {
+                    cur.left = Math.min(cur.left, rect.left);
+                    cur.right = Math.max(cur.right, rect.right);
+                  } else {
+                    rows.set(rowEl, { left: rect.left, right: rect.right });
+                  }
+                }
+                if (rows.size > 0) {
+                  let contentW = 0;
+                  for (const row of rows.values()) {
+                    contentW = Math.max(contentW, row.right - row.left);
+                  }
+                  const beforeW = hostRect.width;
+                  const afterW = wbOpen ? beforeW + WB_WIDTH : Math.max(0, beforeW - WB_WIDTH);
+                  const minDx = -Math.max(0, (afterW - contentW) / 2);
+                  const maxDx = Math.max(0, (beforeW - contentW) / 2);
+                  targets.push({ el: host, anchor: "center", minDx, maxDx });
+                } else {
+                  targets.push({ el: host, anchor: "center" });
+                }
+              }
+            } else {
+              const vpRect = vp.getBoundingClientRect();
+              const afterW = wbOpen ? vpRect.width + WB_WIDTH : Math.max(0, vpRect.width - WB_WIDTH);
+              const gutterW = flowGutterRef.current?.getBoundingClientRect().width ?? 0;
+              const mainAfterW = Math.max(0, afterW - gutterW);
+              const settings = readerSettingsRef.current;
+              const isSpread = settings.mode.flow === "paged" && Boolean(settings.mode.spread) && mainAfterW >= vpRect.height;
+              const maxInline = resolveAppearanceT(settings).maxInlineSize ?? 720;
+              const cols = isSpread ? 2 : 1;
+              const minDx = -Math.max(0, (mainAfterW - cols * maxInline) / 2);
+              targets.push({ el: vp, anchor: "center", minDx });
+            }
+          }
+          return targets;
+        }
+        // Markdown 回退模式：改捕 .reader-scroll（避免外层 overflow-y:auto 计算成 overflow-x:auto 裁切 .reader-markdown）
+        const scroll = scrollRef.current;
+        if (scroll) {
+          const md = scroll.querySelector<HTMLElement>(".reader-markdown");
+          const cs = getComputedStyle(scroll);
+          const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+          const baseW = scroll.clientWidth > 0 ? scroll.clientWidth : scroll.getBoundingClientRect().width;
+          const beforeInnerW = Math.max(0, baseW - padX);
+          const afterInnerW = wbOpen ? beforeInnerW + WB_WIDTH : Math.max(0, beforeInnerW - WB_WIDTH);
+          const mdMaxRaw = md ? parseFloat(getComputedStyle(md).maxWidth) : NaN;
+          const mdMaxW = Number.isFinite(mdMaxRaw) && mdMaxRaw > 0 ? mdMaxRaw : 680;
+          const mdBeforeW = md ? md.getBoundingClientRect().width : Math.min(beforeInnerW, mdMaxW);
+          const mdAfterW = Math.min(afterInnerW, mdMaxW);
+          const minDx = -Math.max(0, (afterInnerW - mdAfterW) / 2);
+          const maxDx = Math.max(0, (beforeInnerW - mdBeforeW) / 2);
+          targets.push({ el: scroll, anchor: "center", minDx, maxDx });
+        }
+        return targets;
+      }
+    });
+  }, [engineKind, installReflowGuard]);
+
+  // D347：制卡台 / 侧栏 / 结构流预留槽位改变 PDF 容器宽时（window.resize 不触发），
+  // .page 会立即在 .pdf-viewer-container 内重新居中；同步重算标记层与角标层偏移，避免与正文错位。
+  const pdfHostWRef = useRef<number | null>(null);
+  const syncPdfMarksOnWidthChange = useCallback((reset = false) => {
+    if (reset || !engineMode || engineKind !== "pdf") {
+      pdfHostWRef.current = null;
+      return;
     }
-    // 兜底（有界）：还原的 relocate 迟迟不来（引擎无 relocate / 位置本就未变）时也要收掉守卫，
-    // 不让它长期压制用户后续的进度写入
-    guard.clearTimer = window.setTimeout(() => clearReflowGuard(), 3000);
-  }, [clearPeekTimer, clearReflowGuard]);
+    const host = viewportRef.current?.querySelector<HTMLElement>(".reader-engine-host");
+    if (!host) {
+      pdfHostWRef.current = null;
+      return;
+    }
+    const w = host.getBoundingClientRect().width;
+    if (!(w > 0)) return;
+    const prev = pdfHostWRef.current;
+    pdfHostWRef.current = w;
+    if (prev !== null && Math.abs(w - prev) > 0.5 && marksRef.current.length > 0) {
+      kernelRef.current?.setDocumentMarks?.(marksRef.current);
+    }
+  }, [engineMode, engineKind]);
+
+  useLayoutEffect(() => {
+    syncPdfMarksOnWidthChange(true);
+  }, [syncPdfMarksOnWidthChange, engineRetry, engineSource]);
+
+  useLayoutEffect(() => {
+    syncPdfMarksOnWidthChange();
+  }, [syncPdfMarksOnWidthChange, dockOpen, sidebarPinned, engineRetry, engineSource]);
+
+  useEffect(() => {
+    if (!engineMode || engineKind !== "pdf" || typeof ResizeObserver === "undefined") return;
+    const host = viewportRef.current?.querySelector<HTMLElement>(".reader-engine-host");
+    if (!host) return;
+    const ro = new ResizeObserver(() => syncPdfMarksOnWidthChange());
+    ro.observe(host);
+    return () => ro.disconnect();
+  }, [engineMode, engineKind, engineRetry, engineSource, syncPdfMarksOnWidthChange]);
 
   // 收起态让侧栏退出可聚焦树（淡出期间也不再接受键盘）；展开当帧解除。
   // 若收起时焦点正在面板内，把焦点送回开关钮（否则 inert 会把焦点丢到 body，Tab 从头开始）。
@@ -2128,8 +2375,14 @@ export default function Reader({
     "reader.lookupWord": { when: () => readerShortcutReady, run: () => selAct.lookup() },
     // D130 P4c：翻页键入命令条（←/→ 从壳层 keydown 迁入；焦点/模态守卫由 dispatchKey 统一承担，
     // 与既有 reader.extract 等命令同一条链；弹层在场的让路语义与迁移前壳层守卫一致）
-    "reader.turnPrev": { when: () => engineMode && !manualOpen && !aiPanel && !occlEditor, run: () => void turnPage(-1) },
-    "reader.turnNext": { when: () => engineMode && !manualOpen && !aiPanel && !occlEditor, run: () => void turnPage(1) }
+    // v49.181 / D353：结构全景打开时，方向键/缩放键交给全景自己（否则窗口捕获相会把它们吃成
+    // 后台阅读器的翻页/缩放，全景的键盘操作永远收不到）
+    "reader.turnPrev": { when: () => engineMode && !atlasOpen && !manualOpen && !aiPanel && !occlEditor, run: () => void turnPage(-1) },
+    "reader.turnNext": { when: () => engineMode && !atlasOpen && !manualOpen && !aiPanel && !occlEditor, run: () => void turnPage(1) },
+    // v49.181 / D351：放大/缩小/重置——与 Ctrl+滚轮、触控板捏合同一条缩放链
+    "reader.zoomIn": { when: () => engineMode && !atlasOpen && !manualOpen && !aiPanel && !occlEditor, run: () => applyZoomSteps(1) },
+    "reader.zoomOut": { when: () => engineMode && !atlasOpen && !manualOpen && !aiPanel && !occlEditor, run: () => applyZoomSteps(-1) },
+    "reader.zoomReset": { when: () => engineMode && !atlasOpen && !manualOpen && !aiPanel && !occlEditor, run: () => resetReaderZoom() }
   });
 
   // D88 §5.2 pageinfo 文案：页码（PDF 的 pageIndex+1）与当前章节名（TOC 按 chapterHref 匹配），
@@ -2147,6 +2400,33 @@ export default function Reader({
   const savedThemes = readerSettings.customThemes ?? [];
   const resolvedAppearance = resolveAppearanceT(readerSettings);
   const pagedLike = readerSettings.mode.flow === "paged"; // 对开（spread）也是 flow=paged
+  // v49.181 / D351–D352：快捷缩放可产生 10% 档，选单必须能显示当前值（否则按钮只剩裸数字）；
+  // PDF 另有 fit 档，EPUB 等重排格式从 100% 起（缺省/旧 fit 值都按 100% 显示）。
+  const zoomRaw = readerSettings.appearance.zoom;
+  const readerZoomValue = engineKind === "pdf"
+    ? String(zoomRaw ?? "page-width")
+    : String(typeof zoomRaw === "number" ? zoomRaw : 100);
+  const readerZoomOptions = (() => {
+    const list = [
+      ...(engineKind === "pdf"
+        ? [
+            { value: "page-width", label: T("适应宽度") },
+            { value: "page-fit", label: T("适应页面") }
+          ]
+        : []),
+      { value: "50", label: "50%" },
+      { value: "75", label: "75%" },
+      { value: "100", label: "100%" },
+      { value: "125", label: "125%" },
+      { value: "150", label: "150%" },
+      { value: "200", label: "200%" }
+    ];
+    if (!list.some((o) => o.value === readerZoomValue)) {
+      const at = list.findIndex((o) => Number(o.value) > Number(readerZoomValue));
+      list.splice(at < 0 ? list.length : at, 0, { value: readerZoomValue, label: `${readerZoomValue}%` });
+    }
+    return list;
+  })();
   // P4a：动画过渡开关——D241 起 foliate 引擎三种模式都生效（分页/对开＝章内滑行 + 跨章淡入；
   // 滚动＝PageDown/空格整屏缓动 + 跨章淡入）；PDF 为连续滚动容器不适用 → 禁用态
   const turnAnimatedEnabled = engineKind === "foliate";
@@ -2298,7 +2578,7 @@ export default function Reader({
                     }
                   />
                 </div>
-                <div className="reader-engine-col">
+                <div className="reader-engine-col" ref={engineColRef}>
               <div className="reader-engine-controls" data-atlas={atlasOpen ? "1" : undefined}>
                 <div className="reader-engine-controls-group reader-engine-controls-right">
                   {/* v48.44（D84）：翻页钮移到「更多」左侧。
@@ -2565,27 +2845,16 @@ export default function Reader({
                           </button>
                         )}
                       </div>
-                      {engineKind === "pdf" && (
-                        <div className="reader-tool-menu-row" data-reader-row="zoom">
-                          <span className="reader-tool-menu-label">{T("缩放")}</span>
-                          <Dropdown
-                            title={T("缩放")}
-                            showSelectedCheck
-                            value={String(readerSettings.appearance.zoom ?? "page-width")}
-                            options={[
-                              { value: "page-width", label: T("适应宽度") },
-                              { value: "page-fit", label: T("适应页面") },
-                              { value: "50", label: "50%" },
-                              { value: "75", label: "75%" },
-                              { value: "100", label: "100%" },
-                              { value: "125", label: "125%" },
-                              { value: "150", label: "150%" },
-                              { value: "200", label: "200%" }
-                            ]}
-                            onChange={(v) => changeReaderZoom(v === "page-width" || v === "page-fit" ? v : Number(v))}
-                          />
-                        </div>
-                      )}
+                      <div className="reader-tool-menu-row" data-reader-row="zoom">
+                        <span className="reader-tool-menu-label">{T("缩放")}</span>
+                        <Dropdown
+                          title={T("缩放")}
+                          showSelectedCheck
+                          value={readerZoomValue}
+                          options={readerZoomOptions}
+                          onChange={(v) => changeReaderZoom(v === "page-width" || v === "page-fit" ? v : Number(v))}
+                        />
+                      </div>
                     </div>
                   </ReaderToolMenu>
                 </div>
@@ -2640,6 +2909,7 @@ export default function Reader({
                   }}
                   onContentPointerUp={handleEnginePointerUp}
                   onImageClick={(img) => void handleEngineImageClick(img)}
+                  onZoomGesture={handleZoomGesture}
                   onReady={handleEngineReady}
                   beforeOpen={handleEngineBeforeOpen}
                   onError={(msg) => setEngineError(msg)}
@@ -2695,6 +2965,7 @@ export default function Reader({
               {/* 结构流宿主：渲染层 portal 到 body；不新增窗口 / preload / IPC */}
               <StructureFlowHost
                 kernel={lensKernel}
+                engineKind={engineKind}
                 documentId={lensDocId}
                 title={lensTitle}
                 open={lensOpen && lensSupported}
@@ -2758,29 +3029,31 @@ export default function Reader({
               </div>
             </div>
           )}
-
-          {selection && (
-            <SelectionMenu
-              anchor={selection.rect}
-              container={scrollRef.current?.getBoundingClientRect() ?? null}
-              colors={ANNOT_PALETTE}
-              onCreate={createMenuAnnotation}
-              onUpdateColor={saveAnnotationColor}
-              onUpdateForm={saveAnnotationForm}
-              onUpgrade={async (id) => {
-                await upgradeAnnotation(id);
-                showToast(T("已升级为摘录 · 同一条记录"));
-              }}
-              onSaveComment={saveAnnotationComment}
-              onAlreadyExtracted={() => showToast(T("已在学习队列"))}
-              byLocked={multiKeyHeld}
-              form={annotForm}
-              onFormChange={setAnnotForm}
-              barStyle={selBarStyle}
-              actions={{ manual: selAct.manual, aiCards: selAct.aiCards, explain: selAct.explain, lookup: selAct.lookup }}
-            />
-          )}
         </div>
+
+        {/* D347：position: fixed 浮条置于 .reader-body 直系子节点（.reader-scroll 外），
+            防止 Markdown 分支在 .reader-scroll 240ms transform FLIP 期间临时形成包含块而竖向偏移 */}
+        {selection && (
+          <SelectionMenu
+            anchor={selection.rect}
+            container={scrollRef.current?.getBoundingClientRect() ?? null}
+            colors={ANNOT_PALETTE}
+            onCreate={createMenuAnnotation}
+            onUpdateColor={saveAnnotationColor}
+            onUpdateForm={saveAnnotationForm}
+            onUpgrade={async (id) => {
+              await upgradeAnnotation(id);
+              showToast(T("已升级为摘录 · 同一条记录"));
+            }}
+            onSaveComment={saveAnnotationComment}
+            onAlreadyExtracted={() => showToast(T("已在学习队列"))}
+            byLocked={multiKeyHeld}
+            form={annotForm}
+            onFormChange={setAnnotForm}
+            barStyle={selBarStyle}
+            actions={{ manual: selAct.manual, aiCards: selAct.aiCards, explain: selAct.explain, lookup: selAct.lookup }}
+          />
+        )}
 
         {/* D88 §8：右侧制卡面板（手动态/AI 态经 SelectionPanels 换容器）；dock 头 meta＝材料名（§8.2） */}
         <SelectionPanels

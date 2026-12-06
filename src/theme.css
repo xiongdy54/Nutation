@@ -189,10 +189,19 @@
   --dur-hover: 160ms;  /* hover 过渡（skill 原则 9：150-200ms） */
   --dur-press: 60ms;   /* active 按压（skill 原则 9：50-100ms） */
   --dur-panel: 240ms;  /* 栏/停靠面板开合（摘录轨 + 底栏让位同步） */
-  /* v49.105 / D271：阅读器悬停覆盖层——参考实现源码值（opacity 140ms / transform 180ms） */
+  /* v49.105 / D271：阅读器悬停覆盖层——参考实现源码值（雨林皮肤保留 opacity 140ms / transform 180ms） */
   --dur-peek: 140ms;
   --dur-peek-move: 180ms;
   --ease-peek-move: cubic-bezier(0.32, 0.72, 0, 1);
+  /* Swiss 默认皮肤：左侧栏悬停滑入/滑出（纯位移动效，无透明度混合）。
+     v49.176 / D346：入场曲线首帧位移 ≤50px（原 .22,1,.36,1 首帧 130px＝「弹出」而非滑入）；
+     出场用对称缓入缓出（原出场沿用减速曲线，首帧即跳 90px）。 */
+  --dur-peek-slide: 280ms;
+  --dur-peek-slide-out: 220ms;
+  --ease-peek-slide: cubic-bezier(0.3, 0.3, 0.15, 1);
+  --ease-peek-slide-out: cubic-bezier(0.4, 0, 0.6, 1);
+  /* 收起滑出期（悬停移出 / 取消固定）：轨 z-index 与开关钮遮罩底延迟回落的时长，与滑出同长 */
+  --rail-unpin-dur: var(--dur-peek-slide-out);
   --dur-stage: 240ms;  /* 卡片入场（原 120ms 升档，取瑞士风 120-240 区间上限） */
   /* v48.70（D114 §11.2）：设置页 tooltip 进出场（浮层进 150ms / 出 100ms，swiss 浮层档） */
   --dur-tip-in: 150ms;
@@ -794,7 +803,9 @@ select option { background: var(--surface-overlay); color: var(--text-primary); 
    不再由「有皮肤就清底」——实底皮肤（chrome:"solid"）保持 body/顶栏原样 */
 body.skin-chrome-transparent { background: transparent; }
 /* 透明 chrome 的背景层需要透出：顶栏去底色，仅保留 hairline */
-body.skin-chrome-transparent .topbar { background: transparent; }
+body.skin-chrome-transparent .topbar,
+body.skin-chrome-transparent .topbar-nav,
+body.skin-chrome-transparent .topbar-right { background: transparent; }
 
 /* ---------- 皮肤卡片（v49.0 / P7，设置页皮肤选择） ---------- */
 .skin-cards {
@@ -841,20 +852,21 @@ body.skin-chrome-transparent .topbar { background: transparent; }
   /* D219：等分两列网格——右列起点＝窗口横向中点，topbar-title 的 hairline 左缘恒钉中线
      （与卡片浏览器详情面板 .cb-detail 左缘同线，D214 flex-basis 50%）；切页签/缩放窗口位置不变。
      水平 padding 下放到 nav / .topbar-half，网格内容盒＝整窗宽，中点零偏差。制卡台右侧开
-     （data-wb-open + place=right，推让/外延两模式同式）经 --tb-split 收窄中点＝.app-main 让位后的 50%。 */
+     （data-wb-open + place=right，推让/外延两模式同式）经 --tb-split 收窄中点＝.app-main 让位后的 50%。
+     D345（v49.175）：左列下限改 max-content——页签放得下时中点零偏差，英文等长页签在窄幅/
+     制卡台展开下超出左半宽时左列按内容保底、右列顺延退让，不再溢出被 .topbar-title/.topbar-half 遮挡吞点击。 */
   display: grid;
-  grid-template-columns: minmax(0, calc((100% - var(--tb-split, 0px)) / 2)) minmax(0, 1fr);
+  grid-template-columns: minmax(max-content, calc((100% - var(--tb-split, 0px)) / 2)) minmax(0, 1fr);
   align-items: center;
   background: var(--surface-chrome);
   border-bottom: var(--bw-hairline) solid var(--border-subtle);
   -webkit-app-region: drag;
+  app-region: drag;
   user-select: none;
 }
 html[data-wb-open="1"][data-wb-place="right"] .topbar { --tb-split: var(--wb-w); }
-/* 与 .app-main 让位过渡（html[data-wb-anim]）同步：轨道随 --dur-panel 缓动，reduce 闸外瞬时 */
-@media (prefers-reduced-motion: no-preference) {
-  html[data-wb-anim] .topbar { transition: grid-template-columns var(--dur-panel) var(--ease); }
-}
+/* D347：顶栏轨道随 data-wb-open 一次性落到终态（取消 grid-template-columns 逐帧重排），
+   标题 .topbar-title 由 railShift 合成器 FLIP 平移。 */
 /* D264（v49.98）：全屏浮层必须整层退出窗口拖拽区——无边框窗口的 -webkit-app-region: drag
    是窗口级几何命中，忽略 z-index / 堆叠顺序，顶栏拖拽带（主窗口 .topbar 48px；独立制卡台
    .wbw-bar 40px）会穿过覆盖其上的浮层，把浮层顶部控件的点击吞成窗口拖拽。典型症状：截图
@@ -883,7 +895,13 @@ html[data-wb-open="1"][data-wb-place="right"] .topbar { --tb-split: var(--wb-w);
   gap: var(--sp-1);
   margin-left: auto; /* D219：.topbar-half 内钉右 */
   flex: none; /* R2：窗控/右侧钮不参与收缩 */
-  -webkit-app-region: no-drag;
+  /* D347：.topbar-title 做 FLIP 平移期间防重叠遮挡右控；保持 drag 契约不变 */
+  position: relative;
+  z-index: 1;
+  background: var(--surface-chrome);
+  /* D345：容器不设 no-drag，按钮之间的空隙保持可拖窗；按钮本体由 .topbar-wb / .icon-btn 豁免 */
+  -webkit-app-region: drag;
+  app-region: drag;
 }
 
 .icon-btn {
@@ -899,6 +917,7 @@ html[data-wb-open="1"][data-wb-place="right"] .topbar { --tb-split: var(--wb-w);
   cursor: pointer;
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
   -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 .icon-btn:hover { background: var(--grey-1); color: var(--text-primary); }
 .icon-btn:active { background: var(--grey-2); }
@@ -911,9 +930,17 @@ html[data-wb-open="1"][data-wb-place="right"] .topbar { --tb-split: var(--wb-w);
   display: flex;
   align-items: center;
   gap: var(--sp-1);
-  padding-left: var(--sp-4); /* D219：原 .topbar 左 padding 下放（顶栏 padding 清零，网格跨度＝整窗宽） */
+  justify-self: start; /* D345：不再沿左列网格拉伸；仅包住自身页签 */
+  padding: 0 var(--sp-2) 0 var(--sp-4); /* D219：左 padding 下放；D345：右留 8px 呼吸，超宽退让时不贴死标题竖线 */
   flex: none; /* R2：导航恒横排；超宽溢出轨道也不收缩（标题侧省略承担） */
-  -webkit-app-region: no-drag; /* 按钮必须可点：顶栏整体 drag，导航区豁免 */
+  /* D347：与 .topbar-right 同规，防止 .topbar-title 平移帧内滑过左列导航区时穿透遮挡；保持 drag 契约不变 */
+  position: relative;
+  z-index: 1;
+  background: var(--surface-chrome);
+  /* D345：容器保持 drag——否则左 padding、页签间隙与（此前 stretch 时）页签右侧大片空白全被标成 no-drag；
+     按钮可点性由下方 .nav-item 的 no-drag 承担。 */
+  -webkit-app-region: drag;
+  app-region: drag;
 }
 .topbar-nav .nav-item {
   height: var(--sp-8);
@@ -928,6 +955,7 @@ html[data-wb-open="1"][data-wb-place="right"] .topbar { --tb-split: var(--wb-w);
   font-weight: 500;
   color: var(--text-secondary);
   -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 .topbar-nav .nav-item:hover { background: var(--grey-1); color: var(--text-primary); }
 .topbar-nav .nav-item.active {
@@ -1286,6 +1314,92 @@ html[data-wb-open="1"][data-wb-place="right"] .topbar { --tb-split: var(--wb-w);
 .shelf-body { padding: var(--sp-6) var(--sp-8) var(--sp-8); }
 .shelf-item { display: flex; flex-direction: column; min-width: 0; }
 
+/* v49.182 / D354（视觉细化，第三轮）：外部文件拖入书架的落点反馈——只保留居中提示卡。
+   覆盖层本身透明、不吃指针（drop 仍落在书架上）；位置由 Bookshelf 按「书架可见盒 + 吸顶工具条下缘」
+   实测后以内联 top/left/right/bottom 注入（fixed 是视口坐标；工具条窄窗换行时高度会变，故不写死）。
+   外框与蒙层已按用户要求退役；圆角、阴影、表面全部走组件 Token，皮肤换 Token 即整体换调。 */
+.shelf-drop {
+  position: fixed;
+  z-index: var(--z-dropdown);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-16);
+  pointer-events: none;
+}
+.shelf-drop-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  max-width: 480px;
+  padding: var(--sp-8) var(--sp-12);
+  background: var(--surface-overlay);
+  border: var(--bw-hairline) solid var(--border-card);
+  border-radius: var(--radius-dialog);
+  box-shadow: var(--shadow-dialog);
+  text-align: center;
+  color: var(--text-primary);
+}
+/* 图标块：48px 方形 accent-soft 底 + 发丝边（圆角走控件档） */
+.shelf-drop-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--sp-12);
+  height: var(--sp-12);
+  margin-bottom: var(--sp-2);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: var(--bw-hairline) solid color-mix(in srgb, var(--accent) 24%, transparent);
+  border-radius: var(--radius-control);
+}
+.shelf-drop-title {
+  font-size: var(--fs-title-s);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+.shelf-drop-sub {
+  font-size: var(--fs-secondary);
+  color: var(--text-helper);
+}
+/* 文件名：等宽小签（最多 5 个，超出以 +N 收尾），发丝线与主体分隔 */
+.shelf-drop-names {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--sp-2);
+  max-width: 100%;
+  margin: var(--sp-4) 0 0;
+  padding: var(--sp-4) 0 0;
+  border-top: var(--bw-hairline) solid var(--border-subtle);
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.shelf-drop-names li {
+  max-width: 240px;
+  padding: 2px var(--sp-2);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  background: var(--surface-card-fill);
+  border-radius: var(--radius-xs);
+}
+.shelf-drop-names .is-more {
+  background: transparent;
+  color: var(--accent);
+}
+/* 入场：提示卡淡入上浮落位（时长/曲线/位移全走 Token；reduce 与「关闭动画」下不播） */
+@media (prefers-reduced-motion: no-preference) {
+  .shelf-drop-card { animation: shelf-drop-rise var(--dur-enter) var(--ease-enter) both; }
+}
+@keyframes shelf-drop-rise { from { opacity: 0; transform: translateY(var(--shift-sm)); } }
+
 /* 图注卡：封面 → 书名 / meta（v49.78 / D249：封面下方的 2px 进度轨退役，
    进度只由图注 meta 百分比表达——与百分比重复，用户指令）。书名常驻可读，
    操作只在 hover / 键盘焦点时压住封面底缘（旧版整块黑幕会把封面整块抹掉）。
@@ -1328,6 +1442,10 @@ html[data-wb-open="1"][data-wb-place="right"] .topbar { --tb-split: var(--wb-w);
    直角零圆角（圆角白名单不变）、无动效；.book-card-title 类名保留（多处测试选择器锁定）。 */
 .default-cover {
   flex: 1;
+  /* .book-card-cover 是横向 flex，本元素是它的 flex item。缺省 min-width:auto 会让自动最小尺寸
+     取 min-content——署名是 nowrap 的长串，于是整块默认封面被撑到文字宽度、越界压到相邻书卡
+     （用户实测：作者名特别长的书卡整张变宽）。min-width:0 后宽度回归卡宽，署名按 D167 单行截断。 */
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1340,6 +1458,9 @@ html[data-wb-open="1"][data-wb-place="right"] .topbar { --tb-split: var(--wb-w);
   /* margin auto 0：书名在「顶 padding 与署名之间」的余量内垂直居中——
      无署名时即整卡居中，两态同一套语言且永不与署名相叠 */
   margin: auto 0;
+  /* 书名是 column flex 里 align-items:center 的 shrink-to-fit 项：max-width 约束长不可断词，
+     避免它成为新的 min-content 越界源 */
+  max-width: 100%;
   font-size: var(--fs-title-s);
   font-weight: 500;
   line-height: 1.45;
@@ -2865,13 +2986,9 @@ body.theme-dark .modal-panel {
 .reader-body .reader-scroll {
   flex: 1;
   min-width: 0;
-  transition: width var(--dur) var(--ease);
 }
-/* D88 §8.4：让位与 dock 滑入同参数（--dur-panel/--ease）——fixed 面板用 transform 不触发布局，
-   宿主 flex-basis 让位用过渡补齐同步感。reduce 时规则不在场（瞬时）。 */
-@media (prefers-reduced-motion: no-preference) {
-  .reader-body .reader-scroll { transition: flex-basis var(--dur-panel) var(--ease); }
-}
+/* D347：原 .reader-body .reader-scroll 的 width / flex-basis 布局过渡已移除；
+   制卡台开合的视觉让位改由 Reader 注册宿主经 railShift 合成器 FLIP 平移承担。 */
 /* D88 §5.3 文中标记入场（划笔）：文档打开后**首批** marks 装载时宿主在 .reader-engine-main
    挂 reader-marks-enter（1200ms 后摘除）；作用域内标记元素左→右揭示（640ms，无 stagger）。
    实现注记：设计稿原文是「底色层 background-size 0%→100%」——PDF 标记的底色是逐条内联
@@ -3863,13 +3980,16 @@ body.theme-dark .modal-panel {
   display: flex;
   flex-direction: column;
 }
-/* 修订 6：正文让位与制卡台滑动同步——仅页内开合期间（html[data-wb-anim]）给 margin 过渡，
-   时长/缓动与 .side-dock 的 transform 完全一致；页面切换首帧由 workbenchLayout 去掉该属性，
-   快照取稳定终态（位移交给 View Transitions 的 card-dock 命名组）。 */
-@media (prefers-reduced-motion: no-preference) {
-  html[data-wb-anim] .app-main { transition: margin var(--dur-panel) var(--ease); }
-}
+/* D347：正文让位在第 0 帧一次性落定 margin-right，不再逐帧过渡 margin（避免阅读引擎 ResizeObserver /
+   摘录卡面连续重排）；视觉让位由各宿主在 html[data-wb-anim] 期间经 railShift 合成器 FLIP 平移承担。
+   开合期间临时放开局部容器的双轴 overflow: visible，防止 FLIP 反向向右补偿的元素被缩窄的右边界裁切；
+   .app-shell（overflow: hidden）兜底不出窗口横滚，.side-dock（--z-drawer）自然遮挡并揭示右侧区域。 */
 html[data-wb-open="1"][data-wb-place="right"] .app-main { margin-right: var(--wb-w); }
+html[data-wb-anim] .extract-page,
+html[data-wb-anim] .reader-scroll-engine,
+html[data-wb-anim] .reader-engine-viewport {
+  overflow: visible;
+}
 
 .side-dock {
   position: fixed;
@@ -4439,12 +4559,16 @@ html[data-wb-open="1"][data-wb-place="right"] .app-main { margin-right: var(--wb
    宽度 = doneCount / (doneCount + new + learning + review)，分母 0 整个元素不渲染（禁假动画）。
    v48.58（D99 用户指令③）：轨收进 720 内列（与 .review-head-inner / .review-session /
    .stage-bar-inner 同一公式，构造性对齐）——D88 的「随头带贯通全宽」条款作废。 */
-.review-progress { height: calc(var(--sp-1) / 2); background: var(--grey-1); max-width: 720px; margin-inline: auto; }
-.review-progress > b { display: block; height: 100%; background: var(--accent); }
-/* 宽度过渡 token 化（D120 §12-7/§6）：500ms 裸值→--dur-chart（图表/进度档） */
+.review-progress { height: calc(var(--sp-1) / 2); background: var(--grey-1); max-width: 720px; margin-inline: auto; overflow: hidden; }
+.review-progress > b { display: block; width: 100%; height: 100%; background: var(--accent); transform-origin: left center; }
+/* D347：进度过渡改走合成器 scaleX（原 D120 §12-7/§6：--dur-chart 图表/进度档） */
 @media (prefers-reduced-motion: no-preference) {
-  .review-progress > b { transition: width var(--dur-chart) var(--ease); }
+  .review-progress > b { transition: transform var(--dur-chart) var(--ease); }
 }
+@media (prefers-reduced-motion: reduce) {
+  .review-progress > b { transition: none; }
+}
+body.motion-off .review-progress > b { transition: none; }
 /* 底部动作栏：几何由共用 .stage-bar 提供（元素挂双类 stage-bar review-bar）。
    .review-bar 仅作为作用域/测试钩子保留。评分网格显式复位 margin-top，堵住通用 .grade-row 的 48px 泄漏。 */
 /* v48.59（D100 R2 用户实测：窄列下「重来/困难」逐字竖排）：按钮 nowrap 硬保证 + 行级容器查询
@@ -5368,7 +5492,8 @@ html[data-wb-open="1"][data-wb-place="right"] .app-main { margin-right: var(--wb
 /* 用户实测修正（D98）：动作按钮窄幅下文字换行成竖排——一律禁换行、不收缩 */
 .image-focus-actions .btn,
 .occlusion-editor-toolbar .btn { white-space: nowrap; flex: none; }
-/* 段控（state-changes）：滑移指示条（D120 §12-6 token 化：--dur-hover + --ease-out-soft） */
+/* 段控（state-changes）：滑移指示条（D120 §12-6 token 化：--dur-hover + --ease-out-soft；
+   v49.177 / D347：由 playBoxXFlip 合成器 FLIP 驱动，移除 left/width 布局过渡） */
 .occl-seg { position: relative; display: flex; transition: opacity var(--dur-hover) var(--ease-out-soft); }
 .occl-seg.cropping { opacity: 0.4; pointer-events: none; }
 .occl-seg-ind {
@@ -5379,7 +5504,7 @@ html[data-wb-open="1"][data-wb-place="right"] .app-main { margin-right: var(--wb
   width: 0;
   background: var(--accent-soft);
   border-bottom: 2px solid var(--accent);
-  transition: left var(--dur-hover) var(--ease-out-soft), width var(--dur-hover) var(--ease-out-soft);
+  transform-origin: 0 50%;
   pointer-events: none;
 }
 .occl-tool {
@@ -5686,7 +5811,6 @@ html[data-wb-open="1"][data-wb-place="right"] .app-main { margin-right: var(--wb
   .occlusion-editor-stage { transition: none; }
   .occlusion-editor-confirm { transition: none; }
   .occlusion-editor-row { transition: none; }
-  .occl-seg-ind { transition: none; }
   .occlusion-editor-mask,
   .occl-dot,
   .occl-ghost,
@@ -6080,16 +6204,73 @@ body.reader-surface {
   height: 100%;
   overflow: visible;
 }
-.reader-side-rail.is-closed { width: 0; }
+.reader-side-rail.is-closed {
+  width: 0;
+  z-index: 1; /* 整数基值，使收起滑出期 z-index 可从 230 延迟回落，避免第 0 帧掉到工具栏/正文下方 */
+}
 .reader-side-rail:not(.is-closed) { overflow: hidden; }
+/* v49.176 / D346：固定态与悬停态同层（230）——固定/取消固定时正文以 transform 平移（FLIP），
+   平移中的正文与工具行（z 6）都必须压在侧栏之下；取消固定滑出期由延迟回落的 z-index 保持。 */
+.reader-side-rail:not(.is-closed),
 .reader-side-rail.is-peek { z-index: calc(var(--z-sticky) + 30); }
+/* 侧栏开关钮下方与周围的同色遮罩底（0..48 × 0..40，覆盖 32×32 钮及其左8/上4/下4/右8缝隙）：
+   滑入/滑出时阻挡同行「目录 / 摘录」文字从图标底下或四周缝隙透出；置于轨内 z=2（高于内部滑动画板），
+   轨自身 z=230 仍低于开关钮 z=260。静止收起态 opacity:0，不遮挡任何内容。 */
+.reader-side-rail::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--sp-12);
+  height: calc(var(--sp-8) + var(--sp-2));
+  background: var(--reader-bg, var(--paper));
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+}
+.reader-side-rail:not(.is-closed)::after,
+.reader-side-rail.is-peek::after {
+  opacity: 1;
+}
 @media (prefers-reduced-motion: no-preference) {
-  /* v48.95（D139）：与摘录批注轨同一口径——滑动过渡**仅在用户点过开关后**（[data-rail-anim]）启用；
-     挂载期自动展开（由右下角指示器进入导图）瞬时落位，不做 0→280 的左→右滑入。
-     门由 Reader.tsx 的 railAnimate 供给（点 toggle / 首次悬停时置真）。 */
-  .reader-engine-layout[data-rail-anim] .reader-side-rail { transition: width var(--dur-panel) var(--ease); }
+  /* v48.95（D139）：与摘录批注轨同一口径——过渡仅在用户点过开关后（[data-rail-anim]）启用；
+     挂载期自动展开瞬时落位。门由 Reader.tsx 的 railAnimate 供给（点 toggle / 首次悬停时置真）。
+     v49.176 / D346：轨宽不再过渡——width 动画逐帧触发正文布局与阅读引擎 ResizeObserver 重新分页
+     （实测每帧数百次强制布局）。轨宽一次落到终态，正文让位改由 src/lib/railShift.ts 的
+     transform 平移（FLIP，合成器线程）承担；轨上只剩 z-index 的离散延迟。 */
+  .reader-engine-layout[data-rail-anim] .reader-side-rail {
+    transition: z-index 0s linear var(--rail-unpin-dur);
+  }
+  .reader-engine-layout[data-rail-anim] .reader-side-rail.is-peek,
+  .reader-engine-layout[data-rail-anim] .reader-side-rail:not(.is-closed) {
+    transition: z-index 0s linear 0s;
+  }
+  .reader-engine-layout[data-rail-anim] .reader-side-rail::after {
+    transition: opacity 0s linear var(--rail-unpin-dur);
+  }
+  .reader-engine-layout[data-rail-anim] .reader-side-rail:not(.is-closed)::after,
+  .reader-engine-layout[data-rail-anim] .reader-side-rail.is-peek::after {
+    transition: opacity 0s linear 0s;
+  }
+  /* Swiss 默认皮肤：纯左右滑入/滑出（打开立即显影并滑入，关闭保持不透明至滑出结束后再隐身，
+     避免 opacity+transform 混播闪烁与关闭瞬隐）；仅过渡合成器属性 transform（无 box-shadow 重绘）；
+     固定态直接展开与正文平移同参 240ms --ease；收起（悬停移出 / 取消固定）与正文回位同参。 */
   .reader-engine-layout[data-rail-anim] .reader-side-rail .reader-sidebar {
-    transition: opacity var(--dur-peek) ease, transform var(--dur-peek-move) var(--ease-peek-move);
+    transition: transform var(--dur-peek-slide-out) var(--ease-peek-slide-out),
+                opacity 0s linear var(--dur-peek-slide-out);
+  }
+  .reader-engine-layout[data-rail-anim] .reader-side-rail.is-peek .reader-sidebar {
+    transition: transform var(--dur-peek-slide) var(--ease-peek-slide),
+                opacity 0s linear 0s;
+  }
+  .reader-engine-layout[data-rail-anim] .reader-side-rail:not(.is-closed) .reader-sidebar {
+    transition: transform var(--dur-panel) var(--ease),
+                opacity 0s linear 0s;
+  }
+  body.motion-off .reader-engine-layout[data-rail-anim] .reader-side-rail,
+  body.motion-off .reader-engine-layout[data-rail-anim] .reader-side-rail::after,
+  body.motion-off .reader-engine-layout[data-rail-anim] .reader-side-rail .reader-sidebar {
+    transition-delay: 0s;
   }
 }
 .reader-side-rail .reader-sidebar { height: 100%; }
@@ -6119,12 +6300,8 @@ body.reader-surface {
   --reader-border: color-mix(in srgb, var(--reader-fg, #1a1a1a) 28%, transparent);
 }
 .reader-side-rail:not(.is-closed) + .reader-engine-col .reader-engine-controls { padding-left: calc(var(--sp-2) + var(--reader-atlas-btn-w, 0px)); }
-@media (prefers-reduced-motion: no-preference) {
-  /* v48.95（D139）：与 .reader-side-rail 的 width 过渡**逐字同参**（--dur-panel/--ease）+ **同一道门**
-     （[data-rail-anim]，见上）——两量既不能不同参、也不能一个受门一个不受，否则动画期间轨缘与
-     工具行左缘脱拍（D90 已踩过一次；挂载期自动展开时让位同样瞬时落位） */
-  .reader-engine-layout[data-rail-anim] .reader-engine-controls { transition: padding-left var(--dur-panel) var(--ease); }
-}
+/* v49.176 / D346：padding-left 不再过渡——工具行控件右对齐（margin-left:auto），左让位变化肉眼不可见；
+   逐帧过渡只会在阅读引擎重新分页的同一帧里抢主线程。让位视觉由正文列整体 transform 平移承担。 */
 .reader-engine-controls-group {
   display: flex;
   align-items: center;
@@ -6670,10 +6847,23 @@ body.reader-surface {
   border-right: 1px solid color-mix(in srgb, var(--reader-fg, #1a1a1a) 18%, transparent);
   /* 不需要自身 z-index：固定态轨内裁切、悬停态由轨的 z-index（230）整体抬起；
      D175 规则也把「absolute + 边框 + z-index」视作浮层表面（本栏是全高轨，不应有圆角）。 */
-  /* 未展开＝原位略左 + 透明；展开（固定或悬停）＝归位。过渡见 [data-rail-anim] 块。 */
+  /* 未展开＝左侧屏幕外 + 透明；展开（固定或悬停）＝归位。过渡见 [data-rail-anim] 块。 */
   opacity: 0;
   pointer-events: none;
-  transform: translateX(-4px);
+  transform: translateX(-100%); /* Swiss 默认皮肤：从左侧滑入/滑出；雨林覆写见 skins/claude/claude.css */
+}
+/* 收起与滑出阶段预留 GPU 合成层（展开静止后退回 auto，避免截断内层 fixed 选单 .zmenu）；
+   收起态预先持有 --shadow-float，使 closed <-> peek 期间阴影零重绘、100% 留在合成器线程。
+   v49.176 / D346：opacity 层恒驻（will-change: opacity 不改 fixed 包含块，不截 .zmenu）——
+   悬停展开首帧不再整栏重新栅格化（实测首帧主线程 10ms → 5ms）。 */
+.reader-side-rail .reader-sidebar {
+  will-change: opacity;
+}
+.reader-side-rail.is-closed:not(.is-peek) .reader-sidebar {
+  will-change: transform, opacity;
+}
+.reader-side-rail.is-closed .reader-sidebar {
+  box-shadow: var(--shadow-float);
 }
 .reader-side-rail:not(.is-closed) .reader-sidebar,
 .reader-side-rail.is-peek .reader-sidebar {
@@ -6682,7 +6872,7 @@ body.reader-surface {
   transform: none;
 }
 /* 只有悬停覆盖态有浮层阴影；固定态零阴影（瑞士风约束） */
-.reader-side-rail.is-peek .reader-sidebar { box-shadow: var(--shadow-float); }
+.reader-side-rail:not(.is-closed) .reader-sidebar { box-shadow: none; }
 .reader-toc-list {
   flex: 1;
   overflow-y: auto;
@@ -8295,12 +8485,15 @@ body.capture-body #root { height: 100vh; }
   -webkit-line-clamp: 3;
   overflow: hidden;
 }
-.bg-activity-bar { flex: none; height: 2px; margin-bottom: var(--sp-2); background: var(--border-subtle); }
+.bg-activity-bar { flex: none; height: 2px; margin-bottom: var(--sp-2); background: var(--border-subtle); overflow: hidden; }
 /* 进度未知也要占这一行：省掉它就是 10px 的高度变化，恒等式①就破了 */
 .bg-activity-bar.is-unknown {
   background: repeating-linear-gradient(90deg, var(--border-strong) 0 2px, transparent 2px 6px);
 }
-.bg-activity-bar > span { display: block; height: 100%; background: var(--accent); transition: width var(--dur) var(--ease); }
+.bg-activity-bar > span { display: block; width: 100%; height: 100%; background: var(--accent); transform-origin: left center; }
+@media (prefers-reduced-motion: no-preference) {
+  .bg-activity-bar > span { transition: transform var(--dur) var(--ease); }
+}
 .bg-activity-actions { display: flex; gap: var(--sp-2); justify-content: flex-end; margin-top: auto; }
 .bg-activity-btn {
   padding: var(--sp-1) var(--sp-2);
@@ -8338,6 +8531,7 @@ body.capture-body #root { height: 100vh; }
   .bg-activity-extra,
   .bg-activity-bar > span { transition: none; }
 }
+body.motion-off .bg-activity-bar > span { transition: none; }
 
 /* ===== v49.173 / D343：右下角通知栈 + 统一通知卡 + 更新提示 + 更新日志面板（docs/design/CHANGELOG-VIEWER.md §4） =====
    栈：fixed 右下角，竖向、右对齐、间距 8；后台活动卡恒在最下（DOM 最后一项），其余通知排在它上面。
@@ -8577,10 +8771,35 @@ body.capture-body #root { height: 100vh; }
 /* D272：悬停覆盖层与拥挤 overlay 都抬到吸顶页头（--z-sticky=200）之上——否则面板头行
    被页头盖住（D270 overlay 的潜在缺陷）；开关钮 z 260 恒在其上，覆盖态仍可点收起。 */
 .extract-annot-rail.is-peek,
+.extract-annot-rail:not(.is-closed),
 .extract-page[data-rail-mode="overlay"] .extract-annot-rail { z-index: calc(var(--z-sticky) + 30); }
+/* 与阅读器侧栏同款开关钮遮罩底（0..48 × 0..40 覆 32×32 钮及左8/上4/下4/右8缝隙）：
+   悬停滑入/滑出时阻挡同行的「全部/摘录/高亮 位置/时间」从开关钮底下或四周透出；
+   固定展开时收为 0..32 高，避免遮挡下方滚动后的批注条目。 */
+.extract-annot-rail::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--sp-12);
+  height: calc(var(--sp-8) + var(--sp-2));
+  background: var(--paper);
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+}
+.extract-annot-rail:not(.is-closed)::after {
+  height: var(--sp-8);
+  opacity: 1;
+}
+.extract-annot-rail.is-peek::after {
+  height: calc(var(--sp-8) + var(--sp-2));
+  opacity: 1;
+}
 /* D270：拥挤态（有效宽度 < 1040）改 overlay——不透明纸面 + 浮层阴影，压在正文与底栏之上；
-   主列/底栏零让位（卡面不重排）。固定且拥挤时阴影落在轨自身（轨 overflow:hidden 会裁掉
-   子元素阴影）；悬停覆盖时轨宽 0，阴影落在内层面板。 */
+   主列/底栏零让位（卡面不重排）。收起态预先持有同一阴影与边框色，使 closed <-> peek 期间
+   零阴影/边框重绘，100% 留在合成器线程。 */
+.extract-annot-rail.is-closed .annot-side,
 .extract-page[data-rail-mode="overlay"] .extract-annot-rail .annot-side {
   border-right-color: var(--border-strong);
   box-shadow: var(--shadow-float);
@@ -8596,22 +8815,45 @@ body.capture-body #root { height: 100vh; }
 .extract-page[data-annot-open="1"][data-rail-mode="push"] .extract-page-cols { padding-left: 280px; }
 .extract-page[data-annot-open="1"][data-rail-mode="push"] .stage-bar { margin-left: 280px; }
 @media (prefers-reduced-motion: no-preference) {
-  /* 2026-10-09：滑动过渡仅在用户点过开关后（data-rail-anim）启用——进入页面时瞬时落位，不再左→右滑入 */
-  .extract-page[data-rail-anim] .extract-annot-rail { transition: width var(--dur-panel) var(--ease); }
-  /* D272：悬停覆盖层的淡入/位移（与阅读器 D271 逐字同参） */
+  /* 2026-10-09：过渡仅在用户点过开关后（data-rail-anim）启用——进入页面时瞬时落位，不再左→右滑入。
+     v49.176 / D346：轨宽 / 主列 padding / 底栏 margin-left 不再过渡（逐帧重排卡面）；布局一次落到终态，
+     卡面 / 头带 / 底栏内列的让位由 src/lib/railShift.ts 的 transform 平移承担。
+     固定态与悬停态同层 230（平移中的头带 z 200 不得压到侧栏上）。 */
+  .extract-page[data-rail-anim] .extract-annot-rail {
+    transition: z-index 0s linear var(--rail-unpin-dur);
+  }
+  .extract-page[data-rail-anim] .extract-annot-rail.is-peek,
+  .extract-page[data-rail-anim] .extract-annot-rail:not(.is-closed),
+  .extract-page[data-rail-mode="overlay"][data-rail-anim] .extract-annot-rail {
+    transition: z-index 0s linear 0s;
+  }
+  .extract-page[data-rail-anim] .extract-annot-rail::after {
+    transition: opacity 0s linear var(--rail-unpin-dur);
+  }
+  .extract-page[data-rail-anim] .extract-annot-rail:not(.is-closed)::after,
+  .extract-page[data-rail-anim] .extract-annot-rail.is-peek::after {
+    transition: opacity 0s linear 0s;
+  }
+  /* D272：Swiss 默认皮肤改为纯左右滑入/滑出（与阅读器同参，仅过渡合成器属性）；雨林覆写见 skins/claude/claude.css */
   .extract-page[data-rail-anim] .extract-annot-rail .annot-side {
-    transition: opacity var(--dur-peek) ease, transform var(--dur-peek-move) var(--ease-peek-move);
+    transition: transform var(--dur-peek-slide-out) var(--ease-peek-slide-out),
+                opacity 0s linear var(--dur-peek-slide-out);
   }
-  .extract-page[data-rail-anim] .extract-page-cols { transition: padding-left var(--dur-panel) var(--ease); }
-  /* D90：margin-left 与 margin-right 必须写在**同一条** transition 里——两处简写会对同一选择器
-     级联覆盖（后者顶掉前者），D88 就是这样把 margin-left 过渡弄丢的（底栏瞬跳、与卡面不同步）。 */
-  .extract-page[data-rail-anim] .stage-bar { transition: margin-left var(--dur-panel) var(--ease), margin-right var(--dur-panel) var(--ease); }
-  /* D270：摘录页内距/让位换挡与制卡台开合同一拍（仅 data-wb-anim 期间；含 margin 以兼容轨让位） */
-  html[data-wb-anim] .extract-main,
-  html[data-wb-anim] .extract-page-head,
-  html[data-wb-anim] .extract-page .stage-bar {
-    transition: padding var(--dur-panel) var(--ease), margin var(--dur-panel) var(--ease);
+  .extract-page[data-rail-anim] .extract-annot-rail.is-peek .annot-side {
+    transition: transform var(--dur-peek-slide) var(--ease-peek-slide),
+                opacity 0s linear 0s;
   }
+  .extract-page[data-rail-anim] .extract-annot-rail:not(.is-closed) .annot-side {
+    transition: transform var(--dur-panel) var(--ease),
+                opacity 0s linear 0s;
+  }
+  body.motion-off .extract-page[data-rail-anim] .extract-annot-rail,
+  body.motion-off .extract-page[data-rail-anim] .extract-annot-rail::after,
+  body.motion-off .extract-page[data-rail-anim] .extract-annot-rail .annot-side {
+    transition-delay: 0s;
+  }
+  /* D347：制卡台让位与内距换挡（padding / margin-right）改由 railShift 合成器 FLIP 承担，
+     不再对 .extract-page-cols / .extract-main / .extract-page-head / .stage-bar 过渡布局属性。 */
 }
 /* R2-5（MOTION-DESIGN-SPEC §18.2）：摘录页两态统一入场。两个标记由 ExtractReviewView 挂页面根
    （卡面 .extract-face 属共用组件 ExtractCardFace、会话态底栏 .stage-bar 属 ExtractActionsBar，
@@ -8635,7 +8877,11 @@ body.capture-body #root { height: 100vh; }
   height: 100%;
   opacity: 0;
   pointer-events: none;
-  transform: translateX(-4px);
+  transform: translateX(-100%); /* Swiss 默认皮肤：从左侧滑入/滑出；雨林覆写见 skins/claude/claude.css */
+  will-change: opacity; /* D346：同阅读器侧栏，常驻合成层，展开首帧不重新栅格化 */
+}
+.extract-annot-rail.is-closed:not(.is-peek) .annot-side {
+  will-change: transform, opacity;
 }
 .extract-annot-rail:not(.is-closed) .annot-side,
 .extract-annot-rail.is-peek .annot-side {
@@ -8675,6 +8921,7 @@ body.capture-body #root { height: 100vh; }
   display: flex;
   flex-direction: column;
   padding-inline: var(--extract-pad-x);
+  container-type: inline-size; /* D348：使 100cqi 等于主列内容盒宽，供头带内列计算无偏心外距 */
 }
 /* D97（用户指令）：文本框定高——sec-quote 在卡内占满余量，正文在 extract-face-body 内滚动；
    编辑态滚动区在 .milkdown（工具条钉在卡缘不随内容滚走）。 */
@@ -8759,7 +9006,7 @@ body.capture-body #root { height: 100vh; }
 }
 .annot-toggle.bar-btn[aria-pressed="true"] {
   border-color: transparent;
-  background: color-mix(in srgb, var(--text-primary) 12%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 12%, var(--paper));
   color: var(--text-primary);
 }
 /* D127 / v49.105（D271）/ v49.106（D272）：阅读器实例只覆盖阅读外观取色；
@@ -8772,7 +9019,7 @@ body.capture-body #root { height: 100vh; }
   color: var(--reader-fg, var(--text-primary));
 }
 .annot-toggle.bar-btn[data-reader-sidebar-toggle][aria-pressed="true"] {
-  background: color-mix(in srgb, var(--reader-fg, #1a1a1a) 12%, transparent);
+  background: color-mix(in srgb, var(--reader-fg, #1a1a1a) 12%, var(--reader-bg, var(--paper)));
   color: var(--reader-fg, var(--text-primary));
 }
 
@@ -8858,9 +9105,16 @@ body.capture-body #root { height: 100vh; }
   /* D270：摘录页水平内距由「有效宽度」三档决定（视口 − 右侧制卡台 400）：
      normal 64 / compact 32 / tight 24；头带负边距、主列、底栏共用同一变量。 */
   --extract-pad-x: var(--sp-16);
+  /* D348：固定侧栏开关钮 (8, 52) 32×32 + 头带栏间距 --sp-4(16) = 56px 左缘保留区；
+     仅在开关钮浮于主列（有 data-rail-mode 且非 push 展开态）时按需补足左避让，空态与 push 态归 0。 */
+  --extract-toggle-reserve: calc(var(--sp-2) + var(--sp-8) + var(--sp-4));
+  --extract-head-clear: 0px;
 }
 .extract-page[data-pad="compact"] { --extract-pad-x: var(--sp-8); }
 .extract-page[data-pad="tight"] { --extract-pad-x: var(--sp-6); }
+.extract-page[data-rail-mode]:not([data-annot-open="1"][data-rail-mode="push"]) {
+  --extract-head-clear: max(0px, calc(var(--extract-toggle-reserve) - var(--extract-pad-x)));
+}
 /* 头带满宽公式跟随内距档（共用规则在 5.3 节给出默认 sp-16，这里按容器覆盖） */
 .extract-page-head {
   margin-inline: calc(var(--extract-pad-x) * -1);
@@ -8885,6 +9139,16 @@ body.capture-body #root { height: 100vh; }
      全宽吸顶带（sticky / top / z-sticky / --paper 不透明底 / 负水平边距满宽）由共用规则
      「.extract-page-head, .review-head」给出，与书架工具条 .shelf-bar 同规（§5.3）；无新增圆角/阴影。
      className 首 token 必须仍是 extract-page-head（面包屑测试命中判据）。 */
+}
+/* D348：头带内列按 .extract-main 的 100cqi 居中计算左右外距，左缘受 --extract-head-clear 钳位；
+   覆盖 5.3 节 width:100% / margin:0 auto（权重 0,2,0 且不触碰 .review-head-inner），
+   有裕度时双缘严格对齐 .extract-face，窄窗开台仅左缘退让而右缘计数仍贴齐卡面右缘。 */
+.extract-page .extract-page-head-inner {
+  flex: 1 1 0%;
+  min-width: 0;
+  width: auto;
+  margin-left: max(0px, var(--extract-head-clear, 0px), calc((100cqi - 720px) / 2));
+  margin-right: max(0px, calc((100cqi - 720px) / 2));
 }
 /* 面包屑（规格 §1.2 R13）：与计数/状态行**同一区域**（不新增浮层），独占第一行＝左上角。
    样式纪律：只走 Token；层级名 Meta 档；分隔符 --text-helper；无圆角/阴影/accent 填充
@@ -9714,6 +9978,7 @@ html[data-vt-wb="leave-inner"]::view-transition-new(card-dock) { animation: none
   font-size: var(--fs-secondary);
   cursor: pointer;
   -webkit-app-region: no-drag;
+  app-region: no-drag;
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 .topbar-wb:hover { background: var(--grey-1); color: var(--text-primary); }
@@ -11143,9 +11408,14 @@ body[data-flow-resizing="1"] .flow-shift-target { transition: none; }
   height: 1px;
   margin-top: 8px;
   background: color-mix(in srgb, var(--reader-fg, var(--ink)) 10%, transparent);
+  overflow: hidden;
 }
-.flow-progress i { display: block; height: 100%; background: var(--accent); transition: width 300ms var(--flow-ease); }
-.flow-progress-busy i { width: 40%; animation: flow-busy 1400ms var(--flow-ease) infinite alternate; }
+.flow-progress > i { display: block; height: 100%; background: var(--accent); }
+.flow-progress:not(.flow-progress-busy) > i { width: 100%; transform-origin: left center; }
+.flow-progress-busy > i { width: 40%; animation: flow-busy 1400ms var(--flow-ease) infinite alternate; }
+@media (prefers-reduced-motion: no-preference) {
+  .flow-progress:not(.flow-progress-busy) > i { transition: transform var(--dur-chart) var(--flow-ease); }
+}
 @keyframes flow-busy {
   from { transform: translateX(0); }
   to { transform: translateX(150%); }
@@ -11166,6 +11436,10 @@ body[data-flow-resizing="1"] .flow-shift-target { transition: none; }
   transition-delay: 0ms;
   animation-duration: 0ms;
 }
+.flow-layer[data-motion="off"] .flow-progress > i,
+body.motion-off .flow-progress > i {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .flow-layer .flow-item,
 .flow-layer .flow-inline,
@@ -11182,6 +11456,7 @@ body[data-flow-resizing="1"] .flow-shift-target { transition: none; }
     transition-delay: 0ms;
     animation-duration: 0ms;
   }
+  .flow-progress > i { transition: none; }
 }
 
 /* ===================== 结构全景（D254 v2，docs/design/STRUCTURE-ATLAS-D254.md） ===================== */
@@ -11196,11 +11471,9 @@ body[data-flow-resizing="1"] .flow-shift-target { transition: none; }
   border-color: var(--border-subtle); color: var(--text-helper);
   transition: color 160ms var(--flow-ease), border-color 160ms var(--flow-ease), background-color 160ms var(--flow-ease);
 }
-/* D254 实机修订：彻底移出侧栏——轨展开时整枚右移一个轨宽（280），与轨同参过渡（仅用户手势后） */
+/* D254 实机修订：彻底移出侧栏——轨展开时整枚右移一个轨宽（280）。
+   v49.176 / D346：left 一次落位，位移动效由 railShift 的 transform 平移承担（与正文列同拍） */
 .reader-wrap[data-sidebar-open="1"] .reader-atlas-toggle.bar-btn { left: calc(280px + var(--sp-2)); }
-@media (prefers-reduced-motion: no-preference) {
-  .reader-wrap[data-rail-anim] .reader-atlas-toggle.bar-btn { transition: left var(--dur-panel) var(--ease), color 160ms var(--flow-ease), border-color 160ms var(--flow-ease), background-color 160ms var(--flow-ease); }
-}
 .reader-atlas-toggle.bar-btn > span { grid-area: 1 / 1; }
 .reader-atlas-toggle.bar-btn > span[aria-hidden="true"] { visibility: hidden; }
 .reader-atlas-toggle.bar-btn:hover { border-color: var(--text-primary); color: var(--text-primary); }
@@ -11229,8 +11502,11 @@ body[data-flow-resizing="1"] .flow-shift-target { transition: none; }
 .atlas-status-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .atlas-status-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, var(--reader-fg, var(--ink)) 40%, transparent); }
 .atlas-status[data-busy="1"] .atlas-status-dot { background: var(--accent); animation: flow-dot 1200ms var(--flow-ease) infinite ease-in-out; }
-.atlas-status-bar { position: absolute; left: 12px; right: 0; bottom: -3px; height: 1px; background: color-mix(in srgb, var(--reader-fg, var(--ink)) 10%, transparent); }
-.atlas-status-bar i { display: block; height: 100%; background: var(--accent); transition: width 300ms var(--flow-ease); }
+.atlas-status-bar { position: absolute; left: 12px; right: 0; bottom: -3px; height: 1px; background: color-mix(in srgb, var(--reader-fg, var(--ink)) 10%, transparent); overflow: hidden; }
+.atlas-status-bar > i { display: block; width: 100%; height: 100%; background: var(--accent); transform-origin: left center; }
+@media (prefers-reduced-motion: no-preference) {
+  .atlas-status-bar > i { transition: transform var(--dur-chart) var(--flow-ease); }
+}
 .atlas-status-x { background: none; border: none; padding: 0 2px; font: inherit; cursor: pointer; color: inherit; }
 .atlas-toolbar[data-narrow="1"] .atlas-status-text { display: none; }
 .atlas-search-wrap { position: relative; }
@@ -11392,9 +11668,12 @@ button.atlas-term-name:hover, button.atlas-term-name:focus-visible { color: var(
 .atlas-stage[data-motion="off"] .atlas-svg circle,
 .atlas-stage[data-motion="off"] .atlas-card { transition-duration: 0ms; transition-delay: 0ms; animation-duration: 0ms; animation-delay: 0ms; }
 .atlas-stage[data-motion="off"] .ag { transition: opacity 120ms linear; }
+.atlas-toolbar[data-motion="off"] .atlas-status-bar > i,
+body.motion-off .atlas-status-bar > i { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   .atlas-world, .atlas-stage .ag, .atlas-stage .atlas-svg path, .atlas-stage .atlas-svg rect, .atlas-stage .atlas-svg circle, .atlas-card,
   .reader-atlas-toggle-label, .reader-engine-controls > * { transition-duration: 0ms; transition-delay: 0ms; animation-duration: 0ms; animation-delay: 0ms; }
+  .atlas-status-bar > i { transition: none; }
 }
 
 /* ============================================================

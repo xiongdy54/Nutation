@@ -1,4 +1,35 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
+
+// v49.182 / D354：书架外部文件拖入——Electron 45 已移除 File.path，真实路径只能在隔离世界
+// 用 webUtils.getPathForFile 取得。路径先登记进主进程的白名单，再把文件描述交给渲染层；
+// 该 IPC 通道**不挂到任何 contextBridge 上**，渲染层无法直接登记任意路径（D-TEST-26 不退化）。
+function dropPathOf(file) {
+  try {
+    return webUtils.getPathForFile(file) || "";
+  } catch {
+    return "";
+  }
+}
+
+window.addEventListener(
+  "drop",
+  (event) => {
+    const list = Array.from(event.dataTransfer?.files || []);
+    if (list.length === 0) return;
+    // 文件拖入一律阻止浏览器默认动作（否则 Chromium 会尝试把 file:// 当页面打开）
+    event.preventDefault();
+    const files = list.map((file) => ({ name: file.name || "", path: dropPathOf(file) }));
+    // 虚拟来源（浏览器拖出的图片、邮件附件等）可能拿不到本地路径——也交给渲染层，
+    // 由书架给出「无法读取」的可见反馈，而不是静默无反应。
+    const paths = files.map((file) => file.path).filter(Boolean);
+    // F21 的通道扫描按行匹配——invoke 必须与通道名写在同一行
+    ipcRenderer.invoke("library:allowDroppedPaths", paths).then(() => {
+      // 隔离世界 → 主世界：postMessage 是跨 contextIsolation 边界的稳定通道
+      window.postMessage({ __nutation: "files-dropped", files }, "*");
+    }).catch(() => undefined);
+  },
+  true
+);
 
 contextBridge.exposeInMainWorld("settingsAPI", {
   get: (scope, key) => ipcRenderer.invoke("settings:get", scope, key),

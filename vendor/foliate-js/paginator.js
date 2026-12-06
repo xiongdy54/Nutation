@@ -264,6 +264,7 @@ class View {
     #rtl = false
     #column = true
     #size
+    #zoom = 1
     #layout = {}
     // [local-patch v37] 在途加载的 settle 句柄：iframe 被移除（并发导航换 view）或 load
     // 监听器中途抛错时，load promise 必须立刻 settle——否则等待方（#display → #turnPage）
@@ -344,6 +345,7 @@ class View {
         if (!layout) return
         this.#column = layout.flow !== 'scrolled'
         this.#layout = layout
+        this.#zoom = layout.zoom ?? 1
         if (this.#column) this.columnize(layout)
         else this.scrolled(layout)
     }
@@ -366,6 +368,9 @@ class View {
     }
     columnize({ width, height, gap, columnWidth }) {
         const vertical = this.#vertical
+        const zoom = this.#zoom
+        // #size 始终是**外层物理视口**（翻页步长/页数分母）；html 的布局尺寸要除以 zoom，
+        // 再由注入的 CSS zoom 放大回物理尺寸——两者只差 zoom，页面视觉仍刚好占满视口。
         this.#size = vertical ? height : width
 
         const doc = this.document
@@ -375,8 +380,8 @@ class View {
             'column-gap': `${gap}px`,
             'column-fill': 'auto',
             ...(vertical
-                ? { 'width': `${width}px` }
-                : { 'height': `${height}px` }),
+                ? { 'width': `${width / zoom}px` }
+                : { 'height': `${height / zoom}px` }),
             'padding': vertical ? `${gap / 2}px 0` : `0 ${gap / 2}px`,
             'overflow': 'hidden',
             // force wrap long words
@@ -399,6 +404,10 @@ class View {
     setImageSize() {
         const { width, height, margin } = this.#layout
         const vertical = this.#vertical
+        const zoom = this.#zoom
+        // 布局尺寸 = 物理尺寸 / zoom；max-height/max-width 是布局 px，随 CSS zoom 放大回物理尺寸
+        const layoutWidth = width / zoom
+        const layoutHeight = height / zoom
         const doc = this.document
         for (const el of doc.body.querySelectorAll('img, svg, video')) {
             // preserve max size if they are already set
@@ -406,9 +415,9 @@ class View {
             setStylesImportant(el, {
                 'max-height': vertical
                     ? (maxHeight !== 'none' && maxHeight !== '0px' ? maxHeight : '100%')
-                    : `${height - margin * 2}px`,
+                    : `${layoutHeight - margin * 2}px`,
                 'max-width': vertical
-                    ? `${width - margin * 2}px`
+                    ? `${layoutWidth - margin * 2}px`
                     : (maxWidth !== 'none' && maxWidth !== '0px' ? maxWidth : '100%'),
                 'object-fit': 'contain',
                 'page-break-inside': 'avoid',
@@ -436,7 +445,8 @@ class View {
             this.#element.style[side] = `${expandedSize + this.#size * 2}px`
             this.#iframe.style[otherSide] = '100%'
             this.#element.style[otherSide] = '100%'
-            documentElement.style[side] = `${this.#size}px`
+            // 布局尺寸除以 zoom；CSS zoom 把它放大回一个物理页宽/页高
+            documentElement.style[side] = `${this.#size / this.#zoom}px`
             if (this.#overlayer) {
                 this.#overlayer.element.style.margin = '0'
                 this.#overlayer.element.style.left = this.#vertical ? '0' : `${this.#size}px`
@@ -485,7 +495,7 @@ class View {
 // NOTE: everything here assumes the so-called "negative scroll type" for RTL
 export class Paginator extends HTMLElement {
     static observedAttributes = [
-        'flow', 'gap', 'margin', 'animated',
+        'flow', 'gap', 'margin', 'animated', 'zoom',
         'max-inline-size', 'max-block-size', 'max-column-count',
     ]
     #root = this.attachShadow({ mode: 'closed' })
@@ -842,6 +852,10 @@ export class Paginator extends HTMLElement {
             case 'flow':
                 this.render()
                 break
+            case 'zoom':
+                // [local-patch D352] 重算页宽/页高/列宽（见 #beforeRender 与 View 的 zoom 分支）
+                this.render()
+                break
             case 'gap':
             case 'margin':
             case 'max-block-size':
@@ -904,6 +918,12 @@ export class Paginator extends HTMLElement {
 
         const { width, height } = this.#container.getBoundingClientRect()
         const size = vertical ? height : width
+        // [local-patch D352] 百分比缩放：zoom 是注入到章节文档 html 的 CSS zoom（1 = 100%）。
+        // 这里的 width/height/size 保持**外层物理尺寸**（翻页步长与页数分母不变），
+        // 列宽/页高在下面除以 zoom，布局尺寸 × zoom 正好等于一个物理页。
+        const zoomValue = parseFloat(this.getAttribute('zoom'))
+        const zoom = Number.isFinite(zoomValue) && zoomValue > 0
+            ? Math.min(3, Math.max(0.5, zoomValue)) : 1
         // [local-patch D246] 这里已经量过容器尺寸，写入缓存供滚轮/翻页读取
         // （缓存沿滚动轴那一维：横向滚动取 height、纵向/竖排取 width，与 sideProp 同一口径）
         this.#sizeCache = this.sideProp === 'width' ? width : height
@@ -939,22 +959,25 @@ export class Paginator extends HTMLElement {
             // FIXME: vertical-rl only, not -lr
             this.setAttribute('dir', vertical ? 'rtl' : 'ltr')
             this.#top.style.padding = '0'
-            const columnWidth = maxInlineSize
+            // D352：滚动模式版心也是布局 px。物理宽度 = columnWidth × zoom，不得超过视口，
+            // 否则 iframe 的 overflow:hidden 会把右侧裁掉（放大到 200% 时尤其明显）。
+            const columnWidth = Math.min(maxInlineSize, (vertical ? height : width) / zoom)
 
             this.heads = null
             this.feet = null
             this.#header.replaceChildren()
             this.#footer.replaceChildren()
 
-            return { flow, margin, gap, columnWidth }
+            return { flow, margin, gap, columnWidth, width, height, zoom }
         }
 
-        const divisor = Math.min(maxColumnCount, Math.ceil(size / maxInlineSize))
-        const columnWidth = (size / divisor) - gap
+        // 列宽是**布局 px**：物理页宽 ÷ zoom − 物理列间距（gap 也会被 CSS zoom 放大）
+        const divisor = Math.min(maxColumnCount, Math.ceil(size / (maxInlineSize * zoom)))
+        const columnWidth = (size / divisor) / zoom - gap
         this.setAttribute('dir', rtl ? 'rtl' : 'ltr')
 
         const marginalDivisor = vertical
-            ? Math.min(2, Math.ceil(width / maxInlineSize))
+            ? Math.min(2, Math.ceil(width / (maxInlineSize * zoom)))
             : divisor
         const marginalStyle = {
             gridTemplateColumns: `repeat(${marginalDivisor}, 1fr)`,
@@ -970,7 +993,7 @@ export class Paginator extends HTMLElement {
         this.#header.replaceChildren(...heads)
         this.#footer.replaceChildren(...feet)
 
-        return { height, width, margin, gap, columnWidth }
+        return { height, width, margin, gap, columnWidth, zoom }
     }
     render() {
         // [local-patch D246] 容器尺寸可能随窗口/栏宽变化；排版前作废缓存

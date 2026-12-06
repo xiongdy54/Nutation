@@ -2,7 +2,7 @@
 // 本文件**不含任何 DOM 结构**——菜单/面板由宿主渲染，这里只管状态与动作。
 // 抽出前这些实现在 Reader.tsx 内（闭包耦合内核/滚动容器/锚点）；抽出方式＝把它们真正
 // 依赖的宿主能力收敛成 adapter（见 SelectionActionsAdapter），逐条替换调用，行为零改动。
-import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import {
   cardGenerator,
   lintCard,
@@ -30,7 +30,7 @@ import { buildReadingContext, loadDictSettings, lookupWord } from "./dictClient"
 import { libraryApi } from "./library";
 import { normalizeShape, shapeBBox, type OcclusionRect, type OcclusionShape } from "./occlusion";
 import { eventBus } from "./eventbus";
-import { getLastWorkbenchOpen } from "./workbenchLayout";
+import { clearUnusedPendingDockShift, getLastWorkbenchOpen, prepareDockToggle } from "./workbenchLayout";
 import { t, useT } from "./i18n";
 import { track } from "./behavior/track";
 import type { DictPanelState } from "../components/DictPanel";
@@ -265,6 +265,14 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   const initialDockOpen = getLastWorkbenchOpen();
   const [dockEverOpened, setDockEverOpened] = useState(initialDockOpen);
   const [dockOpen, setDockOpen] = useState(initialDockOpen);
+  // D347：在 setDockOpen 之前同步比对实际开态并捕获宿主坐标；独立窗口模式不触发主窗口 FLIP
+  const dockOpenRef = useRef(initialDockOpen);
+  dockOpenRef.current = dockOpen;
+  const windowPlacementRef = useRef(false);
+  const [toggleSeq, setToggleSeq] = useState(0);
+  useLayoutEffect(() => {
+    if (!windowPlacementRef.current) clearUnusedPendingDockShift();
+  }, [dockOpen, toggleSeq]);
   // v48.100（D144 #3）：D92 的 dockTab / manualActive / changeDockTab 随旧「解释｜制卡」页签坞退役
   //（僵尸状态收口，无读取方）——页签归属由 SelectionPanels 的 cardsTab 承载；新增解释板块开态通道。
   /** D144 §2.1：解释板块开态（默认收起；发送/内容到达自动展开，把手一键收起/再展开——纯 state，不打断在途流式） */
@@ -377,17 +385,31 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   }
 
   // ---------- v48.52（D92 §3.3/§4）：学习坞收展与会话态 ----------
+  function commitDockOpen(next: boolean) {
+    if (dockOpenRef.current !== next) {
+      if (!windowPlacementRef.current) prepareDockToggle();
+      dockOpenRef.current = next;
+      setToggleSeq((n) => n + 1);
+    }
+    if (next) setDockEverOpened(true);
+    setDockOpen(next);
+  }
   /** 任何唤坞动作（工具栏 AI 解释/AI 制卡/制卡、追问、就此制卡）自动展开 */
   function wakeDock() {
-    setDockEverOpened(true);
-    setDockOpen(true);
+    commitDockOpen(true);
   }
   /** 收起 ≠ 关闭：坞体滑出、状态保留（流式/草稿/计时继续），把手仍可展开 */
   function collapseDock() {
-    setDockOpen(false);
+    commitDockOpen(false);
   }
   function expandDock() {
     wakeDock();
+  }
+  /** 按当前最新开态切换（直读 dockOpenRef，避免同批连发读取陈旧渲染闭包） */
+  function toggleDock(): boolean {
+    const next = !dockOpenRef.current;
+    commitDockOpen(next);
+    return next;
   }
   // 内容派生（D92 §3.2/§7.5 → D144 §2.1）：**显式点击 > 内容派生**——新 AI 内容到达时唤坞。
   // 「新内容到达」＝ aiPanel.kind 变化（含 null→kind）**或** startedAt 变化（同 kind 重跑）；
@@ -404,8 +426,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     prevKindRef.current = kind;
     prevStartRef.current = startedAt;
     if (!kind || (!kindChanged && !newRun)) return;
-    setDockEverOpened(true);
-    setDockOpen(true);
+    commitDockOpen(true);
   }, [aiPanel?.kind, aiPanel?.startedAt]);
 
   /** v25：选区提交前把整图落盘（assets 表）——卡片 occlusion_json 需要稳定的 assetPath */
@@ -1826,6 +1847,10 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     setExplainOpen,
     collapseDock,
     expandDock,
+    toggleDock,
+    setWindowPlacement: (isWindow: boolean) => {
+      windowPlacementRef.current = isWindow;
+    },
     // v48.51（D91）：解读方式三态（会话内记忆）与切换（面板在场时切换即重跑）
     explainMode,
     changeExplainMode,

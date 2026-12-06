@@ -10,8 +10,8 @@
 // 放置（D270）：right（固定右侧，内推 400px）/ window（独立窗口：占满、不推让）。
 // 推让由 workbenchLayout 仲裁（本组件只登记展开态）；窗口不外延、无底部放置。
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { flushSync } from "react-dom";
 import { IconChevronDown } from "./icons";
+import { shiftMotionAllowed } from "../lib/railShift";
 import { releaseDockLayout, setDockLayout, type WorkbenchDockPlacement } from "../lib/workbenchLayout";
 import { useT } from "../lib/i18n";
 
@@ -23,6 +23,7 @@ export default function CardDock({
   onTabChange,
   placement,
   dockOpen,
+  animateMount = false,
   manualCollapsed,
   onToggleManual,
   onCollapse,
@@ -41,6 +42,8 @@ export default function CardDock({
   onTabChange: (tab: CardsTab) => void;
   placement: WorkbenchDockPlacement;
   dockOpen: boolean;
+  /** D347：是否允许首次挂载时播滑入动效（页内用户首次打开＝true；跨页进入/独立窗口＝false） */
+  animateMount?: boolean;
   /** 制卡板块是否收起为仅头行（页签体仍挂载，草稿保留）——沿用 D123 manualCollapsed 机制语义 */
   manualCollapsed: boolean;
   onToggleManual: () => void;
@@ -67,18 +70,19 @@ export default function CardDock({
   const T = useT();
   const dockRef = useRef<HTMLElement | null>(null);
 
-  // 登记布局（D270）：展开且非独立窗口才推让；展开在 layout effect 内同步落地
-  // （页面过渡的快照首帧就是最终宽度）。首次挂载＝瞬时落位，位移交给 View Transitions 的
-  // card-dock 命名组；页内用户开合才播 margin/坞体过渡。
+  // 登记布局（D270；D347 补齐页内首次挂载滑入与宿主 FLIP 同步）：展开且非独立窗口才推让；
+  // 跨页进入（!animateMount）首帧瞬时落位，页内开合（含首次挂载 animateMount=true）同拍滑入与让位。
   // 声明在登记 effect 之前（同为 layout 阶段）：卸载时其清理先跑，登记清理据此识别「卸载」并同步释放。
   const unmountingRef = useRef(false);
+  const firstRunRef = useRef(true);
+  const animateMountRef = useRef(animateMount);
   useLayoutEffect(() => {
     unmountingRef.current = false;
     return () => {
       unmountingRef.current = true;
+      firstRunRef.current = true;
     };
   }, []);
-  const firstRunRef = useRef(true);
   const [shown, setShown] = useState(() => dockOpen);
   useLayoutEffect(() => {
     const first = firstRunRef.current;
@@ -89,13 +93,26 @@ export default function CardDock({
     }
     if (!dockOpen) {
       setShown(false);
-      return;
+      const idleOwner = Symbol("card-dock-idle");
+      return () => {
+        if (unmountingRef.current) releaseDockLayout(idleOwner);
+      };
+    }
+    const animate = (!first || animateMountRef.current) && !document.documentElement.dataset.vt;
+    const el = dockRef.current;
+    if (first && animate && el && shiftMotionAllowed()) {
+      // 页内首次挂载即展开：同步建立屏外 before-change 样式后复位内联属性，确保普通与 StrictMode 双挂载均播滑入过渡
+      el.style.transition = "none";
+      el.style.transform = "translateX(calc(100% + 8px))";
+      void el.offsetWidth;
+      el.style.transition = "";
+      el.style.transform = "";
     }
     const owner = Symbol("card-dock");
-    setDockLayout(owner, true, () => flushSync(() => setShown(true)), !first);
+    setDockLayout(owner, true, () => setShown(true), animate);
     return () => {
       if (unmountingRef.current) releaseDockLayout(owner);
-      else setDockLayout(owner, false, () => flushSync(() => setShown(false)));
+      else setDockLayout(owner, false, () => setShown(false), !document.documentElement.dataset.vt);
     };
   }, [dockOpen, placement]);
 

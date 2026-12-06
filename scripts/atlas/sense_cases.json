@@ -1,0 +1,22 @@
+{
+ "about": "gates.py check 5 (D318, KG-CONCEPT-SENSES.md §4.3): expected alias.type of selected aliases. Node = highest-rank non-redirect node whose <labelLang> label normalizes to <label> (or an explicit \"q\"). expect = one type or a list of acceptable types. Cases whose node or alias is not in the atlas are reported as absent and skipped (Wikidata aliases change between dumps).",
+ "cases": [
+  {"id": "meritocracy-youji", "label": "meritocracy", "lang": "zh", "alias": "优绩主义", "expect": "split",
+   "note": "用户原话中的例子：优绩主义（分配正当性的信念）是 meritocracy 在中文里分化出的另一义项，不是精英政治的同义词"},
+  {"id": "meritocracy-xianneng", "label": "meritocracy", "lang": "zh", "alias": "贤能政治", "expect": ["syn", "trans"],
+   "note": "精英政治 / 贤能政治 指同一种制度"},
+  {"id": "meritocracy-ja-noryoku", "label": "meritocracy", "lang": "ja", "alias": "能力主義", "expect": ["split", "rel"],
+   "note": "日文「能力主義」多指按能力评价与分配的原则，不等于政治制度"},
+  {"id": "ai-abbr", "label": "artificial intelligence", "lang": "en", "alias": "AI", "expect": ["syn", "trans"]},
+  {"id": "ai-zh-variant", "label": "artificial intelligence", "lang": "zh", "alias": "人工智慧", "expect": ["syn", "trans"]},
+  {"id": "dna-full", "label": "DNA", "lang": "en", "alias": "deoxyribonucleic acid", "expect": ["syn", "trans"]},
+  {"id": "ww2-abbr", "label": "World War II", "lang": "zh", "alias": "二战", "expect": ["syn", "trans"]},
+  {"id": "usa-abbr", "label": "United States", "lang": "en", "alias": "USA", "expect": ["syn", "trans"]},
+  {"id": "confucianism-rujiao", "label": "Confucianism", "lang": "zh", "alias": "儒教", "expect": ["split", "rel", "syn"],
+   "note": "儒家 / 儒教 在中文里常被区分（学派 vs 宗教化形态）；不得判为 noise / narrow / broad"},
+  {"id": "taoism-daojia", "label": "Taoism", "lang": "zh", "alias": "道家", "expect": ["split", "rel"],
+   "note": "道教（宗教）与道家（哲学学派）是中文里分化的两个义项"},
+  {"id": "evolution-jinhua", "label": "evolution", "lang": "zh", "alias": "进化", "expect": ["syn", "trans"]},
+  {"id": "liberalism-ziyouzhuyi", "label": "liberalism", "lang": "zh", "alias": "自由主义", "expect": ["syn", "trans"]}
+ ]
+}

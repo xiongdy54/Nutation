@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isImeComposing } from "../lib/ime";
 import { libraryApi, lastReadDisplay, BOOK_LANGUAGES, type LibraryItem } from "../lib/library";
+import type { PickedFile } from "../lib/importRouter";
 import { eventBus } from "../lib/eventbus";
 import {
   EmptyShelfArt, IconAlert, IconArrowLeft, IconEllipsis, IconFolderPlus, IconImport, IconLanguages,
@@ -118,6 +119,8 @@ interface Props {
   /** 添加材料选单（v49.3 / D177）的两条出口，均由 App 级持模态：书架选单与全局快捷键 Ctrl+Alt+N（直达粘贴）共用 */
   onImportFiles: () => void;
   onPasteMaterial: () => void;
+  /** v49.182 / D354：从系统文件管理器 / 桌面拖入书架的阅读材料（路径由 preload 隔离世界登记后交给 App） */
+  onImportDropped: (files: PickedFile[]) => void;
   /** 顶栏「书架」被点击时自增（App 级）：已在书架时也用它退出文件夹回顶层（§5.4 三条出路之一） */
   topLevelSignal: number;
 }
@@ -130,6 +133,31 @@ const ZONE_AFTER = 0.72;
 const PAPERS_MAX = 3;
 const DENSITY_CLASS: Record<ShelfDensity, string> = { sm: "dens-sm", md: "", lg: "dens-lg" };
 
+/* v49.182 / D354：外部文件拖入的落点信息。只认 DataTransfer 里的 Files——书架内部拖拽
+   （text/shelf-id）不带 Files，两者互不干扰。dragenter 阶段个别平台拿不到条目名，此时
+   count=0，提示退回不带数量的版本。 */
+function dragFileInfo(e: React.DragEvent): { count: number; names: string[] } | null {
+  const dt = e.dataTransfer;
+  if (!dt || !Array.from(dt.types || []).includes("Files")) return null;
+  const names: string[] = [];
+  for (const item of Array.from(dt.items || [])) {
+    if (item.kind !== "file") continue;
+    const f = item.getAsFile();
+    if (f?.name) names.push(f.name);
+  }
+  return { count: names.length, names: names.slice(0, 5) };
+}
+
+type DragRect = { top: number; left: number; right: number; bottom: number };
+type FileDragInfo = { count: number; names: string[]; rect: DragRect };
+
+function sameDragInfo(a: FileDragInfo | null, b: FileDragInfo) {
+  return !!a && a.count === b.count && a.names.length === b.names.length
+    && a.names.every((n, i) => n === b.names[i])
+    && a.rect.top === b.rect.top && a.rect.left === b.rect.left
+    && a.rect.right === b.rect.right && a.rect.bottom === b.rect.bottom;
+}
+
 /* 模块级缓存（stale-while-revalidate）：书架在切页时会被卸载重挂，若每次都从空态起步，
    首帧会闪出「书架还是空的」。缓存上次的数据让重挂载首帧即带内容，后台再静默刷新。 */
 const shelfCache: {
@@ -138,7 +166,7 @@ const shelfCache: {
   prefs: { mode: ShelfViewMode; density: ShelfDensity; sort: ShelfSort } | null;
 } = { items: null, shelf: null, prefs: null };
 
-export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, topLevelSignal }: Props) {
+export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, onImportDropped, topLevelSignal }: Props) {
   const T = useT();
   /** D248：书架点开先登记 shelf 来源（Reader 打开时消费；一次消费、3s 过期） */
   const openFromShelf = useCallback((itemId: string) => {
@@ -165,6 +193,13 @@ export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, 
   // menu 关闭语义（焦点回触发点）+ dialogA11y「归还触发元素」契约在两步入口下都成立
   const addBtnRef = useRef<HTMLButtonElement>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
+  // v49.182 / D354：外部文件拖入态（与卡片重排 drag 完全分离）。depth 用计数器抵消子元素
+  // 反复 dragenter/dragleave，避免提示层闪烁。
+  const [fileDrag, setFileDrag] = useState<FileDragInfo | null>(null);
+  const fileDragDepth = useRef(0);
+  const fileDragHideTimer = useRef<number | null>(null);
+  const shelfRef = useRef<HTMLElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
   // 原生拖拽结束后浏览器不重判 :hover（拖动期间 hover 不更新）→ 被拖那张卡会顶着起手那一刻的
   // hover 状态，动作条留在屏上直到下一次真实鼠标移动。这段时间里 hover 是「假」的，先按下不表，
   // 收到第一次真实 mousemove（浏览器此时已重判过 hover）再交还给它。
@@ -428,6 +463,44 @@ export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, 
   const openInto = (folderId: string) => { setMenu(null); setDrag(null); setOpenFolderId(folderId); };
   const backToTop = () => { setOpenFolderId(null); setDrag(null); };
 
+  /* v49.182 / D354：preload 在真实 drop 后把文件描述发过来（路径只在隔离世界可得）。
+     拖入提示层在松手 / 离开时已收起，这里只负责交给 App 级导入模态。 */
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      const data = e.data as { __nutation?: string; files?: { name?: string; path?: string }[] } | null;
+      if (!data || data.__nutation !== "files-dropped" || !Array.isArray(data.files)) return;
+      const picked: PickedFile[] = data.files
+        .filter((f) => !!f?.path)
+        .map((f) => ({ name: f.name || "", path: f.path as string }));
+      if (picked.length) {
+        onImportDropped(picked);
+      } else if (data.files.length > 0) {
+        // 虚拟来源（浏览器图片、邮件附件等）拿不到本地路径——给出可见反馈而非静默无反应
+        setError(T("无法读取拖入的文件，请从系统文件管理器拖入本地文件"));
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [onImportDropped, T]);
+
+  /* 外部拖拽在窗口外交接 / Esc 取消时不一定派发 dragleave，失焦即清提示层 */
+  useEffect(() => {
+    if (!fileDrag) return;
+    const reset = () => {
+      if (fileDragHideTimer.current !== null) {
+        window.clearTimeout(fileDragHideTimer.current);
+        fileDragHideTimer.current = null;
+      }
+      fileDragDepth.current = 0;
+      setFileDrag(null);
+    };
+    window.addEventListener("blur", reset);
+    return () => window.removeEventListener("blur", reset);
+  }, [fileDrag]);
+  useEffect(() => () => {
+    if (fileDragHideTimer.current !== null) window.clearTimeout(fileDragHideTimer.current);
+  }, []);
+
   /* ---------------- 拖拽：三区落点 ---------------- */
 
   const zoneOf = (el: HTMLElement, clientX: number): "before" | "group" | "after" => {
@@ -489,18 +562,91 @@ export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, 
     if (d.zone === "group") group(d.id, d.target);
     else reorderTo(d.id, d.target, d.zone === "after" ? "after" : "before");
   };
-  const itemProps = (entry: ShelfEntry) => ({
-    draggable: manual,
-    onDragStart: (e: React.DragEvent) => {
-      if (!manual) { e.preventDefault(); return; }
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData("text/shelf-id", entry.id);
-      setDrag({ id: entry.id, target: null, zone: null });
-    },
-    onDragOver: onItemDragOver(entry.id),
-    onDrop: onItemDrop(entry.id),
-    onDragEnd: () => { setDrag(null); setHoverFrozen(true); },
-  });
+  /* v49.182 / D354：外部文件拖入——只做「看得见」的落点反馈；真正导入由 preload 在 drop 后
+     发来的 files-dropped 消息触发（真实路径只在隔离世界可得）。 */
+  const cancelFileDragHide = () => {
+    if (fileDragHideTimer.current !== null) {
+      window.clearTimeout(fileDragHideTimer.current);
+      fileDragHideTimer.current = null;
+    }
+  };
+  /* 虚线框只框住书架内容区：顶边取吸顶工具条下缘（工具条在窄窗口会换行，不能写死 56px），
+     其余三边贴书架可见盒。fixed 是视口坐标，所以右/下换算成视口余量。 */
+  const withFileDragRect = (info: { count: number; names: string[] }): FileDragInfo | null => {
+    const shelf = shelfRef.current?.getBoundingClientRect();
+    if (!shelf) return null;
+    const bar = barRef.current?.getBoundingClientRect();
+    return {
+      ...info,
+      rect: {
+        top: Math.max(shelf.top, bar ? bar.bottom : shelf.top),
+        left: shelf.left,
+        right: Math.max(0, window.innerWidth - shelf.right),
+        bottom: Math.max(0, window.innerHeight - shelf.bottom),
+      },
+    };
+  };
+  const onFileDragEnter = (e: React.DragEvent) => {
+    const info = dragFileInfo(e);
+    if (!info) return;
+    const next = withFileDragRect(info);
+    if (!next) return;
+    e.preventDefault();
+    cancelFileDragHide();
+    fileDragDepth.current += 1;
+    setFileDrag((cur) => (sameDragInfo(cur, next) ? cur : next));
+  };
+  const onFileDragOver = (e: React.DragEvent) => {
+    const info = dragFileInfo(e);
+    if (!info) return;
+    const next = withFileDragRect(info);
+    if (!next) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    cancelFileDragHide();
+    setFileDrag((cur) => (sameDragInfo(cur, next) ? cur : next));
+  };
+  const onFileDragLeave = (e: React.DragEvent) => {
+    if (fileDragDepth.current === 0) return;
+    e.preventDefault();
+    fileDragDepth.current = Math.max(0, fileDragDepth.current - 1);
+    if (fileDragDepth.current > 0) return;
+    // 子元素之间切换时 enter / leave 的派发顺序不保证——延迟一帧再收，避免提示层闪烁
+    cancelFileDragHide();
+    fileDragHideTimer.current = window.setTimeout(() => {
+      fileDragHideTimer.current = null;
+      fileDragDepth.current = 0;
+      setFileDrag(null);
+    }, 80);
+  };
+  const onFileDrop = (e: React.DragEvent) => {
+    if (!dragFileInfo(e)) return;
+    e.preventDefault();
+    cancelFileDragHide();
+    fileDragDepth.current = 0;
+    setFileDrag(null);
+  };
+
+  const itemProps = (entry: ShelfEntry) => {
+    // v49.179 / D349：改名输入框在可拖条目内，Chromium 会把「在框内拖选文字」升级成祖先拖拽
+    // （输入框不是原生豁免），选区被压掉、整卡被拖走；已有选区时 dragstart 还会从 input 冒泡上来。
+    // 改名态直接退出拖拽源，并让来自文本控件的 dragstart 不进入卡片拖拽状态。
+    const editing = renaming?.id === entry.id;
+    return {
+      draggable: manual && !editing,
+      onDragStart: (e: React.DragEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest?.("input, textarea") || target?.isContentEditable) return;
+        if (!manual || editing) { e.preventDefault(); return; }
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/shelf-id", entry.id);
+        setDrag({ id: entry.id, target: null, zone: null });
+      },
+      onDragOver: onItemDragOver(entry.id),
+      onDrop: onItemDrop(entry.id),
+      onDragEnd: () => { setDrag(null); setHoverFrozen(true); },
+    };
+  };
   const zoneClass = (id: string) =>
     drag && drag.id !== id && drag.target === id && drag.zone
       ? ` zone-${drag.zone}`
@@ -994,7 +1140,7 @@ export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, 
   );
 
   const bar = (
-    <div className="shelf-bar">
+    <div className="shelf-bar" ref={barRef}>
       <span className="shelf-count">
         {openFolder ? (
           <><b>{entries.length}</b> {T("本", { n: entries.length })}</>
@@ -1093,7 +1239,14 @@ export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, 
   );
 
   return (
-    <section className={`bookshelf ${DENSITY_CLASS[density]}${hoverFrozen ? " is-hover-frozen" : ""}`}>
+    <section
+      ref={shelfRef}
+      className={`bookshelf ${DENSITY_CLASS[density]}${hoverFrozen ? " is-hover-frozen" : ""}`}
+      onDragEnter={onFileDragEnter}
+      onDragOver={onFileDragOver}
+      onDragLeave={onFileDragLeave}
+      onDrop={onFileDrop}
+    >
       {bar}
       {error && (
         <p className="notice-bar card-marked-error" role="alert">
@@ -1147,6 +1300,42 @@ export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, 
             </thead>
             <tbody>{entries.map((e, i) => tableRow(e, i))}</tbody>
           </table>
+        </div>
+      )}
+      {/* v49.182 / D354：外部文件拖入的落点反馈（pointer-events 由 CSS 置 none，drop 仍落在书架上）。
+          只保留居中提示卡（外框与蒙层已按用户要求退役）；圆角/阴影/表面全走组件 Token，皮肤换 Token 即换调。 */}
+      {fileDrag && (
+        <div
+          className="shelf-drop"
+          style={{
+            top: fileDrag.rect.top,
+            left: fileDrag.rect.left,
+            right: fileDrag.rect.right,
+            bottom: fileDrag.rect.bottom,
+          }}
+          aria-hidden="true"
+        >
+          <div className="shelf-drop-card">
+            <span className="shelf-drop-icon">
+              <IconImport size={18} />
+            </span>
+            <b className="shelf-drop-title">
+              {fileDrag.count > 0
+                ? T("松开即可导入 {n} 个文件", { n: fileDrag.count })
+                : T("松开即可导入")}
+            </b>
+            <span className="shelf-drop-sub">{T("支持 EPUB / PDF / Word / TXT / Markdown 等格式")}</span>
+            {fileDrag.names.length > 0 && (
+              <ul className="shelf-drop-names">
+                {fileDrag.names.map((name, i) => (
+                  <li key={`${i}-${name}`} title={name}>{name}</li>
+                ))}
+                {fileDrag.count > fileDrag.names.length && (
+                  <li className="is-more">+{fileDrag.count - fileDrag.names.length}</li>
+                )}
+              </ul>
+            )}
+          </div>
         </div>
       )}
     </section>

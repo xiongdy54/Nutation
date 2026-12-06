@@ -11,7 +11,8 @@ import {
   type ReaderImageRef,
   type ReaderKernel,
   type ReaderLocation,
-  type RelocateInfo
+  type RelocateInfo,
+  type ZoomGestureInfo
 } from "../../lib/reader/service";
 
 interface Props {
@@ -31,6 +32,8 @@ interface Props {
   onMarkHover?: (info: MarkPointerInfo) => void;
   /** 点中文中标记（v48.24 批3 §4）：壳层钉住浮层 */
   onMarkClick?: (info: MarkPointerInfo) => void;
+  /** v49.181 / D351：正文内 Ctrl/Cmd+滚轮或触控板捏合（壳层换算为缩放步进） */
+  onZoomGesture?: (info: ZoomGestureInfo) => void;
   /** 内核就绪（open 完成）：父层在此保存引用并应用初始模式/外观 */
   onReady: (kernel: ReaderKernel) => void;
   /** open 之前调用：父层在此对内核应用已保存的模式/外观，使首屏即为正确布局 */
@@ -55,14 +58,15 @@ export default function ReaderEngine({
   onImageClick,
   onMarkHover,
   onMarkClick,
+  onZoomGesture,
   onReady,
   beforeOpen,
   onError
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   // 回调经 ref 转发，避免父层每轮渲染的新函数触发内核重建
-  const handlers = useRef({ onRelocate, onLink, onContentPointerUp, onImageClick, onMarkHover, onMarkClick, onReady, beforeOpen, onError, jump, initLocation });
-  handlers.current = { onRelocate, onLink, onContentPointerUp, onImageClick, onMarkHover, onMarkClick, onReady, beforeOpen, onError, jump, initLocation };
+  const handlers = useRef({ onRelocate, onLink, onContentPointerUp, onImageClick, onMarkHover, onMarkClick, onZoomGesture, onReady, beforeOpen, onError, jump, initLocation });
+  handlers.current = { onRelocate, onLink, onContentPointerUp, onImageClick, onMarkHover, onMarkClick, onZoomGesture, onReady, beforeOpen, onError, jump, initLocation };
 
   useEffect(() => {
     const host = hostRef.current;
@@ -83,6 +87,7 @@ export default function ReaderEngine({
         k.on("imageClick", (i) => handlers.current.onImageClick(i));
         k.on("markHover", (i) => handlers.current.onMarkHover?.(i));
         k.on("markClick", (i) => handlers.current.onMarkClick?.(i));
+        k.on("zoomGesture", (i) => handlers.current.onZoomGesture?.(i));
         const j = handlers.current.jump;
         // 首屏前先落模式/外观（避免先按引擎默认对开排一帧再闪回滚动）
         // 仅 foliate：PDF 内核的 viewer 在 open 之前尚无文档，沿用原有 onReady 后应用的路径

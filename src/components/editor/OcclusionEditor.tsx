@@ -17,6 +17,7 @@ import {
 } from "../../lib/occlusion";
 import type { OcclusionRegion } from "../../lib/cards";
 import { settle } from "../../lib/press";
+import { cancelShift, playBoxXFlip, type ShiftBoxX } from "../../lib/railShift";
 import { useT } from "../../lib/i18n";
 import { isTextEntryTarget } from "../../lib/keyTarget";
 import { isDialogStackTop, useDialogA11y } from "../../lib/dialogA11y";
@@ -194,9 +195,12 @@ export default function OcclusionEditor({ image, onAISuggest, origin, onClose, o
   const [fitBox, setFitBox] = useState({ w: 0, h: 0 });
   const [entered, setEntered] = useState(false);
   const [flyOrigin, setFlyOrigin] = useState<{ dx: number; dy: number; sx: number; sy: number } | null>(null);
-  // 段控滑移指示条（state-changes 200ms）
+  // 段控滑移指示条（D347：一次性落位 + playBoxXFlip 盒形合成器 FLIP，静息态保留真实宽度与 scaleX(1)）
   const segRef = useRef<HTMLDivElement>(null);
-  const [segInd, setSegInd] = useState({ left: 0, width: 0 });
+  const indRef = useRef<HTMLDivElement>(null);
+  const prevBoxRef = useRef<ShiftBoxX | null>(null);
+  const toolRef = useRef<Tool>(tool);
+  toolRef.current = tool;
 
   const idRef = useRef(0);
   const layerRef = useDialogA11y<HTMLDivElement>(onClose, { escape: false });
@@ -241,18 +245,83 @@ export default function OcclusionEditor({ image, onAISuggest, origin, onClose, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 段控指示条定位（编辑器挂载即可见，offsetLeft 可直测；换工具/窗口缩放时重放滑移）
+  // 段控指示条定位与静默重对齐：
+  // - 首次挂载同步落位（prev = null，不播动画）；
+  // - 工具切换在 useLayoutEffect 同步写入终态宽并播 playBoxXFlip（进行中切工具按实时视觉盒续接）；
+  // - ResizeObserver / 字体加载 / 窗口缩放防抖仅静默重对齐（animate = false），且几何未变时不打断进行中的 FLIP。
+  const alignSegInd = useCallback((animate: boolean) => {
+    const seg = segRef.current;
+    const ind = indRef.current;
+    if (!seg || !ind) return;
+    const btn = seg.querySelector<HTMLElement>(`[data-tool="${toolRef.current}"]`);
+    if (!btn) return;
+    const next: ShiftBoxX = { left: btn.offsetLeft, width: btn.offsetWidth };
+    const prevRecorded = prevBoxRef.current;
+    if (!animate && prevRecorded && Math.abs(prevRecorded.left - next.left) < 0.5 && Math.abs(prevRecorded.width - next.width) < 0.5) {
+      return;
+    }
+    let prev: ShiftBoxX | null = null;
+    if (animate && prevRecorded) {
+      const inFlight = typeof ind.getAnimations === "function" && ind.getAnimations().some((a) => a.playState === "running");
+      if (inFlight) {
+        const ir = ind.getBoundingClientRect();
+        const sr = seg.getBoundingClientRect();
+        if (ir.width > 0 && sr.width > 0) {
+          prev = { left: ir.left - sr.left - seg.clientLeft, width: ir.width };
+        }
+      }
+      if (!prev) prev = prevRecorded;
+    }
+    ind.style.width = `${next.width}px`;
+    playBoxXFlip(ind, prev, next, "--dur-hover", "--ease-out-soft");
+    prevBoxRef.current = next;
+  }, []);
+
   useLayoutEffect(() => {
-    const place = () => {
-      const seg = segRef.current;
-      if (!seg) return;
-      const btn = seg.querySelector<HTMLElement>(`[data-tool="${tool}"]`);
-      if (btn) setSegInd({ left: btn.offsetLeft, width: btn.offsetWidth });
+    alignSegInd(true);
+  }, [tool, alignSegInd]);
+
+  useEffect(() => {
+    const seg = segRef.current;
+    const ind = indRef.current;
+    if (!seg) return;
+    let disposed = false;
+    let resizeTimer: number | null = null;
+
+    const realignSilent = () => {
+      if (!disposed) alignSegInd(false);
     };
-    place();
-    window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
-  }, [tool]);
+
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(realignSilent) : null;
+    if (ro) {
+      ro.observe(seg);
+      for (const btn of seg.querySelectorAll<HTMLElement>("[data-tool]")) {
+        ro.observe(btn);
+      }
+    }
+
+    const onResize = () => {
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null;
+        realignSilent();
+      }, 80);
+    };
+    window.addEventListener("resize", onResize);
+
+    const fonts = document.fonts;
+    void fonts?.ready?.then(realignSilent, () => {});
+    fonts?.addEventListener?.("loadingdone", realignSilent);
+
+    return () => {
+      disposed = true;
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      ro?.disconnect();
+      window.removeEventListener("resize", onResize);
+      fonts?.removeEventListener?.("loadingdone", realignSilent);
+      cancelShift([ind]);
+    };
+  }, [alignSegInd]);
 
   // R5： masks 的 ref 镜像——window 级拖拽监听器与撤销快照读取「当前值」而不依赖过期闭包
   const masksRef = useRef<EditorMask[]>(masks);
@@ -764,7 +833,7 @@ export default function OcclusionEditor({ image, onAISuggest, origin, onClose, o
         {/* R1：单行紧凑工具条——随主区在流内定位（与右栏无覆盖可能），无提示文案 */}
         <div className="occlusion-editor-toolbar image-overlay-toolbar" role="toolbar" aria-label={T("挖空编辑工具")}>
           <div className={`occl-seg${cropMode ? " cropping" : ""}`} role="tablist" aria-label={T("遮罩形状")} ref={segRef}>
-            <div className="occl-seg-ind" style={{ left: segInd.left, width: segInd.width }} />
+            <div className="occl-seg-ind" ref={indRef} />
             {TOOLS.map((t) => (
               <button
                 key={t.id}

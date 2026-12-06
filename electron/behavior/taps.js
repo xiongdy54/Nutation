@@ -207,6 +207,8 @@ const COUNT_ONLY = {
     "library:pickEpub", "library:pickWord", "library:pickTxt", "library:pickMarkdown",
     "library:pickImportFiles", "library:pickPdf", "dict:pickFile", "assets:pickOcclusionImage",
     "backup:pickDir", "backup:pickFile", "backup:openDir", "anki:openDir", "memory:openFile",
+    // v49.182 / D354：书架外部文件拖入——只登记可读白名单，导入事实由 create* 通道产生
+    "library:allowDroppedPaths",
   ],
   "真源在主库其它表（BDI 不复制事实）": [
     "library:updateProgress", "reading:event", "dict:cacheSet",

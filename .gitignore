@@ -46,3 +46,12 @@ promo/
 /shared-*.js
 /shared-*.css
 /c*-*.js
+tests/tmp-kg-*.png
+tests/tmp-kg-userdata/
+tests/kg-graph.app.log
+
+# v49.143 / D311 知识全谱本地构建产物（随包只读参考数据，不进 git）
+/atlas/
+tests/tmp-kga-*
+tests/kg-atlas.app.log
+__pycache__/

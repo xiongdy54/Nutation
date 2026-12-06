@@ -37,7 +37,7 @@ import type {
 import { buildTextIndex, findFlatSpan, spanToRange } from "../textRange";
 import { allLeafBlocks, leafBlocksInRange, nearestTextBlock } from "../leafBlocks";
 import { splitByFragments } from "../fragmentSplit";
-import { fixSvgAspect, injectAppearanceStyle, type ReaderAppearanceEx } from "./appearance";
+import { fixSvgAspect, injectAppearanceStyle, readerZoomFactor, type ReaderAppearanceEx } from "./appearance";
 import { getSelectionFromContents, getSelectionGeometryFromContents, pointerToHost } from "./selection";
 import { createMultiHighlight, MULTI_HIGHLIGHT_NAME } from "../multiHighlight";
 import { annotKey, annotSoft, annotSolid } from "../annotColor";
@@ -56,7 +56,9 @@ type FoliateView = HTMLElement & {
     dir?: string;
   } | null;
   renderer: {
+    tagName: string;
     setAttribute(name: string, value: string): void;
+    getAttribute(name: string): string | null;
     removeAttribute(name: string): void;
     getContents(): { doc: Document; index: number }[];
   } | null;
@@ -243,6 +245,8 @@ export function createFoliateKernel(host: HTMLElement): ReaderKernel {
   // v48.39（D79）：多段选择按手势全程判定修饰键——壳层要在拖选起手采样修饰位，故 pointerdown 一并中继
   const pointerDownHandlers = new Set<(pos: ContentPointerDownInfo) => void>();
   const imageHandlers = new Set<(image: ReaderImageRef) => void>();
+  // v49.181 / D351：Ctrl/Cmd+滚轮与触控板捏合（iframe 内不冒泡到宿主，必须在此中继）
+  const zoomHandlers = new Set<(info: { deltaY: number; deltaMode?: number; ctrlKey?: boolean; metaKey?: boolean }) => void>();
   const docs = new Map<number, Document>();
   let lastRelocate: RelocateInfo | null = null;
   // [D246] 滚动活动时间戳：滚动会让内容在指针下移动并触发 mousemove，逐次做 Range.getClientRects
@@ -679,7 +683,7 @@ export function createFoliateKernel(host: HTMLElement): ReaderKernel {
     const { doc, index } = e.detail as { doc: Document; index: number };
     stripActiveContent(doc);
     docs.set(index, doc);
-    if (appearance) injectAppearanceStyle(doc, appearance, currentFlow);
+    if (appearance) injectDocAppearance(doc, appearance);
     if (currentFlow !== "paged") fixSvgAspect(doc);
     // iframe 内按键不会冒泡到宿主文档——转发给宿主（壳层的翻页/快捷键监听在宿主侧）
     doc.addEventListener("keydown", (ev: KeyboardEvent) => {
@@ -707,6 +711,21 @@ export function createFoliateKernel(host: HTMLElement): ReaderKernel {
         h({ ...pos, ctrlKey: ev.ctrlKey, altKey: ev.altKey, shiftKey: ev.shiftKey, metaKey: ev.metaKey })
       );
     });
+    // v49.181 / D351：Ctrl/Cmd+滚轮与触控板捏合＝缩放。必须捕获相位 + 非 passive：
+    // 先于 paginator 的 wheelTurn 拿到事件，阻止它把这次手势当成翻页/滚动；
+    // 触控板捏合在 Chromium 中合成 ctrlKey=true 的 wheel，因此与鼠标 Ctrl+滚轮共用一条通道。
+    doc.addEventListener(
+      "wheel",
+      (ev: WheelEvent) => {
+        if (!(ev.ctrlKey || ev.metaKey)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        zoomHandlers.forEach((h) =>
+          h({ deltaY: ev.deltaY, deltaMode: ev.deltaMode, ctrlKey: ev.ctrlKey, metaKey: ev.metaKey })
+        );
+      },
+      { passive: false, capture: true }
+    );
     // v48.24 批3（§4）：文中留痕的进入/离开与点击（只报翻转；坐标换算与选区同规）
     // [D246] 命中计算按帧合并，且滚动后 160ms 内直接跳过——滚动本身会触发 mousemove，
     // 逐次对每条摘录做 getClientRects 会在滚动帧里反复强制几何。悬停浮层在滚动停下
@@ -813,6 +832,13 @@ export function createFoliateKernel(host: HTMLElement): ReaderKernel {
     linkHandlers.forEach((h) => h(info));
   });
 
+  // v49.181 / D352：固定版式（CBZ / fixed-layout EPUB）用 foliate-fxl 自己的 zoom 属性做 transform 缩放，
+  // 重排格式才注入章节 CSS zoom；否则固定版式会被放大两次。
+  const isFixedLayoutRenderer = () => view.renderer?.tagName === "FOLIATE-FXL";
+  const injectDocAppearance = (doc: Document, a: ReaderAppearanceEx) => {
+    injectAppearanceStyle(doc, a, currentFlow, { cssZoom: !isFixedLayoutRenderer() });
+  };
+
   const applyRendererSettings = (a: ReaderAppearance | null, mode: ReaderModeConfig | null) => {
     const r = view.renderer;
     if (!r) return;
@@ -827,7 +853,25 @@ export function createFoliateKernel(host: HTMLElement): ReaderKernel {
     // D130 R3（P3b）：版心宽度——滚动模式的排版余白（分页列宽的上限）；px 单位同上（v37 教训）。
     // paginator 文件头白名单已含 max-inline-size（scrolled 分支 columnWidth = maxInlineSize）。
     const ex = a as ReaderAppearanceEx | null;
-    if (ex?.maxInlineSize != null) r.setAttribute("max-inline-size", `${ex.maxInlineSize}px`);
+    // 同值不重写：max-inline-size 的 attributeChanged 会强制 render，快捷缩放时它没变，
+    // 白跑一次重排会与 zoom 的 render 抢同一帧。
+    if (ex?.maxInlineSize != null) {
+      const size = `${ex.maxInlineSize}px`;
+      if (r.getAttribute("max-inline-size") !== size) r.setAttribute("max-inline-size", size);
+    }
+    // v49.181 / D352：百分比缩放——数值档注入 CSS zoom，分页器据此重算页宽/页高/列宽。
+    // 注意只在有外观对象时写：setMode(null, mode) 不能把缩放重置回 100%。
+    if (a) {
+      const factor = readerZoomFactor(a.zoom);
+      if (isFixedLayoutRenderer()) {
+        // 固定版式：100% 视作「恢复默认适配」，移除属性；其余百分比是相对原图的 scale。
+        if (factor === 1) r.removeAttribute("zoom");
+        else if (r.getAttribute("zoom") !== String(factor)) r.setAttribute("zoom", String(factor));
+      } else {
+        const zoom = String(factor);
+        if (r.getAttribute("zoom") !== zoom) r.setAttribute("zoom", zoom);
+      }
+    }
     // D130 R3（P4a）：翻页滑动过渡——vendor `animated` 布尔属性按值 toggle；
     // reduce-motion 已在 resolveAppearance 强制 false，这里照值执行（存储保留意愿、生效面永不挂）。
     if (ex) {
@@ -987,7 +1031,7 @@ export function createFoliateKernel(host: HTMLElement): ReaderKernel {
       currentFlow = mode.flow;
       pendingMode = mode;
       docs.forEach((doc) => {
-        if (appearance) injectAppearanceStyle(doc, appearance, currentFlow);
+        if (appearance) injectDocAppearance(doc, appearance);
         if (currentFlow !== "paged") fixSvgAspect(doc);
       });
       applyRendererSettings(null, mode);
@@ -996,11 +1040,12 @@ export function createFoliateKernel(host: HTMLElement): ReaderKernel {
     applyAppearance(a) {
       appearance = a;
       applyToHost(a);
-      applyRendererSettings(a, null);
+      // D352：先注入（含 CSS zoom）再让分页器按新 zoom 重排——反过来会用旧缩放量测一帧
       docs.forEach((doc) => {
-        injectAppearanceStyle(doc, a, currentFlow);
+        injectDocAppearance(doc, a);
         if (currentFlow !== "paged") fixSvgAspect(doc);
       });
+      applyRendererSettings(a, null);
       // 阅读主题联动软件主题（暗夜/纸白），accent 派生档跟着变——标记的注入色要重算
       refreshMarkStyles();
       structStyles.forEach((el) => {
@@ -1250,6 +1295,7 @@ export function createFoliateKernel(host: HTMLElement): ReaderKernel {
       imageHandlers.clear();
       markHoverHandlers.clear();
       markClickHandlers.clear();
+      zoomHandlers.clear();
     },
 
     on(event, handler) {
@@ -1282,6 +1328,11 @@ export function createFoliateKernel(host: HTMLElement): ReaderKernel {
         const h = handler as (pos: ContentPointerDownInfo) => void;
         pointerDownHandlers.add(h);
         return () => pointerDownHandlers.delete(h);
+      }
+      if (event === "zoomGesture") {
+        const h = handler as (info: { deltaY: number; deltaMode?: number; ctrlKey?: boolean; metaKey?: boolean }) => void;
+        zoomHandlers.add(h);
+        return () => zoomHandlers.delete(h);
       }
       const h = handler as (pos: ContentPointerUpInfo) => void;
       pointerHandlers.add(h);

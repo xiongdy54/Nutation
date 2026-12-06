@@ -791,6 +791,11 @@ export const en: Record<string, string | { one: string; other: string }> = {
   "这里还什么都没有": "Nothing here yet",
   "导入一篇文章，种下第一粒种子": "Import an article and plant your first seed",
   "导入文章": "Import an article",
+  // v49.182 / D354：外部文件拖入书架
+  "松开即可导入 {n} 个文件": "Drop to import {n} files",
+  "松开即可导入": "Drop to import",
+  "支持 EPUB / PDF / Word / TXT / Markdown 等格式": "Supports EPUB / PDF / Word / TXT / Markdown and more",
+  "无法读取拖入的文件，请从系统文件管理器拖入本地文件": "Could not read the dropped file. Please drag a local file from your file manager.",
   "书名 / 上次阅读": "Title / Last read",
   "进度": "Progress",
   "最近": "Recent",
@@ -1547,6 +1552,7 @@ export const en: Record<string, string | { one: string; other: string }> = {
   "显示遮挡": "Show occlusions",
   "缩小": "Zoom out",
   "放大": "Zoom in",
+  "重置缩放": "Reset zoom",
 
   // —— 选区动作 hook（lib/useSelectionActions.ts）——
   "图片尺寸不可用": "Image size unavailable",
@@ -2168,6 +2174,9 @@ export const en: Record<string, string | { one: string; other: string }> = {
   "体积小、日更，优先内置": "Small and daily-updated; bundled by default",
   "免费英汉全量库（约 76 万词，含音标词性），查英文主力；repo 内 ecdict.mini.csv 实测仅 53 行样例（2026-09-14 核验），无更小官方包；导入建索引需较充裕内存、约 1-3 分钟": "Free full EN–ZH dictionary (~760k entries with IPA and POS) — the workhorse for English; the ecdict.mini.csv in the repo is a 53-line sample (verified 2026-09-14) with no smaller official package; importing and indexing needs ample memory and takes about 1–3 minutes",
   "英汉唯一官方全量包；弱网可复制链接手动下载后本地导入": "The only official full EN–ZH package; on a weak connection, copy the link, download manually, then import locally",
+  "正在导入「{name}」…（大词典约需 1–3 分钟）": "Importing “{name}”… (a large dictionary takes about 1–3 minutes)",
+  "正在导入「{name}」… 已扫描 {n} 行": "Importing “{name}”… {n} lines scanned",
+  "正在导入「{name}」并建索引… 已 {n} 词条（期间界面可能变慢）": "Importing “{name}” and building the index… {n} entries so far (the app may be slow meanwhile)",
   "CC-CEDICT 汉英社区词典（繁简双语头 + 拼音），中英互查刚需": "Community-maintained ZH–EN dictionary (traditional + simplified headwords with pinyin); essential for zh↔en lookups",
   "极小、滚动更新，中文词查询主力": "Tiny and rolling-updated; the mainstay for Chinese word lookups",
   "JMdict 全部约 19 万词条的中文释义（日文词头 + 假名读音 + 中文释义）；释义由英文释义 AI 翻译而来，质量可用但可能存在少量错误": "Chinese glosses for all ~190k JMdict entries (Japanese headwords + kana readings + zh glosses); glosses are AI-translated from English — usable quality, with occasional errors",

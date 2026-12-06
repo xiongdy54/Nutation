@@ -1,0 +1,11 @@
+[
+ ["哲学与宗教", ["philosophy","religion","mythology","theology","ethics","logic","aesthetics","metaphysics","epistemology"]],
+ ["数学", ["mathematics","statistics","geometry","algebra","mathematical analysis","number theory","probability theory","topology"]],
+ ["自然科学", ["physics","chemistry","astronomy","earth science","geology","meteorology","oceanography","biology","ecology","genetics","biochemistry","zoology","botany","microbiology","paleontology"]],
+ ["医学与健康", ["medicine","pharmacology","anatomy","physiology","nutrition","psychiatry","public health","dentistry","nursing"]],
+ ["工程与技术", ["engineering","computer science","electrical engineering","mechanical engineering","civil engineering","chemical engineering","materials science","agriculture","architecture","transport","energy","telecommunications","military science"]],
+ ["社会科学", ["economics","political science","law","sociology","psychology","anthropology","education","linguistics","geography","demography","business","finance","management","communication studies"]],
+ ["语言与文学", ["literature","poetry","language","writing system"]],
+ ["艺术与娱乐", ["art","music","visual arts","painting","sculpture","film","theatre","dance","photography","video game","sport","cuisine","fashion","design"]],
+ ["历史", ["history","archaeology","military history"]]
+]

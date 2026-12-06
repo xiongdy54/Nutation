@@ -42,6 +42,8 @@ import { useT } from "../lib/i18n";
 import { track, newUuid7, getTrackConfig, setTrackContext } from "../lib/behavior/track";
 import { createAttention } from "../lib/behavior/attention";
 
+const clamp01 = (v: number): number => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
+
 // A-1（审计）：渲染期调用不得抛。原写法 `previews?.items ?? fsrsEngine.preview(current!.fsrs)`
 // 在 previews 为 null 时会同步抛，被根错误边界接管 → 整应用停止渲染。这里降级为空列表。
 function safePreviewItems(fsrs: unknown): ReturnType<typeof fsrsEngine.preview> {
@@ -297,8 +299,8 @@ export default function ReviewView({
   }, [sessionDone]);
   // D88 §7.2：进度轨真实分母（分母 0 ⇒ 整个进度轨不渲染，禁假动画）
   const progressDenominator = doneCount + counts.new + counts.learning + counts.review;
-  const progressPct =
-    progressDenominator > 0 ? Math.round((doneCount / progressDenominator) * 10000) / 100 : 0;
+  const progressRatio =
+    progressDenominator > 0 ? clamp01(doneCount / progressDenominator) : 0;
   // v23（§4.4.9）：persist 失败态——停留当前卡、封锁评分/跳过/删除，提供「重试保存」
   const [saveError, setSaveError] = useState(false);
   // v23（§4.4.3）：预览携带源卡状态引用，评分提交时判废（防复用过期预览）
@@ -1163,7 +1165,7 @@ export default function ReviewView({
               aria-valuemax={progressDenominator}
               aria-valuenow={doneCount}
             >
-              <b style={{ width: `${progressPct}%` }} />
+              <b style={{ transform: `scaleX(${progressRatio})` }} />
             </div>
           )}
         </div>
@@ -1238,7 +1240,7 @@ export default function ReviewView({
             aria-valuemax={progressDenominator}
             aria-valuenow={doneCount}
           >
-            <b style={{ width: `${progressPct}%` }} />
+            <b style={{ transform: `scaleX(${progressRatio})` }} />
           </div>
         )}
       </div>

@@ -51,6 +51,12 @@
       "date": "2026-10-27",
       "reason": "D246 换章后输入死区、滚轮路径布局读取与跨章淡入时长",
       "change": "wheel 惯性吸收增加落地时刻 landedAt 与「新手势」判定（落地 ≥300ms 后，幅度 ≥96px 且与约 200ms 前幅度相比未衰减即释放；惯性尾巴继续吸收），未落地 1600ms / 已落地 5000ms 安全上限；滚动模式换章落地即释放 #locked（分页保留 100ms）；跨章淡入改读 --reader-cross-dur（240ms 兜底）；size/viewSize 改为 render / beforeRender / createView / expand 失效的缓存，滚轮事件不再逐次 getBoundingClientRect。"
+    },
+    {
+      "file": "paginator.js",
+      "date": "2026-12-05",
+      "reason": "D352 重排格式百分比缩放（EPUB 与 PDF 同一 zoom 字段）",
+      "change": "新增 observedAttribute `zoom`（1=100%，钳 0.5–3）并在变化时 render。`#beforeRender` 以物理容器尺寸为翻页步长/页数分母，列宽按 layout=(物理/zoom−gap)、divisor 用 maxInlineSize×zoom 计算；滚动模式版心取 min(maxInlineSize, 视口/zoom)，避免 iframe overflow:hidden 裁掉右侧。`View` 记录 zoom：columnize 的 html 页高/页宽除以 zoom，expand 的 html 主轴尺寸除以 zoom，setImageSize 的 max 尺寸按布局 px 计算；CSS zoom 由适配器注入章节 html（injectAppearanceStyle），因此文字、图片、版心整体缩放，分页页数自动重算。"
     }
   ],
   "upgradeProcedure": "见 AI_DEVELOPMENT_GUIDE.md §7 阅读内核升级规程（vendor 更新 → API 白名单核对 → L0/L1/L2 全绿 → L3 冒烟 → 签发新 ReaderEngineVersion）"

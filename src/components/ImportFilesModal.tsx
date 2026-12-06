@@ -4,7 +4,7 @@
 // 有失败留窗让用户看清是哪几个文件、为什么没进来，并可再次选择文件重试。
 import { useEffect, useRef, useState } from "react";
 import { libraryApi } from "../lib/library";
-import { importMany } from "../lib/importRouter";
+import { importMany, type PickedFile } from "../lib/importRouter";
 import { useDialogA11y } from "../lib/dialogA11y";
 import { useDismiss } from "../lib/useDismiss";
 import { useOverlayBackdrop } from "../lib/overlayDismiss";
@@ -20,9 +20,11 @@ interface ImportReport {
 
 interface Props {
   onClose: () => void;
+  /** v49.182 / D354：从书架拖入的文件——有值时挂载即导入，不再打开系统选择器 */
+  initialFiles?: PickedFile[];
 }
 
-export default function ImportFilesModal({ onClose }: Props) {
+export default function ImportFilesModal({ onClose, initialFiles }: Props) {
   const T = useT();
   // D120 §8.1：出场两步走——Esc / 遮罩 / 关闭按钮 / 全部导入成功自动关，收口到 requestClose
   const { show, requestClose } = useDismiss(onClose);
@@ -38,12 +40,13 @@ export default function ImportFilesModal({ onClose }: Props) {
   /** 已有导入结果？取消选图时据此决定「直接关窗」还是「留在报告上」 */
   const hasResultRef = useRef(false);
 
-  async function runImport() {
+  /** files 有值＝拖入 / 重试特定批次，跳过系统选择器；无值＝走原「选文件」路径 */
+  async function runImport(files?: PickedFile[]) {
     setImporting(true);
     setReport(null);
     setError(null);
     try {
-      const picked = await libraryApi.pickImportFiles();
+      const picked = files && files.length > 0 ? files : await libraryApi.pickImportFiles();
       if (!picked || picked.length === 0) {
         // 用户取消了文件选择：还没有任何导入结果 → 空窗没意义，直接关；否则留在报告上
         if (!hasResultRef.current) requestClose();
@@ -77,7 +80,7 @@ export default function ImportFilesModal({ onClose }: Props) {
   useEffect(() => {
     if (startedRef.current) return;
     startedRef.current = true;
-    void runImport();
+    void runImport(initialFiles);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -95,7 +98,7 @@ export default function ImportFilesModal({ onClose }: Props) {
             <p className="form-hint" aria-live="polite">
               {progress
                 ? T("导入中… ({done}/{total}) {name}", { done: progress.done, total: progress.total, name: progress.current })
-                : T("正在打开文件选择器…")}
+                : initialFiles && initialFiles.length > 0 ? T("导入中…") : T("正在打开文件选择器…")}
             </p>
           ) : (
             report ? (
