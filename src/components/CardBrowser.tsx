@@ -11,7 +11,7 @@ import ReadMarkdown from "./editor/ReadMarkdown";
 import MarkdownEditor from "./editor/MarkdownEditor";
 import EditableField from "./editor/EditableField";
 import { ClozeDraftEditor } from "./editor/CardFields";
-import { parseCloze, extractClozeAnswers, cardsApi, hasSourceAnchor, type CardRecord, type CardIssueRecord, type CardGenInfo, type TodayQueue, type BrowserMetaRow } from "../lib/cards";
+import { parseCloze, formatClozeAnswers, cardsApi, hasSourceAnchor, type CardRecord, type CardIssueRecord, type CardGenInfo, type TodayQueue, type BrowserMetaRow } from "../lib/cards";
 import { playVocabAudio } from "../lib/dictClient";
 import { eventBus } from "../lib/eventbus";
 import DisambiguateModal from "./DisambiguateModal";
@@ -2692,14 +2692,7 @@ export function CardFace({
     const questionText = masked.text;
     const maskedOrds = masked.maskedOrds;
     // 答案区（v15 修复）：用户编辑过的 backMarkdown 优先显示；否则按遮蔽顺序显示各空答案
-    const CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩";
-    const answers = extractClozeAnswers(frontText, maskedOrds);
-    const clozeAnswer =
-      card.backMarkdown && card.backMarkdown.trim()
-        ? card.backMarkdown
-        : answers.length > 1
-          ? answers.map((a, i) => `${CIRCLED[i] ?? "·"} ${a}`).join("　")
-          : answers[0] ?? "";
+    const clozeAnswer = card.backMarkdown?.trim() ? card.backMarkdown : formatClozeAnswers(frontText, maskedOrds);
     // 问题区编辑（C-34b 重写，取代 v12.4 的「显示文本 + […]还原」）：直接编辑**原始源文本**
     // frontText（含 {{cN::…}}），读态仍显示挖空后的文本（display=md(questionText)）——
     // 挖空语法由用户在 ClozeField（挖空工具）里显式操作，不再按顺序猜测还原（[…]错位/丢失问题消除）。
@@ -2731,7 +2724,7 @@ export function CardFace({
           {onEdit ? (
             <EditableField value={clozeAnswer} onCommit={(t) => onEdit({ backMarkdown: t })} renderEditor={editMd} />
           ) : (
-            clozeAnswer
+            clozeAnswer.includes("](bookasset://") ? md(clozeAnswer) : clozeAnswer
           )}
           {/* v32（M7）：单词挖空卡（非听音）发音按钮入答案字段 */}
           {dj && !isListeningVocab && speakBtn}

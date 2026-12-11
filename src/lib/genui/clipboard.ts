@@ -2,6 +2,7 @@
 // Word/飞书/Notion 等粘贴保留表格与公式），HTML 根元素携带 data-nui（base64 JSON），
 // 将来制卡面板粘贴可据此无损还原为原生组件（任务卡 T-G5）。
 import { blockToMarkdown, fmtSci, parseUIBlock, type TreeNode, type UIBlock } from "./spec";
+import type { ImageResolveResult } from "./imageAPI";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
 
@@ -14,7 +15,7 @@ export function b64json(v: unknown): string {
 }
 
 /** 组件 → 富文本 HTML（不依赖 React；公式 HTML 由调用方传入 KaTeX 渲染结果） */
-export function blockToHtml(b: UIBlock, formulaHtml?: string): string {
+export function blockToHtml(b: UIBlock, formulaHtml?: string, image?: { src: string; credit?: ImageResolveResult["credit"] }): string {
   const title = b.title ? `<p><strong>${esc(b.title)}</strong></p>` : "";
   let body = "";
   switch (b.type) {
@@ -69,6 +70,15 @@ export function blockToHtml(b: UIBlock, formulaHtml?: string): string {
     case "html":
       body = `<pre>${esc(b.html)}</pre>`;
       break;
+    case "image": {
+      if (!image || !/^(?:nuiimg:\/\/g\/[a-f0-9]{64}\.(?:jpg|png|webp)|data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+)$/.test(image.src)) {
+        body = `<p>${esc(blockToMarkdown(b))}</p>`;
+        break;
+      }
+      const credit = [image.credit?.author, image.credit?.source].filter(Boolean).join(" · ");
+      body = `<figure><img src="${esc(image.src)}" alt="${esc(b.subject)}">${credit ? `<figcaption>${esc(credit)}</figcaption>` : ""}</figure>`;
+      break;
+    }
   }
   return `<div data-nui="${b64json(b)}">${title}${body}</div>`;
 }
@@ -87,14 +97,24 @@ export function decodeNuiHtml(html: string): UIBlock | null {
   }
 }
 
-export async function copyBlock(b: UIBlock, formulaHtml?: string): Promise<boolean> {
+export async function copyBlock(b: UIBlock, formulaHtml?: string, resolved?: ImageResolveResult): Promise<boolean> {
   const md = blockToMarkdown(b);
   try {
     if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+      const html = async () => {
+        const src = b.type === "image" ? resolved?.src : undefined;
+        let dataUrl: string | null = null;
+        if (src) {
+          try {
+            dataUrl = await window.genuiImageAPI?.dataUrl(src) ?? null;
+          } catch { /* Use the local cache URL if embedding fails. */ }
+        }
+        return new Blob([blockToHtml(b, formulaHtml, src ? { src: dataUrl ?? src, credit: resolved?.credit } : undefined)], { type: "text/html" });
+      };
       await navigator.clipboard.write([
         new ClipboardItem({
           "text/plain": new Blob([md], { type: "text/plain" }),
-          "text/html": new Blob([blockToHtml(b, formulaHtml)], { type: "text/html" })
+          "text/html": html()
         })
       ]);
       return true;

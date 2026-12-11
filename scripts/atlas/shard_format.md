@@ -20,6 +20,7 @@ _headers
 node/<i>.json.gz     i = 0..len(nodeStarts)-1
 edge/<i>.json.gz     i = 0..len(edgeStarts)-1
 name/<sha1(norm)[:P]>.json.gz     P = namePrefix lowercase hex chars -> 16^P files (4096 for P=3)
+img/<i>.json.gz      optional (D369), i = 0..len(imgStarts)-1
 ```
 
 ### node/<i> and edge/<i> (size-packed)
@@ -49,6 +50,24 @@ Shards exported from a schema-1 atlas have `[node, w]` only; clients read `h[2]`
 `norm(s)` = `NFKC → lowercase → remove /[\s　·・\-_'"()（）[\]【】《》〈〉,，.。:：;；!！?？/]+/g` (identical to `norm()` in
 `electron/atlas.js` / `build_atlas.py`). Exact lookup only. The request path contains only the hash prefix.
 
+### img/<i>
+
+Optional image metadata uses the same size-packed lookup as `node/`, with its
+own ascending `manifest.imgStarts` array. Each decimal node ID maps to an array
+of at most four distinct files in D369 §6.1 priority order, with Wikipedia first
+images following Wikidata images (`zh`, `en`, `ja` in that order).
+
+```json
+{"9312":[{"p":"P18","f":"Immanuel Kant.jpg","a":"Johann Gottlieb Becker"},{"p":"page_image_free","f":"Kant portrait.jpg","s":"wp","l":"en"}]}
+```
+
+`p` is the Wikidata property or `page_image_free`, `f` is the Commons filename,
+and optional `a` is the author. Wikipedia records carry `s: "wp"` and language
+`l`. The four-file cap applies across both sources. External IDs and captions
+are retained in SQLite. `counts.img` counts node IDs and `counts.imgFiles` counts
+shard files. Both counts and `imgStarts` are omitted for Atlases without image
+tables. Format 1 omits image shards.
+
 ### manifest.json (format 2)
 
 ```json
@@ -57,15 +76,17 @@ Shards exported from a schema-1 atlas have `[node, w]` only; clients read `h[2]`
  "nodeStarts":[1,2471,…], "edgeStarts":[1,18,…]}
 ```
 
-- `version` = source `meta.built_at`; if it differs from the cached manifest the client drops its whole cache.
+- `version` = source `meta.built_at`, with `-img-<meta.images_built_at>` appended for merged image Atlases. A changed version invalidates the client cache.
 - `schema` = source `meta.schema` (`1` = no `t` in name entries / no `def_*` in nodes; `2` = D318 sense data).
 - No per-file sha256 map by default (`--checksums` adds `"files": {"node/0.json.gz": "<sha256>", …}`).
 - `counts.edge` for `--limit-ids` runs counts edges with `src < N` only.
+- `imgStarts`, `counts.img`, and `counts.imgFiles` are optional. When present, `--checksums` includes the corresponding `img/` files.
 
 ### _headers (Cloudflare Pages)
 
 ```
 /node/*   Content-Type: application/octet-stream, Cache-Control: public, max-age=86400   (same for /edge/*, /name/*)
+/img/*    Content-Type: application/octet-stream, Cache-Control: public, max-age=86400   (when present)
 /manifest.json   Cache-Control: public, max-age=300
 ```
 

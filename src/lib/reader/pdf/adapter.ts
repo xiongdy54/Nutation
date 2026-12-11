@@ -3,13 +3,16 @@
 // pdf.js = Mozilla Apache-2.0（渲染方案调研结论见 AI_DEVELOPMENT_GUIDE §9.1 M6-2，v28）。
 //
 // 使用的 pdfjs API 白名单（pdfjs-dist 6.3.289，升级时逐项核对）：
-//   build/pdf.mjs: getDocument({data, cMapUrl, cMapPacked, standardFontDataUrl})/GlobalWorkerOptions/
+//   build/pdf.mjs: getDocument({data, cMapUrl, cMapPacked, standardFontDataUrl})/GlobalWorkerOptions/PixelsPerInch/
 //                  PDFDocumentProxy(numPages/getOutline/getDestination/getPageIndex/destroy)
 //   web/pdf_viewer.mjs: EventBus/PDFViewer/PDFLinkService/ScrollMode/SpreadMode/RenderingStates
+//     D357: PDFViewer.getPageView / PDFPageView.setPdfPage, update, div, pdfPage, viewport, rotation, scale
+//     PDFViewer._setCurrentPageNumber: 仅在适宽重排时保留当前页。
 //   web/pdf_viewer.css: 文本层/注释层样式（import 进包；images/ 资源由 Vite 自动处理）
 // 文本搜索定位不用 PDFFindController（其 find 事件状态机异步且难断言），用"逐页 getTextContent 全文扫描"确定性实现。
-import { getDocument, GlobalWorkerOptions } from "pdfjs-dist/build/pdf.mjs";
-import { EventBus, PDFLinkService, PDFViewer, ScrollMode, SpreadMode } from "pdfjs-dist/web/pdf_viewer.mjs";
+import { pdfWorkerSource, PDF_RESOURCE_OPTIONS } from "./setup";
+import { getDocument, GlobalWorkerOptions, PixelsPerInch } from "pdfjs-dist/build/pdf.mjs";
+import { EventBus, PDFLinkService, PDFViewer, ScrollMode, SpreadMode, type PDFPageView, type PdfPage, type PdfPageDestination } from "pdfjs-dist/web/pdf_viewer.mjs";
 import "pdfjs-dist/web/pdf_viewer.css";
 import type {
   BookSource,
@@ -41,29 +44,6 @@ import { annotSoft, annotSolid } from "../annotColor";
 // 百分比换算的唯一实现面（v25 M5）：选区像素框 → 页内百分比走 pxShapeToPct，不另造一套换算
 import { pxShapeToPct } from "../../occlusion";
 import { PDF_ENGINE_VERSION } from "../foliate/version";
-
-// 兼容层（pdf.js v6 要求 ES2025；起于 Electron 31/Chromium 126 缺失，清单见 tests/pdf.compat.js）。
-// 与 Array.prototype.at 之类的 polyfill 同性质：只补缺失方法，不改语义；原生补齐后 if 守卫自动失效。
-// **不可删**（GUIDE §8.1 D198 实测）：Electron 42.11.15 = Chromium 148 的渲染进程里
-// Map.prototype.getOrInsertComputed **仍缺失**，D198 明记「该兼容层不可删」；当前 electron 45.0.0。
-if (typeof Promise !== "undefined" && typeof (Promise as unknown as { try?: unknown }).try !== "function") {
-  (Promise as unknown as Record<string, unknown>).try = function <T, A extends unknown[]>(fn: (...args: A) => T | PromiseLike<T>, ...args: A): Promise<T> {
-    return new Promise<T>((resolve) => resolve(fn(...args)));
-  };
-}
-if (typeof Map !== "undefined" && typeof (Map.prototype as unknown as { getOrInsertComputed?: unknown }).getOrInsertComputed !== "function") {
-  (Map.prototype as unknown as Record<string, unknown>).getOrInsertComputed = function <K, V>(this: Map<K, V>, key: K, fn: (k: K) => V): V {
-    if (this.has(key)) return this.get(key) as V;
-    const v = fn(key);
-    this.set(key, v);
-    return v;
-  };
-}
-
-// worker：Electron file 协议下走本地打包产物，不走网络。
-// Vite 生产构建用 ?url 后缀（declare 见 vendor.d.ts）；esbuild 测试打包走下方 WORKER_URL 回退。
-import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.mjs?url";
-declare const WORKER_URL: string | undefined;
 
 interface OutlineNode {
   title?: string;
@@ -113,7 +93,7 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
     getOutline(): Promise<OutlineNode[] | null>;
     getDestination(d: string): Promise<unknown>;
     getPageIndex(ref: unknown): Promise<number>;
-    getPage(n: number): Promise<{ getTextContent(): Promise<{ items: { str: string; hasEOL?: boolean }[] }> }>;
+    getPage(n: number): Promise<PdfPage & { getTextContent(): Promise<{ items: { str: string; hasEOL?: boolean }[] }> }>;
     destroy(): Promise<void>;
   };
   let doc: PdfDoc | null = null;
@@ -130,7 +110,7 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
   const imageHandlers = new Set<(image: ReaderImageRef) => void>();
   // v49.181 / D351：Ctrl/Cmd+滚轮与触控板捏合——原始 wheel 载荷交给壳层换算缩放步进
   const zoomHandlers = new Set<(info: { deltaY: number; deltaMode?: number; ctrlKey?: boolean; metaKey?: boolean }) => void>();
-  let appearance: ReaderAppearance | null = null;
+  let requestedZoom: ReaderAppearance["zoom"];
   let darkFilterOn = false;
   // v48.23（D61 §6.8-11）：多段选择高亮——PDF 的选区在宿主文档里，::highlight(multi-select)
   // 规则直接来自 src/theme.css 的 --hl-multi Token（无需注入），故 styleFor 不传。
@@ -455,11 +435,13 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
     relocateHandlers.forEach((h) => h(info));
   };
 
-  // PDFViewer 的页码变化事件：pagechanging（翻页/跳转）+ updateviewarea（滚动跨页）
+  // 统一页宽下只认 pagechanging；updateviewarea.location 是第一可见页，可能不是当前页。
   eventBus.on("pagechanging", (evt: { pageNumber?: number }) => {
+    fitReflowScroll = null;
     if (typeof evt?.pageNumber === "number") emitRelocate(evt.pageNumber);
   });
   eventBus.on("updateviewarea", (evt: { location?: { pageNumber?: number } }) => {
+    if (perPageWidth()) return;
     const p = evt?.location?.pageNumber;
     if (typeof p === "number") emitRelocate(p);
   });
@@ -540,42 +522,205 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
     host.style.background = a.bgColor ?? "transparent";
   };
 
-  // v29 缩放：预设适应模式或百分比（zoom 已由 resolveAppearance 归一）
-  const applyZoom = (a: ReaderAppearance) => {
-    if (!doc) return;
+  // D358：以首页原始 viewport 为百分比基准，各页按自己的 viewport 等比缩放到共同宽度。
+  const pdfToCss = PixelsPerInch.PDF_TO_CSS_UNITS;
+  const fitPages: PDFPageView[] = [];
+  let fitWidth = 0;
+  let fitRaf = 0;
+  let navigation = 0;
+  let keepFitPage = false;
+  let fitReflowScroll: { left: number; top: number } | null = null;
+  const perPageWidth = () => fitWidth > 0;
+  const referencePage = () => fitPages[0];
+  const targetWidth = (zoom: NonNullable<ReaderAppearance["zoom"]>) => {
+    const first = referencePage();
+    const referenceWidth = first.viewport.width / first.scale;
+    if (typeof zoom === "number") return referenceWidth * zoom / 100;
+    // 和 pdf.js 一样留出滚动条间隙；整页档另留出透明页边框与页间距。
+    const availableWidth = (container.clientWidth - 40) / (viewer.spreadMode === SpreadMode.NONE ? 1 : 2);
+    if (zoom === "page-width") return availableWidth;
+    return Math.min(availableWidth, (container.clientHeight - 32) * first.viewport.width / first.viewport.height);
+  };
+
+  const selectPage = viewer._setCurrentPageNumber.bind(viewer);
+  viewer._setCurrentPageNumber = (pageNumber, resetCurrentPageView) =>
+    keepFitPage ? true : selectPage(pageNumber, resetCurrentPageView);
+  const updateViewer = viewer.update.bind(viewer);
+  viewer.update = () => {
+    const wasKeepingPage = keepFitPage;
+    // pdf.js 会在下一帧和 100 ms 后重跑滚动更新。当前坐标与重排落点一致时仍保页；新滚动恢复自动选页。
+    if (!wasKeepingPage) {
+      keepFitPage = perPageWidth() && fitReflowScroll !== null &&
+        fitReflowScroll.left === container.scrollLeft && fitReflowScroll.top === container.scrollTop;
+      if (!keepFitPage) fitReflowScroll = null;
+    }
     try {
-      if (a.zoom === "page-width") viewer.currentScaleValue = "page-width";
-      else if (a.zoom === "page-fit") viewer.currentScaleValue = "page-fit";
-      else if (typeof a.zoom === "number") viewer.currentScale = a.zoom / 100;
+      updateViewer();
+    } finally {
+      keepFitPage = wasKeepingPage;
+    }
+  };
+
+  const setFitGeometry = (view: PDFPageView, scale: number) => {
+    const { style } = view.div;
+    const factor = String(scale * pdfToCss);
+    if (style.getPropertyValue("--scale-factor") === factor) return;
+    style.setProperty("--scale-factor", factor);
+    // 应用全局 border-box；pdf.js 的 viewport 尺寸属于内容框，边框不得扣进画布宽高。
+    style.boxSizing = "content-box";
+  };
+
+  const installPageFit = (view: PDFPageView) => {
+    const setPdfPage = view.setPdfPage.bind(view);
+    const update = view.update.bind(view);
+    view.setPdfPage = (page) => {
+      // 页代理就绪后、首次 draw 前：直接用真实 CropBox/旋转/UserUnit 计算，不按占位页重绘。
+      if (perPageWidth()) {
+        const rotation = (view.rotation + page.rotate) % 360;
+        const { width } = page.getViewport({ scale: pdfToCss, rotation });
+        if (width > 0 && Number.isFinite(width)) {
+          view.scale = fitWidth / width;
+          setFitGeometry(view, view.scale);
+        }
+      }
+      setPdfPage(page);
+      if (perPageWidth()) syncMarks();
+    };
+    view.update = (options) => {
+      if (!perPageWidth()) {
+        update(options);
+        return;
+      }
+      const { viewport, scale } = view;
+      const turnsPage = options.rotation !== undefined && (options.rotation - view.rotation) % 180 !== 0;
+      const baseWidth = (turnsPage ? viewport.height : viewport.width) / scale;
+      if (!(baseWidth > 0 && Number.isFinite(baseWidth))) {
+        update(options);
+        return;
+      }
+      const fitted = fitWidth / baseWidth;
+      setFitGeometry(view, fitted);
+      // PDFViewer.refresh() 可能送来全局 scale；有新旋转/图层参数仍交给原生 update。
+      if (
+        Math.abs(fitted - scale) > 1e-10 || options.scale === undefined ||
+        options.rotation !== undefined || options.optionalContentConfigPromise
+      ) {
+        update({ ...options, scale: fitted });
+      }
+    };
+  };
+
+  const syncFitPages = () => {
+    for (const view of fitPages) view.update({ scale: viewer.currentScale });
+    syncMarks();
+  };
+
+  const keepFitPosition = (reflow: () => void) => {
+    const page = viewer.getPageView(viewer.currentPageNumber - 1)?.div;
+    const before = page?.isConnected ? pageContentRect(page) : null;
+    const top = container.getBoundingClientRect().top;
+    keepFitPage = true;
+    try {
+      reflow();
+      if (page?.isConnected && before && before.height > 0) {
+        const after = pageContentRect(page);
+        if (after.height > 0 && container.clientHeight > 0) {
+          const offset = top - before.top;
+          const nextOffset = offset > 0 ? offset * after.height / before.height : offset;
+          // 用重排后的真实内容框恢复页内位置，缩放后至少保留当前页可见的一行像素。
+          const visibleOffset = Math.max(1 - container.clientHeight, Math.min(after.height - 1, nextOffset));
+          container.scrollTop += after.top - top + visibleOffset;
+        }
+      }
+      fitReflowScroll = { left: container.scrollLeft, top: container.scrollTop };
+      viewer.update();
+    } finally {
+      keepFitPage = false;
+    }
+  };
+
+  const applyZoom = () => {
+    const zoom = requestedZoom;
+    if (!fitPages.length || zoom === undefined) return;
+    const width = targetWidth(zoom);
+    if (!Number.isFinite(width) || width <= 0) return;
+    const scaleValue = typeof zoom === "number" ? String(zoom / 100) : zoom;
+    if (width === fitWidth && viewer.currentScaleValue === scaleValue) return;
+    try {
+      keepFitPosition(() => {
+        fitWidth = width;
+        if (viewer.currentScaleValue !== scaleValue) viewer.currentScaleValue = scaleValue;
+        syncFitPages();
+      });
     } catch {
       /* 缩放失败不阻塞阅读 */
+    }
+  };
+
+  const fitResize = new ResizeObserver(() => {
+    if (typeof requestedZoom === "number" || fitRaf) return;
+    fitRaf = window.requestAnimationFrame(() => {
+      fitRaf = 0;
+      applyZoom();
+    });
+  });
+  fitResize.observe(container);
+  eventBus.on("rotationchanging", applyZoom);
+
+  const scrollToPage = viewer.scrollPageIntoView.bind(viewer);
+  const settlePageNavigation = (pageNumber: number, revealSpreadPage: boolean) => {
+    if (!perPageWidth()) return;
+    const page = viewer.getPageView(pageNumber - 1)?.div;
+    if (page?.isConnected && revealSpreadPage && viewer.spreadMode !== SpreadMode.NONE && container.scrollWidth > container.clientWidth) {
+      const frame = pageContentRect(page);
+      const left = frame.left - container.getBoundingClientRect().left;
+      if (left < -1 || left + Math.min(frame.width, container.clientWidth) > container.clientWidth + 1) {
+        container.scrollLeft += left;
+      }
+    }
+    // 自动选页用可见比例，短页或放大的对开页不一定排第一；显式跳转后保留目标页。
+    fitReflowScroll = { left: container.scrollLeft, top: container.scrollTop };
+  };
+
+  const navigateToPage = async (pageNumber: number, destination?: PdfPageDestination) => {
+    const activeDoc = doc;
+    if (destroyed || !activeDoc || !Number.isInteger(pageNumber)) return false;
+    const request = ++navigation;
+    const view = viewer.getPageView(pageNumber - 1);
+    if (perPageWidth() && view && !view.pdfPage) {
+      try {
+        const page = await activeDoc.getPage(pageNumber);
+        if (destroyed || doc !== activeDoc || request !== navigation) return false;
+        if (!view.pdfPage) view.setPdfPage(page);
+      } catch {
+        return false;
+      }
+    }
+    fitReflowScroll = null;
+    scrollToPage(destination ? { ...destination, ignoreDestinationZoom: true } : { pageNumber });
+    settlePageNavigation(pageNumber, !destination);
+    return true;
+  };
+  viewer.scrollPageIntoView = (destination) => {
+    if (destination.destArray && perPageWidth() && !keepFitPage) {
+      // PDF.js 解析原始目标页与坐标；链接不得覆写阅读设置里的共同缩放。
+      void navigateToPage(destination.pageNumber, destination);
+    } else {
+      scrollToPage(destination);
     }
   };
 
   const kernel: ReaderKernel = {
     async open(source: BookSource, init?: { location?: ReaderLocation }) {
       try {
-        // WORKER_URL="__INLINE__"（测试打包）：?url import 拿到的是 worker 文本 → Blob URL 喂给 pdf.js
-        const raw = typeof WORKER_URL !== "undefined" && WORKER_URL ? WORKER_URL : (pdfWorkerUrl as unknown as string);
-        GlobalWorkerOptions.workerSrc =
-          raw === "__INLINE__"
-            ? URL.createObjectURL(new Blob([(pdfWorkerUrl as unknown as string)], { type: "text/javascript" }))
-            : raw;
+        GlobalWorkerOptions.workerSrc = pdfWorkerSource();
       } catch {
         /* workerSrc 不可达时 open 会抛错（pdf.js v6 无主线程回退），由调用方提示 */
       }
       const loadingTask = getDocument({
         data: source.bytes.slice(),
-        // cMap/标准字体走 pdfres:// 特权协议（main.js 注册，资源=public/pdfjs 构建时拷进 dist/pdfjs）。
-        // 不能用 file:// URL：file:// 页面里 fetch/XHR file:// 子资源被 Chromium 拦截 → 字形数据加载
-        // 全部失败 → 白轮廓无文字 + 重试风暴（Firefox 快是因为其内嵌 viewer 无此限制）。
-        // 四类资源缺一不可：wasm=JPX/JBIG2 解码器（缺→封面图卡死渲染队列）、icc=色彩、cmap=CJK
-        cMapUrl: "pdfres://cmaps/",
-        cMapPacked: true,
-        iccUrl: "pdfres://iccs/",
-        standardFontDataUrl: "pdfres://standard_fonts/",
-        wasmUrl: "pdfres://wasm/"
-      } as never);
+        ...PDF_RESOURCE_OPTIONS,
+      });
       doc = (await loadingTask.promise) as unknown as PdfDoc;
       console.log("[pdf-dbg] doc loaded, pages:", doc.numPages);
       totalPages = doc.numPages;
@@ -591,6 +736,13 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
       await new Promise<void>((resolve) => {
         const onInit = () => {
           eventBus.off("pagesinit", onInit);
+          for (let index = 0; index < totalPages; index++) {
+            const view = viewer.getPageView(index);
+            if (!view) break;
+            installPageFit(view);
+            fitPages.push(view);
+          }
+          applyZoom();
           resolve();
         };
         eventBus.on("pagesinit", onInit);
@@ -602,10 +754,11 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
       if (destroyed) return;
       const loc = init?.location;
       if (loc?.pageIndex != null) {
-        viewer.currentPageNumber = Math.min(Math.max(1, loc.pageIndex + 1), totalPages);
+        await navigateToPage(Math.min(Math.max(1, loc.pageIndex + 1), totalPages));
       } else if (loc?.fraction != null && totalPages > 0) {
-        viewer.currentPageNumber = Math.min(totalPages, Math.max(1, Math.round(loc.fraction * totalPages)));
+        await navigateToPage(Math.min(totalPages, Math.max(1, Math.round(loc.fraction * totalPages))));
       }
+      if (destroyed) return;
       try {
         viewer.scrollPageIntoView({ pageNumber: viewer.currentPageNumber });
         viewer.update();
@@ -625,27 +778,17 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
     async goTo(target) {
       if (!doc) return false;
       if ("pageIndex" in target && typeof target.pageIndex === "number") {
-        const p = Math.min(Math.max(1, target.pageIndex + 1), totalPages);
-        viewer.currentPageNumber = p;
-        viewer.scrollPageIntoView({ pageNumber: p });
-        return true;
+        return navigateToPage(Math.min(Math.max(1, target.pageIndex + 1), totalPages));
       }
       // 目录 href：本 adapter 的 getTOC 产出 pdfpage:<0基页码>；foliate 系 href 在此不可达
       if ("href" in target && typeof target.href === "string") {
         const m = /^pdfpage:(\d+)$/.exec(target.href);
-        if (m && totalPages > 0) {
-          const p = Math.min(Math.max(1, Number(m[1]) + 1), totalPages);
-          viewer.currentPageNumber = p;
-          viewer.scrollPageIntoView({ pageNumber: p });
-          return true;
-        }
-        return false;
+        if (!m || totalPages === 0) return false;
+        return navigateToPage(Math.min(Math.max(1, Number(m[1]) + 1), totalPages));
       }
       if ("chapterIndex" in target || "cfi" in target) return false; // PDF 系无此概念
       if ("fraction" in target && typeof target.fraction === "number" && totalPages > 0) {
-        viewer.currentPageNumber = Math.min(totalPages, Math.max(1, Math.round(target.fraction * totalPages)));
-        viewer.scrollPageIntoView({ pageNumber: viewer.currentPageNumber });
-        return true;
+        return navigateToPage(Math.min(totalPages, Math.max(1, Math.round(target.fraction * totalPages))));
       }
       if ("search" in target) {
         const query = target.search.trim();
@@ -657,11 +800,7 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
           try {
             const tc = await doc.getPage(i).then((p) => p.getTextContent());
             const text = norm(tc.items.map((it) => it.str).join(""));
-            if (text.includes(nq)) {
-              viewer.currentPageNumber = i;
-              viewer.scrollPageIntoView({ pageNumber: i });
-              return true;
-            }
+            if (text.includes(nq)) return navigateToPage(i);
           } catch {
             /* 单页失败继续 */
           }
@@ -675,16 +814,20 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
       if (!doc) return false;
       const before = viewer.currentPageNumber;
       if (before >= totalPages) return false;
-      viewer.nextPage();
-      return viewer.currentPageNumber !== before;
+      if (perPageWidth() && viewer.spreadMode === SpreadMode.NONE) return navigateToPage(before + 1);
+      if (!viewer.nextPage()) return false;
+      settlePageNavigation(viewer.currentPageNumber, true);
+      return true;
     },
 
     async prev() {
       if (!doc) return false;
       const before = viewer.currentPageNumber;
       if (before <= 1) return false;
-      viewer.previousPage();
-      return viewer.currentPageNumber !== before;
+      if (perPageWidth() && viewer.spreadMode === SpreadMode.NONE) return navigateToPage(before - 1);
+      if (!viewer.previousPage()) return false;
+      settlePageNavigation(viewer.currentPageNumber, true);
+      return true;
     },
 
     async setMode(mode: ReaderModeConfig) {
@@ -699,12 +842,15 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
         viewer.scrollMode = ScrollMode.PAGE;
         viewer.spreadMode = SpreadMode.NONE;
       }
+      applyZoom();
     },
 
     applyAppearance(a: ReaderAppearance) {
-      appearance = a;
       applyAppearanceToHost(a);
-      applyZoom(a);
+      if (a.zoom !== undefined) {
+        requestedZoom = a.zoom;
+        applyZoom();
+      }
     },
 
     getTOC(): ReaderTocItem[] {
@@ -919,11 +1065,12 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
       return true;
     },
 
-    // v49.181 / D351：从 fit 模式接续 Ctrl+滚轮——page-width/page-fit 也按当前 currentScale 折算。
+    // D358：适宽／整页转入数字档时，以同一首页基准换算当前显示宽度。
     getZoomPercent() {
       if (!doc) return null;
       try {
-        const scale = viewer.currentScale;
+        const first = referencePage();
+        const scale = first && perPageWidth() ? fitWidth / (first.viewport.width / first.scale) : viewer.currentScale;
         return typeof scale === "number" && Number.isFinite(scale) && scale > 0 ? Math.round(scale * 100) : null;
       } catch {
         return null;
@@ -932,6 +1079,9 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
 
     destroy() {
       destroyed = true;
+      fitResize.disconnect();
+      if (fitRaf) window.cancelAnimationFrame(fitRaf);
+      fitPages.length = 0;
       // 高亮注册在宿主文档上，销毁内核时一并撤掉（否则残影跟着下一个内核）
       multiHighlight.clear();
       // 标记层与它的监听一并撤掉（滚动/缩放监听挂在 window/container 上，不撤会跟着下一个内核）

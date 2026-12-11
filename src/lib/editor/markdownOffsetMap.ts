@@ -130,6 +130,10 @@ export const remarkSoftBreaks: Plugin<[]> = function () {
  */
 export const extractSanitizeSchema: typeof defaultSchema = {
   ...defaultSchema,
+  protocols: {
+    ...defaultSchema.protocols,
+    src: [...(defaultSchema.protocols?.src ?? []), "bookasset"]
+  },
   tagNames: [...(defaultSchema.tagNames ?? []), "mark", "details", "summary"],
   attributes: {
     ...defaultSchema.attributes,

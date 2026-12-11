@@ -46,7 +46,7 @@ function ensure(atlasIds) {
     for (const i of ids) {
       if (have.has(i) && have.get(i) === at) continue;
       const d = atlas().nodeLocal("Q" + i);
-      if (d) rows.push([i, d]);
+      if (d) rows.push([i, { ...d, img: atlas().imagesOf(i, { localOnly: true }) }]);
     }
     write(rows, at);
     return rows.length;
@@ -66,7 +66,7 @@ async function ensureAsync(atlasIds) {
     for (const i of ids) {
       if (have.has(i)) continue;
       const d = await atlas().nodeAsync("Q" + i);
-      if (d) rows.push([i, d]);
+      if (d) rows.push([i, { ...d, img: atlas().imagesOf(i) }]);
     }
     write(rows, builtAt());
     extra = rows.length;

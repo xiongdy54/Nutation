@@ -64,6 +64,19 @@ const remarkMathPlugin = $remark("extractRemarkMath", () => remarkMath);
     解析与序列化同一份扩展，`==…==` 在编辑态与读态往返逐字节一致（金样例 M15 锁定） */
 const remarkMarkPlugin = $remark("extractRemarkMark", () => remarkMark as never);
 
+/** 图片 title 归一：remark 对无标题的 `![alt](src)` 给出 title=null，而 commonmark 预设的 image 节点要求
+ *  title 为字符串——建节点抛 RangeError，整张图被丢成空段落（AI 解释配图插入制卡面板只剩署名行）。
+ *  解析前把 image 节点缺失的 title/alt 补成空串；序列化时空 title 不输出，往返不变。 */
+type MdNode = { type?: string; title?: unknown; alt?: unknown; children?: MdNode[] };
+function normalizeImageAttrs(node: MdNode) {
+  if (node.type === "image") {
+    if (typeof node.title !== "string") node.title = "";
+    if (typeof node.alt !== "string") node.alt = "";
+  }
+  node.children?.forEach(normalizeImageAttrs);
+}
+const remarkImageTitlePlugin = $remark("extractRemarkImageTitle", () => () => (tree: unknown) => normalizeImageAttrs(tree as MdNode));
+
 /** 标注 mark：mdast `mark` 节点 ⇄ PM mark（emphasis 同款 openMark/next/closeMark 三段式） */
 const markSchema = $markSchema("extract_mark", () => ({
   parseDOM: [{ tag: "mark" }, { tag: "span[data-type=extract-mark]" }],
@@ -279,6 +292,7 @@ export function createExtractEditor(
     .use(gfm)
     .use(remarkMathPlugin)
     .use(remarkMarkPlugin)
+    .use(remarkImageTitlePlugin)
     .use(inlineMathSchema)
     .use(mathBlockSchema)
     .use(markSchema)

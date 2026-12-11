@@ -231,6 +231,46 @@ def edge_members(db, lo, hi):
     for k, ol, il in merge_edges(db, lo, hi):
         yield k, dump({"o": ol, "i": il})
 
+IMAGE_ORDER = {p: i for i, p in enumerate("P5555 P2713 P18 P117 P41 P94 P996 P242 P181 P2716 P3311 P5775 P8592 P1621 P1943 P1944 P8224 P491 P4004 P154 P158 P3030 P109".split())}
+LANG_ORDER = {lang: i for i, lang in enumerate(("zh", "en", "ja"))}
+
+def image_tables(db):
+    return {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('img','img_wp','img_author')")}
+
+def image_members(db, lo, hi):
+    tables = image_tables(db)
+    author = "a.author" if "img_author" in tables else "NULL"
+    join = " LEFT JOIN img_author a ON a.file = i.file" if "img_author" in tables else ""
+    queries = []
+    if "img" in tables:
+        queries.append(f"SELECT node, prop, ord, i.file, {author}, NULL FROM img i{join} WHERE node >= ? AND node < ?")
+    if "img_wp" in tables:
+        queries.append(f"SELECT node, 'page_image_free', 0, i.file, {author}, lang FROM img_wp i{join} WHERE node >= ? AND node < ?")
+    rows = db.execute(" UNION ALL ".join(queries) + " ORDER BY 1", (lo, hi) * len(queries))
+    for node_id, group in groups(rows):
+        items = []
+        def priority(row):
+            prop, ordinal, _, _, lang = row
+            return bool(lang), IMAGE_ORDER.get(prop, len(IMAGE_ORDER)), prop, ordinal, LANG_ORDER.get(lang, len(LANG_ORDER)), lang or ""
+        seen = set()
+        for prop, _, file_name, credit, lang in sorted(group, key=priority):
+            if not file_name:
+                continue
+            file_key = file_name.replace("_", " ")
+            if file_key in seen:
+                continue
+            seen.add(file_key)
+            item = {"p": prop, "f": file_name}
+            if credit:
+                item["a"] = credit
+            if lang:
+                item.update(s="wp", l=lang)
+            items.append(item)
+            if len(items) >= 4:
+                break
+        if items:
+            yield node_id, dump(items)
+
 def export_v2(a, db, meta, out, lim):
     P, target = a.name_prefix, a.target_kb * 1024
     if target >= MAX_FILE_BYTES: die("--target-kb must be well below 24 MiB")
@@ -238,10 +278,25 @@ def export_v2(a, db, meta, out, lim):
     budget = a.max_files - name_files - 2  # manifest.json + _headers
     if budget <= 0: die(f"--name-prefix {P} alone needs {name_files} files (> --max-files {a.max_files})")
     pk = {}
-    for sub, gen in (("node", node_members), ("edge", edge_members)):
+    generators = [("node", node_members), ("edge", edge_members)]
+    has_images = bool(image_tables(db) & {"img", "img_wp"})
+    if has_images:
+        generators.append(("img", image_members))
+        image_source = dump([meta.get("images_built_at"), os.path.abspath(a.src), os.stat(a.src).st_mtime_ns, target, lim])
+        image_source_path = os.path.join(out, ".img-source")
+        if not a.force and os.path.exists(os.path.join(out, ".progress-img.json")):
+            if not os.path.exists(image_source_path) or open(image_source_path, "rb").read() != image_source:
+                die("image shard inputs changed; use --force or a new output directory")
+    for sub, gen in generators:
         pk[sub] = p = Packer(out, sub, target, a.force, budget)
-        other = len(pk["node"].starts) if sub == "edge" else 0
+        if sub == "img":
+            with open(image_source_path + ".part", "wb") as f:
+                f.write(image_source)
+            os.replace(image_source_path + ".part", image_source_path)
+        other = sum(len(previous.starts) for key, previous in pk.items() if key != sub)
         p.budget = budget - other
+        if len(p.starts) > p.budget:
+            die(f"{sub}: existing shards exceed --max-files")
         if p.done:
             log(sub, "already done:", len(p.starts), "files"); continue
         log(sub, "packing from id", p.next)
@@ -251,21 +306,29 @@ def export_v2(a, db, meta, out, lim):
             if n % 500000 == 0: log(sub, n, "members,", len(p.starts), "files")
         p.finish()
         log(sub, "done:", len(p.starts), "files,", p.bytes, "bytes")
-    total = len(pk["node"].starts) + len(pk["edge"].starts) + name_files
+    total = sum(len(packer.starts) for packer in pk.values()) + name_files
     if total + 2 > a.max_files: die(f"{total + 2} files would exceed --max-files {a.max_files}")
     counts = {"node": pk["node"].count, "edge": 0, "name": 0, "nodeFiles": len(pk["node"].starts), "edgeFiles": len(pk["edge"].starts), "nameFiles": 0}
+    if has_images:
+        counts["img"] = pk["img"].count
+        counts["imgFiles"] = len(pk["img"].starts)
     if a.limit_ids:
         counts["edge"] = db.execute("SELECT count(*) FROM edge WHERE src < ?", (lim,)).fetchone()[0]
     else:
         counts["edge"] = sum(json.loads(meta.get("stats", "{}")).get("edges", {}).values())
     counts["nameFiles"], counts["name"] = names_phase(db, a, out, lim, P)
-    if counts["nodeFiles"] + counts["edgeFiles"] + counts["nameFiles"] + 2 > a.max_files:
+    if sum(len(packer.starts) for packer in pk.values()) + counts["nameFiles"] + 2 > a.max_files:
         die("total file count exceeds --max-files")
     man = {"version": meta.get("built_at"), "format": 2, "schema": int(meta.get("schema", 1)), "namePrefix": P, "counts": counts,
            "nodeStarts": pk["node"].starts, "edgeStarts": pk["edge"].starts}
+    if has_images:
+        man["imgStarts"] = pk["img"].starts
+        if meta.get("images_built_at"):
+            man["version"] = f"{man['version']}-img-{meta['images_built_at']}"
     if a.checksums:
         files = {}
-        for sub in ("node", "edge", "name"):
+        for sub in ("node", "edge", "name") + (("img",) if has_images else ()):
+            if not os.path.isdir(os.path.join(out, sub)): continue
             d = os.path.join(out, sub)
             for fn in sorted(os.listdir(d)):
                 if fn.endswith(".json.gz"): files[f"{sub}/{fn}"] = hashlib.sha256(open(os.path.join(d, fn), "rb").read()).hexdigest()
@@ -276,6 +339,8 @@ def export_v2(a, db, meta, out, lim):
                 "/edge/*\n  Content-Type: application/octet-stream\n  Cache-Control: public, max-age=86400\n"
                 "/name/*\n  Content-Type: application/octet-stream\n  Cache-Control: public, max-age=86400\n"
                 "/manifest.json\n  Cache-Control: public, max-age=300\n")
+        if has_images:
+            f.write("/img/*\n  Content-Type: application/octet-stream\n  Cache-Control: public, max-age=86400\n")
     log("DONE", counts, "files", total + 2)
 
 # ------------------------------------------------------------------ estimate (sampling)
@@ -287,10 +352,13 @@ def estimate(a, db, meta, lim):
     bounds = [ids[i * len(ids) // STR] for i in range(STR)] + [ids[-1] + 1]
     del ids
     sampled = list(range(STEP // 2, STR, STEP))
-    tot = {"node": [0, 0, 0], "edge": [0, 0, 0]}  # bytes, members, files(strata-local, informational)
+    generators = [("node", node_members), ("edge", edge_members)]
+    if image_tables(db) & {"img", "img_wp"}:
+        generators.append(("img", image_members))
+    tot = {sub: [0, 0] for sub, _ in generators}  # bytes, members
     for s in sampled:
         lo, hi = bounds[s], bounds[s + 1]
-        for sub, gen in (("node", node_members), ("edge", edge_members)):
+        for sub, gen in generators:
             p = Packer("", sub, target, False, 10 ** 9, stat_only=True)
             for id_, val in gen(db, lo, hi): p.add(id_, val)
             p.close()
@@ -298,7 +366,7 @@ def estimate(a, db, meta, lim):
         log("stratum", s, "node bytes so far", tot["node"][0], "edge", tot["edge"][0])
     k = STR / len(sampled)
     est = {}
-    for sub in ("node", "edge"):
+    for sub, _ in generators:
         b = tot[sub][0] * k
         est[sub] = {"bytes": int(b), "members": int(tot[sub][1] * k), "files": int(b // target) + 1}
     # names: exact for every STEP-th bucket (needs a scan of the name table; sha1 only)
@@ -314,7 +382,7 @@ def estimate(a, db, meta, lim):
         obj = name_obj(grp)
         sz = len(gzip.compress(dump(obj), 9, mtime=0)); nbytes += sz; biggest = max(biggest, sz)
     est["name"] = {"bytes": int(nbytes * need / max(len(nb), 1)), "rows": nrows, "files": need, "sampledBuckets": len(nb), "maxSampledFile": biggest}
-    files = est["node"]["files"] + est["edge"]["files"] + est["name"]["files"] + 2
+    files = sum(entry["files"] for entry in est.values()) + 2
     size = sum(est[x]["bytes"] for x in est)
     est["total"] = {"files": files, "bytes": size, "MiB": round(size / 1048576, 1), "withinMaxFiles": files <= a.max_files}
     log("ESTIMATE", json.dumps(est, indent=1))

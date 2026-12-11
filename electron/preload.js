@@ -44,6 +44,14 @@ contextBridge.exposeInMainWorld("settingsAPI", {
   }
 });
 
+contextBridge.exposeInMainWorld("genuiImageAPI", {
+  candidates: (text, question) => ipcRenderer.invoke("genui:imageCandidates", text, question),
+  resolve: (input) => ipcRenderer.invoke("genui:imageResolve", input),
+  toAsset: (input) => ipcRenderer.invoke("genui:imageToAsset", input),
+  dataUrl: (src) => ipcRenderer.invoke("genui:imageDataUrl", src),
+  clearCache: () => ipcRenderer.invoke("genui:imageClearCache")
+});
+
 contextBridge.exposeInMainWorld("windowAPI", {
   minimize: () => ipcRenderer.send("win:minimize"),
   maximize: () => ipcRenderer.send("win:maximize"),
@@ -123,6 +131,10 @@ contextBridge.exposeInMainWorld("libraryAPI", {
   readContentImages: (id) => ipcRenderer.invoke("library:readContentImages", id),
   // M6-2 修订（v28 PDF 原生阅读）：读 PDF 原文件字节给 pdf.js 内核打开
   readPdfFile: (id) => ipcRenderer.invoke("library:readPdfFile", id),
+  pdfCoverCandidates: (input) => ipcRenderer.invoke("library:pdfCoverCandidates", input),
+  pdfCoverSource: (id) => ipcRenderer.invoke("library:pdfCoverSource", id),
+  setItemCover: (id, bytes, source) => ipcRenderer.invoke("library:setItemCover", id, bytes, source),
+  pdfCoverBackfillMark: (input) => ipcRenderer.invoke("library:pdfCoverBackfillMark", input),
   // M6-3（v30，D27）统一导入入口：多选对话框 + 按扩展名路由所需的读取/建册
   pickImportFiles: () => ipcRenderer.invoke("library:pickImportFiles"),
   readFileBytes: (filePath) => ipcRenderer.invoke("library:readFileBytes", filePath),

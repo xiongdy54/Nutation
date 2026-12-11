@@ -19,16 +19,18 @@ import {
   MATERIAL_ROUTES,
   routeMaterialType,
   type CardDraft,
+  type CardImageAttachment,
   type CardGenMode,
   type ExplainContext,
   type MaterialRoute,
   type OcclusionRegion
 } from "./cards";
+import type { ImageResolveResult } from "./genui/imageAPI";
 import { paragraphContext } from "./selectionContext";
 import { VOCAB_KIND_LABEL, buildVocabDrafts, isVocabSelection, type DictionaryEntry, type ReadingContext, type VocabKind } from "./dict";
 import { buildReadingContext, loadDictSettings, lookupWord } from "./dictClient";
 import { libraryApi } from "./library";
-import { normalizeShape, shapeBBox, type OcclusionRect, type OcclusionShape } from "./occlusion";
+import { normalizeShape, shapeBBox, type OcclusionRect, type OcclusionShape, type OcclusionViewerHandoff } from "./occlusion";
 import { eventBus } from "./eventbus";
 import { clearUnusedPendingDockShift, getLastWorkbenchOpen, prepareDockToggle } from "./workbenchLayout";
 import { t, useT } from "./i18n";
@@ -45,8 +47,10 @@ import { learnerApi, learnerSettings } from "./learner";
 import { routeExplainMode, type ExplainModePref } from "./explainRouter";
 import type { ExtractSpan } from "./readingWorkflow";
 import { decide, recordDecisionOverride, CARD_INTENT_SPEC, PRESENTATION_SPEC, presentationKinds, yes } from "./decisions";
-import { flattenNuiFences } from "./genui/spec";
+import { flattenNuiFences, imageBlockToMarkdown, type ImageBlock } from "./genui/spec";
 import type { PresentationPlan } from "./genui/prompt";
+import type { ImageCandidate } from "./genui/spec";
+import "./genui/imageAPI";
 import { readGenuiAutoCards } from "./genuiSettings";
 
 /**
@@ -183,6 +187,7 @@ export interface AiPanelState {
   accepted?: Set<number>;
   blockReasons?: string[];
   batchId?: string;
+  attachment?: CardImageAttachment;
   running: boolean;
   progress?: number;
   thinking?: number;
@@ -190,6 +195,9 @@ export interface AiPanelState {
   searching?: boolean;
   searched?: boolean;
   error?: string;
+  /** D369：本轮解释的图片候选与仅用于图片落地校验的出处。 */
+  imageCandidates?: readonly ImageCandidate[];
+  groundSource?: string;
   // M1.2：材料类型路由展示与手动覆盖
   mode?: CardGenMode;
   routeLabel?: string;
@@ -215,6 +223,7 @@ export interface AiPanelState {
     startedAt?: number;
     thinking?: number;
     error?: string;
+    imageCandidates?: readonly ImageCandidate[];
   }[];
 }
 
@@ -224,6 +233,8 @@ export interface AskThreadItem {
   q: string;
   /** D300：本轮模型实际看到的材料（选文 + 承接的前文问答），供组件落地校验；归档条目无此字段（q 即原文） */
   src?: string;
+  imageCandidates?: readonly ImageCandidate[];
+  groundSource?: string;
   answer?: string;
   running: boolean;
   startedAt?: number;
@@ -288,8 +299,10 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   const [occlEditor, setOcclEditor] = useState<{
     image: { dataUrl: string; alt: string; contextText?: string };
     origin: { x: number; y: number; width: number; height: number } | null;
-    /** D123 修订 3：来自制卡台「图片挖空 → 截图」——编辑器由 SelectionPanels 渲染（阅读器不重复渲染） */
+    /** D123 修订 3：来自制卡台「图片挖空 → 截图」或 AI 解释配图——编辑器由 SelectionPanels 渲染（阅读器不重复渲染） */
     workbench?: boolean;
+    /** D373：来自配图查看器——工具条/图片从原视口矩形滑入图片挖空布局 */
+    viewer?: OcclusionViewerHandoff | null;
   } | null>(null);
   /** 手动制卡引用文本（选区文本，或标记浮层「就此制卡」给出的摘录文本） */
   const [manualQuote, setManualQuote] = useState<string | null>(null);
@@ -728,6 +741,25 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     setOcclEditor({ image, origin: origin ?? null });
   }
 
+  /** D372：AI 解释配图 → 图片挖空编辑器（整图作画布，保存后由图片挖空链路落库）。
+      配图先经 genui 缓存转 dataURL；不提前落 assets，保存时仍走 submitOcclusionEditor 的统一落盘。 */
+  async function startGenuiOcclusion(block: ImageBlock, resolved: ImageResolveResult, viewer?: OcclusionViewerHandoff): Promise<void> {
+    if (occlEditor || (manualOpen && manualImage)) {
+      showToast(T("请先完成或关闭当前的图片挖空"));
+      return;
+    }
+    const dataUrl = resolved.src ? await window.genuiImageAPI?.dataUrl(resolved.src) : null;
+    if (!dataUrl) throw new Error(T("图片数据不可用"));
+    A().clearKernelSelection?.();
+    occlusionSourceRef.current = "engine";
+    setOcclEditor({
+      image: { dataUrl, alt: block.subject || block.caption || T("图片") },
+      origin: null,
+      workbench: true,
+      viewer: viewer ?? null
+    });
+  }
+
   /** D123 修订 3 / v49.99（D265）：制卡台「图片挖空」→ 弹图片挖空编辑器。
       截图源按宿主分派：宿主提供 captureWorkbenchImage 时截软件内部内容（阅读器＝阅读区、
       摘录页＝当前卡面，均不隐藏窗口）；否则回落主进程整屏框选（独立制卡台窗口专用）。
@@ -842,7 +874,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   // v48（M15，D41-⑥）：opts.focus = 导图结构摘要（注入既有【本次制卡重点】槽，≤1200 字）；
   // opts.mindmapNodeId = 来源导图节点（卡片 context_ref 溯源 + act:mindmap-<nodeId> 同源兄弟键）。
   // 提示词与规则完全沿用既有管线（材料类型路由/确认面板/CardLint/S1/KP 归一），不另起炉灶。
-  async function runAICards(rawText: string, webContext?: string, mode: CardGenMode = "auto", opts?: { focus?: string; mindmapNodeId?: string }) {
+  async function runAICards(rawText: string, webContext?: string, mode: CardGenMode = "auto", opts?: { focus?: string; mindmapNodeId?: string; attachment?: CardImageAttachment }) {
     // D299：材料里的 ```nui 组件 JSON 先展平为 Markdown（表格/公式/列表），不把组件源码喂给制卡模型
     const text = flattenNuiFences(rawText);
     autoCardsAskRef.current = null; // 新一轮制卡默认非「追问自动触发」（runAsk 调用后再标记）
@@ -865,7 +897,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       // auto 判型进行中不展示本地猜测（常与最终结果不同），判定后再写入
       routeLabel: mode === "auto" ? undefined : shownRoute.label,
       routeForm: mode === "auto" ? undefined : shownRoute.defaultForm,
-      mindmapNodeId: opts?.mindmapNodeId
+      mindmapNodeId: opts?.mindmapNodeId,
+      attachment: opts?.attachment
     });
     try {
       if (mode === "auto") {
@@ -925,6 +958,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         routeForm: shownRoute.defaultForm,
         kps: result.knowledgePoints,
         mindmapNodeId: opts?.mindmapNodeId,
+        attachment: opts?.attachment,
         supplemental: new Set<number>(),
         followUpBusy: [],
         followUpStarted: {},
@@ -945,7 +979,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
           : msg,
         mode,
         routeLabel: shownRoute.label,
-        routeForm: shownRoute.defaultForm
+        routeForm: shownRoute.defaultForm,
+        attachment: opts?.attachment
       });
     }
   }
@@ -1091,7 +1126,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         setAiPanel((p) => (p && p.kind === "cards" ? { ...p, searching: false, error: T("未检索到相关背景，建议手动补充来源后再制卡。") } : p));
         return;
       }
-      await runAICards(text, webContext);
+      await runAICards(text, webContext, "auto", { attachment: aiPanel?.attachment });
     } catch (err) {
       setAiPanel((p) =>
         p && p.kind === "cards"
@@ -1104,7 +1139,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   // ---------- v16 递进补卡：知识点「后续可补」注记 → 询问 AI / 直接制卡 ----------
   const explorationSeqRef = useRef(0);
 
-  function patchExploration(explId: number, patch: Partial<{ answer: string; running: boolean; startedAt?: number; thinking?: number; error?: string }>) {
+  function patchExploration(explId: number, patch: Partial<NonNullable<AiPanelState["explorations"]>[number]>) {
     setAiPanel((p) =>
       p ? { ...p, explorations: (p.explorations ?? []).map((e) => (e.id === explId ? { ...e, ...patch } : e)) } : p
     );
@@ -1127,13 +1162,16 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         : p
     );
     try {
+      const images = await pickImageCandidates(aiPanel.text, "");
+      patchExploration(explId, { imageCandidates: [...images] });
       const answer = await cardGenerator.explain(
         aiPanel.text,
         // v49.135（D302）：复用制卡时采集的语境（来源 + 前后文）
         explainContextFor(aiPanel.text, "cards"),
         question,
         (acc) => patchExploration(explId, { answer: acc }),
-        (thinkChars) => patchExploration(explId, { thinking: thinkChars })
+        (thinkChars) => patchExploration(explId, { thinking: thinkChars }),
+        { presentation: { kinds: [], catalog: false, images: [...images], imagesOn: !!images.enabled } }
       );
       patchExploration(explId, { running: false, answer, startedAt: undefined, thinking: undefined });
     } catch (err) {
@@ -1170,11 +1208,13 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     const fullQ = hist ? `（此前对话，供承接上文）\n${hist}\n\n现在的问题：${q}` : q;
     wakeDock();
     setExplainOpen(true); // D144 §4.3：追问发送（composer/chips）→ 解释板块自动展开
-    setThread((t) => [...t, { id, q, src: [ctxText, hist].filter(Boolean).join("\n\n"), answer: "", running: true, startedAt: Date.now(), thinking: 0 }]);
+    const groundSource = [ctxText, q].filter(Boolean).join("\n");
+    setThread((t) => [...t, { id, q, src: [ctxText, hist].filter(Boolean).join("\n\n"), groundSource, answer: "", running: true, startedAt: Date.now(), thinking: 0 }]);
     try {
       // D299：制卡意图与呈现组件并行判断（意图仅弱信号时才多一次 LLM 判断；呈现恒本地）
       // 开关 app.genuiAutoCards（默认开）关闭时整段跳过——不判断、不多一次 LLM 调用
       const plan = await pickPresentation(ctxText, q);
+      patchThread(id, { imageCandidates: plan.images });
       const intentP = readGenuiAutoCards().then((on) => (on ? decide(CARD_INTENT_SPEC, { text: q }) : null)).catch(() => null);
       const answer = await cardGenerator.explain(
         ctxText,
@@ -1212,7 +1252,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   // 解释内容可再展开（修复「就此制卡后解释面板消失且无法再打开」）。无线程内容可归档时也收起。
   function archiveExplainToThread() {
     if (aiPanel?.kind === "explain" && aiPanel.answer && !aiPanel.running) {
-      setThread((t) => [...t, { id: ++askSeqRef.current, q: aiPanel.text, answer: aiPanel.answer, running: false }]);
+      const entry = { id: ++askSeqRef.current, q: aiPanel.text, answer: aiPanel.answer, running: false, groundSource: aiPanel.groundSource, imageCandidates: aiPanel.imageCandidates };
+      setThread((t) => [...t, entry]);
     }
     setExplainOpen(false);
   }
@@ -1311,7 +1352,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       sourceText: aiPanel?.text ?? null,
       genBatchId: aiPanel?.batchId ?? null,
       // v48（M15，D41-⑥）：同一导图节点产出的多卡同日只放行一张（M12 同源延后语义）
-      siblingKey: mmNodeId ? `act:mindmap-${mmNodeId}` : undefined
+      siblingKey: mmNodeId ? `act:mindmap-${mmNodeId}` : undefined,
+      attachment: aiPanel?.attachment
     });
     setAiPanel((p) =>
       p && p.drafts
@@ -1320,6 +1362,19 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     );
     eventBus.emit("cards/changed");
     showToast(expandedCount > 1 ? T("已接受，分答拆为 {n} 张卡进 FSRS 队列", { n: expandedCount }) : T("已接受，进 FSRS 队列"));
+  }
+
+  async function saveGenuiImage(block: ImageBlock, resolved: ImageResolveResult): Promise<string | null> {
+    const ownerKey = A().ownerKey() || "workbench-assets";
+    if (!resolved.src || !window.genuiImageAPI?.toAsset) return null;
+    const saved = await window.genuiImageAPI.toAsset({ src: resolved.src, ownerKey, subject: block.subject });
+    return saved && "assetPath" in saved && /^bookasset:\/\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}$/.test(saved.assetPath) ? saved.assetPath : null;
+  }
+
+  async function genuiImageMarkdown(block: ImageBlock, resolved: ImageResolveResult) {
+    const assetPath = await saveGenuiImage(block, resolved);
+    if (!assetPath) throw new Error(T("图片保存失败"));
+    return imageBlockToMarkdown(block, resolved, assetPath);
   }
 
   async function rejectAllDrafts() {
@@ -1341,12 +1396,24 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
    */
   // D299：解释回答的呈现计划（判断层；当前本地规则、零网络）。本地选中的组件给完整示例并标为优先；
   // 组件目录始终附上、由模型逐条对照触发条件（多几百 token、零额外请求）；判断失败 → 只附目录
+  async function pickImageCandidates(text: string, question: string): Promise<ImageCandidate[] & { enabled?: boolean }> {
+    try {
+      const api = window.genuiImageAPI;
+      if (!api) return [];
+      const { items, enabled } = await api.candidates(text.slice(0, 4000), question.slice(0, 1000));
+      return Object.assign(items.slice(0, 5), { enabled: enabled !== false });
+    } catch {
+      return [];
+    }
+  }
+
   async function pickPresentation(text: string, question: string, ste = false): Promise<PresentationPlan> {
+    const images = ste ? [] : await pickImageCandidates(text, question);
     try {
       const res = await decide(PRESENTATION_SPEC, { text: text.slice(0, 4000), fields: { question } }, { localOnly: true });
-      return { kinds: presentationKinds(res.answers, text, question, ste), catalog: true };
+      return { kinds: presentationKinds(res.answers, text, question, ste), catalog: true, images: [...images], imagesOn: !!images.enabled };
     } catch {
-      return { kinds: [], catalog: true };
+      return { kinds: [], catalog: true, images: [...images], imagesOn: !!images.enabled };
     }
   }
 
@@ -1358,11 +1425,14 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     setThread([]); // D123：新一轮解释＝新语境，旧追问线程退场
     // D299 第三轮：简明解读同样带组件（初衷是帮助理解）；判断过程不在界面展示（留痕在 decision_log）
     const plan = await pickPresentation(text, question ?? "", ste);
+    if (seq !== aiRunSeq.current) return;
     setAiPanel({
       kind: "explain",
       text,
       explainMode: pref,
       answer: question ? undefined : "",
+      imageCandidates: plan.images,
+      groundSource: [text, question ?? ""].filter(Boolean).join("\n"),
       running: true,
       startedAt: Date.now(),
       thinking: 0
@@ -1385,7 +1455,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         registerAICancel(seq)
       );
       if (seq !== aiRunSeq.current) return;
-      setAiPanel({ kind: "explain", text, explainMode: pref, answer, running: false, startedAt: undefined, thinking: undefined });
+      setAiPanel((p) => p && p.kind === "explain" ? { ...p, answer, running: false, startedAt: undefined, thinking: undefined } : p);
     } catch (err) {
       if (seq !== aiRunSeq.current) return;
       const msg = err instanceof Error ? err.message : String(err);
@@ -1927,6 +1997,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     // D98 手动图片挖空编辑器
     occlEditor,
     openOcclusionEditor,
+    startGenuiOcclusion,
     startWorkbenchCapture,
     closeOcclusionEditor,
     submitOcclusionEditor,
@@ -1941,6 +2012,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         if (tags.length) setManualTagsInitial(tags);
       });
     },
+    genuiImageMarkdown,
     closeManual
   };
 }

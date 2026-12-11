@@ -4,7 +4,7 @@
 // Map.prototype.getOrInsertComputed **仍缺失**，D198 明记「该兼容层不可删」；当前 electron 45.0.0。
 // 原生补齐后 if 守卫自动失效，无需改代码——但删文件/删调用前必须先实测三项 API 全部可用。
 // 清单（2026-09-12 实测扫描 pdfjs-dist 6.3.289 全量源码）：
-//   Map.getOrInsertComputed（主线程+worker）/ Promise.try（worker，支持剩余参数透传）/
+//   Map.getOrInsertComputed / Promise.try（主线程 setup.ts + worker，支持剩余参数透传）/
 //   Uint8Array.toHex（worker，PDF 指纹用）/ Array.findLast（主线程原生已有，无需补）
 const PDF_COMPAT_POLYFILL = `
 if (typeof Promise !== "undefined" && typeof Promise.try !== "function") {

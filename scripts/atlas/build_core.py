@@ -43,6 +43,13 @@ def main():
     if db.execute("SELECT 1 FROM s.sqlite_master WHERE type='table' AND name='alias'").fetchone():   # schema 2 (D318)
         acols = ",".join(r[1] for r in db.execute("PRAGMA s.table_info(alias)"))
         db.execute(f"INSERT INTO main.alias({acols}) SELECT {acols} FROM s.alias WHERE node IN (SELECT id FROM keep)")
+    tables = {name for kind, name, _ in rows if kind == "table"}
+    image_tables = [table for table in ("img", "img_ext", "img_wp") if table in tables]
+    for table in image_tables:
+        db.execute(f"INSERT INTO main.{table} SELECT * FROM s.{table} WHERE node IN (SELECT id FROM keep)")
+    referenced = " UNION ".join(f"SELECT file FROM main.{table}" for table in image_tables if table != "img_ext")
+    if "img_author" in tables and referenced:
+        db.execute(f"INSERT INTO main.img_author SELECT * FROM s.img_author WHERE file IN ({referenced})")
     log("node+name+alias copied")
     ecols = ",".join(r[1] for r in db.execute("PRAGMA s.table_info(edge)"))
     # iterate by src to use edge_src index instead of scanning 14M rows with a join
@@ -62,6 +69,8 @@ def main():
     for tbl in ("field", "domain", "meta"):
         cols = ",".join(r[1] for r in db.execute(f"PRAGMA s.table_info({tbl})"))
         db.execute(f"INSERT OR REPLACE INTO main.{tbl}({cols}) SELECT {cols} FROM s.{tbl}")
+    if image_tables:
+        db.execute("INSERT OR REPLACE INTO main.meta VALUES ('images', '1')")
     nn = db.execute("SELECT count(*) FROM main.node").fetchone()[0]
     db.executemany("INSERT OR REPLACE INTO meta(k,v) VALUES (?,?)", [("core", "1"), ("core_top", str(a.top)), ("core_nodes", str(nn))])
     db.commit()

@@ -242,8 +242,23 @@ export default function App() {
   // changeView 在改 view 的同一时刻**同步推进**镜像（第 1 轮审查 LOW-1：仅靠 passive effect
   // 回写时，同帧第二次 changeView 会读到旧值、方向错一档），下方 effect 兜底其余路径。
   const viewRef = useRef(view);
+  const coverQueueWake = useRef<() => void>();
+  useEffect(() => {
+    if (!window.libraryAPI?.pdfCoverCandidates) return;
+    let stopped = false;
+    let stop: (() => void) | undefined;
+    void import("./lib/pdfCoverQueue").then(queue => {
+      if (stopped) return;
+      coverQueueWake.current = queue.wakePdfCoverQueue;
+      stop = queue.startPdfCoverQueue({
+        shouldPause: () => ["reader", "review", "queue", "extractSession"].includes(viewRef.current.name),
+      });
+    }).catch(error => console.warn("[pdf-cover] Queue unavailable:", error?.name));
+    return () => { stopped = true; coverQueueWake.current = undefined; stop?.(); };
+  }, []);
   useEffect(() => {
     viewRef.current = view;
+    coverQueueWake.current?.();
   }, [view]);
   // D265（v49.99）：侧栏制卡台只服务有阅读上下文的视图；D270 扩为 reader / queue / extractSession。
   // 其余页面不再响应 Ctrl+K——制卡改走 Ctrl+Alt+K 独立制卡台窗口。

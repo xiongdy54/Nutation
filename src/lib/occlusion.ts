@@ -36,6 +36,22 @@ export interface OcclusionRect {
   h: number;
 }
 
+/** 视口矩形（px；图片浏览 → 图片挖空的接管动效使用） */
+export interface ViewportRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** 图片浏览界面的工具条与图片盒（像素视口坐标） */
+export interface OcclusionViewerHandoff {
+  /** 浏览器里已经显示过的图片 URL（快照首帧直接用，避免 dataURL 重新解码造成空帧） */
+  src: string;
+  bar: ViewportRect;
+  image: ViewportRect;
+}
+
 export const clampPct = (v: unknown): number => {
   const n = Number(v);
   if (!Number.isFinite(n)) return 0;

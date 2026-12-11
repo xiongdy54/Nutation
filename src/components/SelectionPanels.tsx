@@ -276,7 +276,7 @@ export default function SelectionPanels({
         // v48.104（D149 ④）：从解释面板「就此制卡」/ 制卡面板「重跑」共用本回调——仅解释来源
         // 需要先归档（线程留痕）并把解释板块自动收起到底；制卡面板重跑不动解释板块
         if (aiPanel.kind === "explain") sel.archiveExplainToThread();
-        sel.runAICards(aiPanel.text, undefined, sel.aiMode);
+        sel.runAICards(aiPanel.text, undefined, sel.aiMode, { attachment: aiPanel.attachment });
       }}
       onModeChange={(m) => sel.changeAiMode(m)}
       mode={sel.aiMode}
@@ -519,7 +519,34 @@ export default function SelectionPanels({
   // D299：生成式 UI 组件动作（AI 解释/追问里的 ```nui 组件「就此制卡」「插入制卡面板」）
   const genuiActions: GenUIActions = {
     makeCards: (md) => void sel.runAICards(md, undefined, "auto"),
-    insertToCard: (md) => sel.startManualWith(md)
+    insertToCard: (md) => sel.startManualWith(md),
+    insertImageToCard: async (block, resolved) => {
+      const markdown = await sel.genuiImageMarkdown(block, resolved);
+      // 图片写进题面（不当作引文：引文区按纯文本显示，图片会只剩下署名文字）。
+      // 表单未挂载时先打开，等挂载后再追加；已打开则保留原引文，避免预填覆盖已编辑的题面。
+      const open = !!manualFormRef.current;
+      sel.startManualWith(open ? manualQuote ?? "" : "");
+      setCardsTab("manual");
+      await new Promise<void>((resolve, reject) => {
+        let tries = 0;
+        const tick = () => {
+          const form = manualFormRef.current;
+          if (form) {
+            form.appendToFront(markdown);
+            resolve();
+          } else if (++tries > 60) reject(new Error("manual form not ready"));
+          else requestAnimationFrame(tick);
+        };
+        if (open) tick();
+        else requestAnimationFrame(() => requestAnimationFrame(tick));
+      });
+    },
+    occludeImage: (block, resolved, viewer) => sel.startGenuiOcclusion(block, resolved, viewer),
+    makeCardsWithImage: async ({ text, block, resolved, placement }) => {
+      const markdown = await sel.genuiImageMarkdown(block, resolved);
+      if (aiPanel?.kind === "explain") sel.archiveExplainToThread();
+      void sel.runAICards(text.trim() || block.subject, undefined, "auto", { attachment: { markdown, placement } });
+    }
   };
   return (
     <GenUIActionsContext.Provider value={genuiActions}>
@@ -556,6 +583,7 @@ export default function SelectionPanels({
         <OcclusionEditor
           image={occlShown.image}
           origin={occlShown.origin}
+          viewer={occlShown.viewer}
           onAISuggest={sel.runOcclusionSuggest}
           onClose={sel.closeOcclusionEditor}
           onSubmit={sel.submitOcclusionEditor}

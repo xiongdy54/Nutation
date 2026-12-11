@@ -1,11 +1,11 @@
 // D299：向解释请求追加「可视化组件」说明（追加在 user 消息末尾，不改动用户可编辑的系统模板）。
 // 第三轮（实机反馈：真实阅读里触发率太低）：
-//   - 始终附组件目录——每类一行「触发条件 + 字段骨架」，模型逐条对照、命中就用（至多 3 个）；
+//   - 始终附组件目录——每类一行「触发条件 + 字段骨架」，模型逐条对照、命中就用（D378 起至多 4 个）；
 //   - 本地规则选中的组件给完整示例并标为优先；
 //   - 简明解读（STE）同样追加；D301 起写进 JSON 的 components（带位置），冲突组件（类比 / 例子 / html）禁用；
 //   - D301：组件插在所说明的内容之后，不再一律放在末尾。
 // flow 不是 nui 组件：它让模型输出既有的 ```mermaid 流程图（ReadMarkdown 早已渲染），归入同一份目录统一调度。
-import type { UIKind } from "./spec";
+import type { ImageCandidate, UIKind } from "./spec";
 
 /** 可注入的呈现方式：nui 组件 + mermaid 流程图 */
 export type PresentationKind = UIKind | "flow";
@@ -14,6 +14,9 @@ export type PresentationKind = UIKind | "flow";
 export interface PresentationPlan {
   kinds: PresentationKind[];
   catalog: boolean;
+  images?: readonly ImageCandidate[];
+  /** 配图开关已开（即使本地没召回到候选，也允许 AI 按上下文判断主题并配图） */
+  imagesOn?: boolean;
 }
 
 // D300：示范一律用〈占位〉而非真实词条。根因（实机）：示范曾写真实内容（发音示范 Ångström、术语示范「边际效用」等），
@@ -34,6 +37,7 @@ const EXAMPLES: Record<PresentationKind, string> = {
   examples: '{"type":"examples","items":[{"kind":"example","text":"〈一个具体例子〉","why":"〈它为什么符合〉"},{"kind":"counter","text":"〈一个容易误认的反例〉","why":"〈它为什么不算〉"}]}',
   breakdown: '{"type":"breakdown","sentence":"〈原句照抄〉","parts":[{"role":"主干","text":"〈谁做了什么〉"},{"role":"条件","text":"〈在什么条件下〉","note":"〈一句白话〉"}]}',
   html: '{"type":"html","title":"〈演示标题〉","height":320,"html":"<div>…</div><script>…</script>"}',
+  image: '{"type":"image","subject":"〈根据上下文确定的对象的完整标准名称〉","kind":"〈类别〉","alias":"〈该对象的另一语言完整名称〉"}',
   flow: "flowchart LR\n  A[〈原因〉] --> B[〈机制〉]\n  B --> C[〈结果〉]"
 };
 
@@ -53,11 +57,12 @@ const WHEN: Record<PresentationKind, string> = {
   tree: "在讲分类、组成或层级体系时，用层级组件（至多 3 层，每层≤8 项，标签≤12字）",
   quiz: "涉及常见误解或易混概念时，在讲解之后附一道单选自测（2–5 个选项，answer 为正确选项下标，从 0 起）",
   flow: "在讲因果链、机制或状态转换时，画一张 mermaid 流程图（节点≤12，节点文字≤10字）",
-  html: "只有静态组件都表达不了的交互演示才用 html；必须自包含、不引用任何外部资源"
+  html: "只有静态组件都表达不了的交互演示才用 html；必须自包含、不引用任何外部资源",
+  image: "根据上下文能判断出材料讲的主题、或其中某个关键内容是一个**确定的具体对象**（人物、地点、建筑、作品、物种、化学物质、天体、器物、事件等）时，就给它配图——不要求原文用的是全名或无歧义的写法，由你结合上下文确定它到底指什么"
 };
 
 /** 目录顺序：学术阅读里最常命中的在前（发音 / 术语 / 例子 / 类比 / 量级），html 不进目录（只作兜底，不主动引导） */
-const CATALOG_ORDER: PresentationKind[] = ["pronounce", "glossary", "examples", "analogy", "scale", "breakdown", "compare", "formula", "steps", "flow", "tree", "timeline", "chart", "quiz"];
+const CATALOG_ORDER: PresentationKind[] = ["pronounce", "glossary", "examples", "analogy", "scale", "breakdown", "compare", "formula", "steps", "flow", "tree", "timeline", "chart", "quiz", "image"];
 
 const FENCE: Record<PresentationKind, string> = { ...Object.fromEntries(Object.keys(EXAMPLES).map((k) => [k, "nui"])), flow: "mermaid" } as Record<PresentationKind, string>;
 
@@ -72,6 +77,8 @@ export interface AppendixOptions {
   ste?: boolean;
   /** D334：额外排除的组件（简明解读 v7 的术语只走 glossary 字段，不再给术语表组件说明） */
   exclude?: PresentationKind[];
+  images?: readonly ImageCandidate[];
+  imagesOn?: boolean;
 }
 
 /** 一类组件的说明：何时用 + 完整代码块示范（第四轮：不再给一行骨架——弱模型会模仿骨架的版式把组件写成标题和列表） */
@@ -81,19 +88,21 @@ function entry(k: PresentationKind, n: number): string {
 
 /** D301：简明解读（ASD-STE100 式）下与硬约束冲突的组件——类比（比喻）、例子与反例（原文没有的信息）；D334 加句子拆解（照抄原句）。
  *  其余组件保留；判断层、追加段、渲染（steJson）三处共用此表，确保冲突组件在简明解读里不出现。 */
-export const STE_BLOCKED_KINDS: ReadonlySet<PresentationKind> = new Set<PresentationKind>(["analogy", "examples", "html", "breakdown"]);
+export const STE_BLOCKED_KINDS: ReadonlySet<PresentationKind> = new Set<PresentationKind>(["analogy", "examples", "html", "breakdown", "image"]);
 
 export function presentationAppendix(kinds: PresentationKind[], opts: AppendixOptions | boolean = false): string {
   const o: AppendixOptions = typeof opts === "boolean" ? { catalog: opts } : opts;
-  const allowed = (k: PresentationKind) => k in EXAMPLES && !(o.ste && STE_BLOCKED_KINDS.has(k)) && !(o.exclude ?? []).includes(k);
-  const uniq = [...new Set(kinds)].filter(allowed);
-  if (uniq.length === 0 && !o.catalog) return "";
-  const list = o.catalog ? [...uniq, ...CATALOG_ORDER.filter((k) => !uniq.includes(k) && allowed(k))] : uniq;
+  const images = o.images?.slice(0, 5) ?? [];
+  const allowed = (k: PresentationKind) => Object.prototype.hasOwnProperty.call(EXAMPLES, k) && !(o.ste && STE_BLOCKED_KINDS.has(k)) && !(o.exclude ?? []).includes(k);
+  const uniq = [...new Set(kinds)].filter((k) => k !== "image" && allowed(k));
+  const withImages = allowed("image") && (images.length > 0 || !!o.imagesOn);
+  const list = [...uniq, ...CATALOG_ORDER.filter((k) => k === "image" ? withImages : o.catalog && !uniq.includes(k) && allowed(k))];
+  if (!list.length) return "";
   const out: string[] = o.ste
     ? [
         "",
         "【可视化组件（可选）】",
-        "如果下面某种组件对理解**确实有帮助**，把它写进 JSON 的 components 数组，至多 2 个；没有合适的就输出空数组。组件内的文字同样遵守上面的短句规则，只用原文里有的信息。",
+        "如果下面某种组件对理解**确实有帮助**，把它写进 JSON 的 components 数组，至多 4 个；没有合适的就输出空数组。组件内的文字同样遵守上面的短句规则，只用原文里有的信息。",
         "写法：{\"after\": N, \"block\": 〈示范代码块里的那个 JSON 对象〉}；流程图写 {\"after\": N, \"mermaid\": \"〈mermaid 源码〉\"}。N 是组件要紧跟其后的原句编号——组件会显示在第 N 句的解释后面，所以 N 选组件所说明的那一句。",
         "- 示范里〈…〉是占位，只示范字段：必须换成本次材料里的真实内容，绝不能把示范原样输出；材料里没有的就不要输出该组件。",
         "- 不要用类比、比喻或举例类组件。",
@@ -102,7 +111,7 @@ export function presentationAppendix(kinds: PresentationKind[], opts: AppendixOp
     : [
         "",
         "【可视化组件（可选）】",
-        "如果下面某种组件对理解**确实有帮助**，就用它，至多 2 个；没有合适的就不加。",
+        withImages ? "如果下面某种组件对理解**确实有帮助**，就用它。其他组件至多 4 个，配图另外至多 4 张；没有合适的就不加。" : "如果下面某种组件对理解**确实有帮助**，就用它，至多 4 个；没有合适的就不加。",
         "位置：把组件**插在正文中它所说明的那段内容之后**（紧跟相关段落），不要一律堆在回答末尾；正文仍要完整（第一句直答，再讲机制与联系），组件只是配图，不能代替正文。",
         "格式要求（必须严格遵守，否则界面无法显示）：",
         "- 每个组件单独一个代码块：第一行只写 ```nui，中间是一个 JSON 对象（照抄示范的字段名，只替换内容），最后一行只写 ```。流程图例外，用 ```mermaid。代码块前后各空一行。",
@@ -113,5 +122,19 @@ export function presentationAppendix(kinds: PresentationKind[], opts: AppendixOp
         uniq.length && o.catalog ? "可用组件（前 " + uniq.length + " 种最可能适合这段材料）：" : "可用组件："
       ];
   list.forEach((k, i) => out.push(entry(k, i + 1)));
+  if (withImages) {
+    out.push(
+      "- 先结合选区、上下文和用户问题判断这里指的到底是哪一个对象（例如材料只写「康德」或「Kant」，但讲的是哲学，就是伊曼努尔·康德）。原文可以只写简称、姓氏、片段或别称。",
+      "- subject 写该对象的**完整标准名称**（百科词条名，如「伊曼努尔·康德」），不要照抄原文的简称；alias 写它的另一语言完整名称（如「Immanuel Kant」）。",
+      "- kind 只能是：person 人物、place 地点、building 建筑、artifact 器物、flag 旗帜徽章、work 作品、document 文献、event 事件、taxon 物种、chemical 化学物质、astronomy 天体、anatomy 解剖结构、structure 分子/晶体结构、object 其他具体事物。",
+      "- 材料里有多个确定的核心对象时（例如同时提到康德和柏拉图），分别为它们各配一张，每张一个独立代码块，几张连续放在一起（软件会把它们并排成一组）。同一对象只配一次，至多 4 张。不要给图片地址、链接或 Q 号。软件会自行解析和取图。",
+      "- 抽象概念、泛类上位词、结合上下文仍判断不出指哪一个的对象、虚构人物、临床病变或血腥图，以及材料中已有插图的同一对象，都不要配图。",
+      ...(images.length ? ["本地图库在材料里识别到的对象（仅供参考，不限于此；按上下文确定所指后再写完整名称）："] : [])
+    );
+    for (const { name, kind, has } of images) {
+      const sources = [has.atlas && "Atlas 图片", has.wp && "Wikipedia 首图", has.ext && "外部图源标识符"].filter(Boolean);
+      out.push(`- ${JSON.stringify(name)}（类别 ${kind}；${sources.join("、") || "无本地图源记录"}）`);
+    }
+  }
   return out.join("\n");
 }

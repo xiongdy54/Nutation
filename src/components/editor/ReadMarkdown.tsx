@@ -6,7 +6,7 @@
 // 旧纯文本视图（pre-wrap）按换行显示；markdown 渲染若按 CommonMark 折叠成空格，用户看到的就是
 // 「挤成一整段」。读态与编辑态统一为 breaks 语义（编辑态由 Milkdown 的 inline hardbreak 承载，
 // theme.css 让它真正断行；序列化仍保源文 \n 不变）。
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import { Children, isValidElement, type ReactNode } from "react";
 import type { PluggableList } from "unified";
 import remarkGfm from "remark-gfm";
@@ -20,6 +20,8 @@ import GenUIBlock from "../genui/GenUIBlock";
 
 const READ_REMARK_PLUGINS = [remarkGfm, remarkMath, remarkMark, remarkSoftBreaks];
 const READ_REHYPE_PLUGINS: PluggableList = [rehypeRaw, [rehypeSanitize, extractSanitizeSchema], rehypeKatex];
+const readUrlTransform: UrlTransform = (url, key, node) =>
+  node.tagName === "img" && key === "src" && url.startsWith("bookasset://") ? url : defaultUrlTransform(url);
 
 /** D223：```mermaid 围栏 → pele 图表。围栏经 sanitize 后是 <pre><code class="language-mermaid">；
  * code 覆写渲染 MermaidDiagram，pre 覆写在 mermaid 时拆壳（避免 <pre><div> 嵌套破坏排版），
@@ -78,7 +80,7 @@ const MD_COMPONENTS: Components = {
 /** 统一展示侧渲染（摘录卡读态/查看态、日记条目正文等一切 markdown 面共用这一份管线） */
 export default function ReadMarkdown({ text }: { text: string }) {
   return (
-    <ReactMarkdown remarkPlugins={READ_REMARK_PLUGINS} rehypePlugins={READ_REHYPE_PLUGINS} components={MD_COMPONENTS}>
+    <ReactMarkdown remarkPlugins={READ_REMARK_PLUGINS} rehypePlugins={READ_REHYPE_PLUGINS} components={MD_COMPONENTS} urlTransform={readUrlTransform}>
       {text}
     </ReactMarkdown>
   );

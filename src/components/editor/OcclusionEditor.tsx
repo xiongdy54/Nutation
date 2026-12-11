@@ -13,7 +13,8 @@ import {
   shapeToSvg,
   type OcclusionPoint,
   type OcclusionRect,
-  type OcclusionShape
+  type OcclusionShape,
+  type OcclusionViewerHandoff
 } from "../../lib/occlusion";
 import type { OcclusionRegion } from "../../lib/cards";
 import { settle } from "../../lib/press";
@@ -57,6 +58,8 @@ interface Props {
   onAISuggest?: (dataUrl: string) => Promise<OcclusionRegion[]>;
   /** 阅读器图片的显示框（编辑器 FLIP 承接起点；视口坐标） */
   origin?: { x: number; y: number; width: number; height: number } | null;
+  /** D373：从配图查看器接管——工具条与图片从原视口矩形滑入编辑布局 */
+  viewer?: OcclusionViewerHandoff | null;
   onClose: () => void;
   /** 保存（落库在宿主编排面）；resolve 后宿主负责关闭；reject/失败时本组件保持打开 */
   onSubmit: (payload: OcclusionEditorSubmit) => Promise<void>;
@@ -167,7 +170,7 @@ function ShapeNode({ shape, className, style }: { shape: OcclusionShape; classNa
   return <rect {...(attrs as object)} {...common} />;
 }
 
-export default function OcclusionEditor({ image, onAISuggest, origin, onClose, onSubmit }: Props) {
+export default function OcclusionEditor({ image, onAISuggest, origin, viewer, onClose, onSubmit }: Props) {
   const T = useT();
   const [tool, setTool] = useState<Tool>("rect");
   const [imgUrl, setImgUrl] = useState(image.dataUrl); // 当前图（「裁剪图片」应用后替换为裁剪图）
@@ -195,6 +198,9 @@ export default function OcclusionEditor({ image, onAISuggest, origin, onClose, o
   const [fitBox, setFitBox] = useState({ w: 0, h: 0 });
   const [entered, setEntered] = useState(false);
   const [flyOrigin, setFlyOrigin] = useState<{ dx: number; dy: number; sx: number; sy: number } | null>(null);
+  // D373：配图查看器接管——工具条位移、图片盒位移/缩放（首帧对齐原视口矩形，再过渡到编辑布局）
+  const [barFly, setBarFly] = useState<{ dx: number; dy: number } | null>(null);
+  const [imgFly, setImgFly] = useState<{ dx: number; dy: number; sx: number; sy: number } | null>(null);
   // 段控滑移指示条（D347：一次性落位 + playBoxXFlip 盒形合成器 FLIP，静息态保留真实宽度与 scaleX(1)）
   const segRef = useRef<HTMLDivElement>(null);
   const indRef = useRef<HTMLDivElement>(null);
@@ -205,6 +211,7 @@ export default function OcclusionEditor({ image, onAISuggest, origin, onClose, o
   const idRef = useRef(0);
   const layerRef = useDialogA11y<HTMLDivElement>(onClose, { escape: false });
   const stageRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const imgBoxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<Drag | null>(null);
@@ -227,6 +234,7 @@ export default function OcclusionEditor({ image, onAISuggest, origin, onClose, o
 
   // FLIP 承接：从阅读器图片原位置飞入（无 origin 时原地淡入）
   useLayoutEffect(() => {
+    if (viewer) return; // D373：配图查看器走下方专门的接管路径
     const el = stageRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
@@ -244,6 +252,48 @@ export default function OcclusionEditor({ image, onAISuggest, origin, onClose, o
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // D373：工具条从图片浏览界面的原位置出发（首帧即对齐，随后与图片同速左移）
+  useLayoutEffect(() => {
+    if (!viewer) return;
+    const bar = toolbarRef.current;
+    if (!bar) return;
+    const r = bar.getBoundingClientRect();
+    if (r.width < 8 || r.height < 8) return;
+    setBarFly({
+      dx: viewer.bar.x + viewer.bar.width / 2 - (r.left + r.width / 2),
+      dy: viewer.bar.y + viewer.bar.height / 2 - (r.top + r.height / 2)
+    });
+  }, [viewer]);
+
+  // D373：图片盒尺寸就绪后用 FLIP 对齐原图片矩形；真实图片定位完成前由快照层占位，避免闪帧
+  useLayoutEffect(() => {
+    if (!viewer || entered) return;
+    const box = imgBoxRef.current;
+    if (!box || fitBox.w < 8 || fitBox.h < 8) return;
+    const r = box.getBoundingClientRect();
+    if (r.width < 8 || r.height < 8) return;
+    setImgFly({
+      dx: viewer.image.x + viewer.image.width / 2 - (r.left + r.width / 2),
+      dy: viewer.image.y + viewer.image.height / 2 - (r.top + r.height / 2),
+      sx: Math.max(0.05, viewer.image.width / r.width),
+      sy: Math.max(0.05, viewer.image.height / r.height)
+    });
+  }, [viewer, fitBox.w, fitBox.h, entered]);
+
+  // D373：工具条与图片都对齐后再放行（下一帧移除内联 transform，由 CSS 过渡完成左移）
+  useLayoutEffect(() => {
+    if (!viewer || entered || !barFly || !imgFly) return;
+    const raf = requestAnimationFrame(() => setEntered(true));
+    return () => cancelAnimationFrame(raf);
+  }, [viewer, entered, barFly, imgFly]);
+
+  // 兜底：图片迟迟未完成测量时不把界面锁在接管首帧（宁可直接落位，也不留下不可用状态）
+  useEffect(() => {
+    if (!viewer || entered) return;
+    const t = window.setTimeout(() => setEntered(true), 600);
+    return () => window.clearTimeout(t);
+  }, [viewer, entered]);
 
   // 段控指示条定位与静默重对齐：
   // - 首次挂载同步落位（prev = null，不播动画）；
@@ -822,7 +872,7 @@ export default function OcclusionEditor({ image, onAISuggest, origin, onClose, o
   return (
     <div
       ref={layerRef}
-      className={`occlusion-editor-layer${entered ? " occlusion-editor-in" : ""}`}
+      className={`occlusion-editor-layer${entered ? " occlusion-editor-in" : ""}${viewer ? " occlusion-editor-from-viewer" : ""}`}
       role="dialog"
       aria-modal="true"
       aria-label={T("图片挖空编辑器")}
@@ -830,8 +880,30 @@ export default function OcclusionEditor({ image, onAISuggest, origin, onClose, o
       {...backdrop}
     >
       <div className="occlusion-editor-main">
+        {viewer && !imgFly && (
+          <img
+            className="occlusion-editor-handoff-img"
+            src={viewer.src}
+            alt=""
+            aria-hidden="true"
+            style={{
+              left: `${viewer.image.x}px`,
+              top: `${viewer.image.y}px`,
+              width: `${viewer.image.width}px`,
+              height: `${viewer.image.height}px`
+            }}
+          />
+        )}
         {/* R1：单行紧凑工具条——随主区在流内定位（与右栏无覆盖可能），无提示文案 */}
-        <div className="occlusion-editor-toolbar image-overlay-toolbar" role="toolbar" aria-label={T("挖空编辑工具")}>
+        <div
+          ref={toolbarRef}
+          className="occlusion-editor-toolbar image-overlay-toolbar"
+          role="toolbar"
+          aria-label={T("挖空编辑工具")}
+          style={!entered && viewer && barFly
+            ? { transform: `translate(${barFly.dx}px, ${barFly.dy}px)`, transition: "none" }
+            : undefined}
+        >
           <div className={`occl-seg${cropMode ? " cropping" : ""}`} role="tablist" aria-label={T("遮罩形状")} ref={segRef}>
             <div className="occl-seg-ind" ref={indRef} />
             {TOOLS.map((t) => (
@@ -851,7 +923,7 @@ export default function OcclusionEditor({ image, onAISuggest, origin, onClose, o
           </div>
           <button
             type="button"
-            className={`btn btn-outline btn-sm${cropMode ? " occl-crop-active" : ""}`}
+            className={`btn btn-outline btn-sm btn-accent-reveal${cropMode ? " occl-crop-active" : ""}`}
             aria-pressed={cropMode}
             data-testid="occl-crop"
             disabled={aiBusy || saving}
@@ -882,7 +954,7 @@ export default function OcclusionEditor({ image, onAISuggest, origin, onClose, o
               {onAISuggest && (
                 <button
                   type="button"
-                  className="btn btn-outline btn-sm"
+                  className="btn btn-outline btn-sm btn-accent-reveal"
                   disabled={aiBusy || saving || cropMode}
                   data-testid="occl-ai"
                   title={T("AI 识别适合挖空的区域，导入为可编辑遮罩建议")}
@@ -891,12 +963,12 @@ export default function OcclusionEditor({ image, onAISuggest, origin, onClose, o
                   {aiBusy ? <><span className="occl-spin" />{T("AI 识别中…")}</> : T("AI 挖空")}
                 </button>
               )}
-              <button type="button" className="btn btn-outline btn-sm" disabled={undoLen === 0} data-testid="occl-undo" onClick={undo}>
+              <button type="button" className="btn btn-outline btn-sm btn-accent-reveal" disabled={undoLen === 0} data-testid="occl-undo" onClick={undo}>
                 {T("撤销")}
               </button>
               <button
                 type="button"
-                className="btn btn-outline btn-sm btn-danger"
+                className="btn btn-outline btn-sm btn-danger-reveal"
                 disabled={masks.length === 0}
                 data-testid="occl-clear"
                 onClick={() => {
@@ -929,7 +1001,17 @@ export default function OcclusionEditor({ image, onAISuggest, origin, onClose, o
             opacity: 0.35
           } : undefined}
         >
-          <div className="occlusion-editor-imgbox" ref={imgBoxRef}>
+          <div
+            className="occlusion-editor-imgbox"
+            ref={imgBoxRef}
+            style={viewer && !entered
+              ? imgFly ? {
+                  transform: `translate(${imgFly.dx}px, ${imgFly.dy}px) scale(${imgFly.sx}, ${imgFly.sy})`,
+                  transformOrigin: "center",
+                  transition: "none"
+                } : { opacity: 0, transition: "none" }
+              : undefined}
+          >
             <img
               src={imgUrl}
               alt={image.alt || ""}
@@ -1037,11 +1119,19 @@ export default function OcclusionEditor({ image, onAISuggest, origin, onClose, o
               />
             ))}
           </div>
-          {image.alt && <p className="image-focus-caption">{image.alt}</p>}
+          {image.alt && (
+            <p className="image-focus-caption" style={viewer && !entered ? { opacity: 0 } : undefined}>
+              {image.alt}
+            </p>
+          )}
         </div>
       </div>
 
-      <aside className="occlusion-editor-rail" aria-label={T("遮罩区域列表")}>
+      <aside
+        className="occlusion-editor-rail"
+        aria-label={T("遮罩区域列表")}
+        style={!entered && viewer ? { transform: "translateX(calc(100% + var(--sp-4)))", opacity: 0 } : undefined}
+      >
         <div className="occlusion-editor-rail-label">{T("制卡模式")}</div>
         <div className="occlusion-editor-modes">
           <button

@@ -4,7 +4,7 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import katex from "katex";
 import { useT } from "../../lib/i18n";
-import { blockToMarkdown, groundBlock, parseUIBlock, type UIBlock, type UIKind } from "../../lib/genui/spec";
+import { blockToMarkdown, groundBlock, parseImageGallery, parseUIBlock, type ImageBlock, type UIBlock, type UIKind } from "../../lib/genui/spec";
 import { copyBlock, copyText } from "../../lib/genui/clipboard";
 import { useGenUIActions } from "./GenUIContext";
 import {
@@ -16,6 +16,8 @@ import {
   FormulaView,
   GlossaryView,
   HtmlSandboxView,
+  ImageGalleryView,
+  ImageView,
   PronounceView,
   QuizView,
   ScaleView,
@@ -40,7 +42,8 @@ const KIND_LABEL: Record<UIKind, string> = {
   scale: "量级",
   examples: "例子",
   breakdown: "句子拆解",
-  html: "交互演示"
+  html: "交互演示",
+  image: "配图"
 };
 
 function renderFormulaHtml(b: UIBlock): string | undefined {
@@ -52,7 +55,7 @@ function renderFormulaHtml(b: UIBlock): string | undefined {
   }
 }
 
-function BlockView({ block }: { block: UIBlock }): ReactNode {
+function BlockView({ block }: { block: Exclude<UIBlock, { type: "image" }> }): ReactNode {
   switch (block.type) {
     case "formula":
       return <FormulaView block={block} />;
@@ -88,11 +91,17 @@ function BlockView({ block }: { block: UIBlock }): ReactNode {
 export default function GenUIBlock({ source }: { source: string }) {
   const T = useT();
   const actions = useGenUIActions();
+  const gallery = useMemo(() => parseImageGallery(source), [source]);
   const parsed = useMemo(() => parseUIBlock(source), [source]);
   const [copied, setCopied] = useState<"" | "rich" | "md">("");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const full = actions.surface === "panel";
 
+  if (gallery) {
+    const blocks = gallery.map((b) => groundBlock(b, actions.ground, actions)).filter((b): b is ImageBlock => b?.type === "image");
+    if (!blocks.length) return null;
+    return blocks.length === 1 ? <ImageView block={blocks[0]} label={T(KIND_LABEL.image)} /> : <ImageGalleryView blocks={blocks} label={T(KIND_LABEL.image)} />;
+  }
   if (!parsed.ok) {
     return (
       <div className="nui nui-invalid" data-nui-error={parsed.error}>
@@ -104,8 +113,9 @@ export default function GenUIBlock({ source }: { source: string }) {
     );
   }
   // D300：发音 / 术语词条须出现在本次材料里（防弱模型照抄提示词示范）；一条不剩则整块不展示
-  const block = groundBlock(parsed.block, actions.ground);
+  const block = groundBlock(parsed.block, actions.ground, actions);
   if (!block) return null;
+  if (block.type === "image") return <ImageView block={block} label={T(KIND_LABEL.image)} />;
   const md = blockToMarkdown(block);
   const flash = (k: "rich" | "md") => {
     setCopied(k);

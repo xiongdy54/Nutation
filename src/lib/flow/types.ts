@@ -26,6 +26,9 @@ export interface FlowEnv {
   /** 未平移、未预留时的文本版心 */
   textLeft: number;
   textRight: number;
+  /** 正文能否在被预留挤窄后重排（EPUB/自适应宽度 PDF＝true；数值缩放的 PDF 页宽固定＝false，
+   *  预留只会把页面裁掉并留出空白）。缺省 true。 */
+  canReserve?: boolean;
 }
 
 export interface FlowPlan {

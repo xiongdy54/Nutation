@@ -48,7 +48,7 @@ export interface ReaderImageRef {
 }
 
 /** D297："auto"＝跟随应用明暗（只出现在存储层；resolveAppearance 输出与内核/adapter 永远拿到具体主题） */
-export type ReaderTheme = "auto" | "paper" | "sepia" | "dark" | "custom";
+export type ReaderTheme = "auto" | "paper" | "sepia" | "forestNight" | "dark" | "custom";
 
 /** 图片定位查询（v35）：按 alt/周边文字在正文中找回原图 */
 export interface ImageLocateQuery {
@@ -311,7 +311,7 @@ export interface ReaderKernel {
   restoreViewPoint?(point: { pageIndex: number; x: number; y: number }): boolean;
   /**
    * 当前**生效**缩放百分比（v49.181 / D351，可选能力，仅 PDF）：`appearance.zoom` 为
-   * page-width/page-fit 时按 pdf.js 的 currentScale 折算，供 Ctrl+滚轮从 fit 模式平滑接续。
+   * page-width/page-fit 时用共同显示页宽除以首页原始宽度，供快捷键和手势接续缩放（D358）。
    * 未就绪 / 引擎无此概念时返回 null（调用方按 100% 起步）。
    */
   getZoomPercent?(): number | null;

@@ -297,7 +297,8 @@ function ReaderThemeDropdown({
   const builtIn: { key: ReaderAppearance["theme"]; label: string }[] = [
     { key: "auto", label: T("跟随应用") },
     { key: "paper", label: T("纸白") },
-    { key: "sepia", label: T("羊皮") },
+    { key: "sepia", label: T("雨林日") },
+    { key: "forestNight", label: T("雨林夜") },
     { key: "dark", label: T("暗夜") },
     { key: "custom", label: T("自定义") }
   ];
@@ -1146,13 +1147,15 @@ export default function Reader({
     if (!engineMode || !Number.isFinite(steps) || steps === 0) return;
     const cur = readerSettingsRef.current;
     const raw = cur.appearance.zoom;
-    // PDF 的 fit 模式先按 pdf.js 当前 scale 折算成百分比，再从这一档继续放大/缩小
+    // PDF 的自适应档按当前共同页宽折算为百分比，再从这一档继续放大/缩小。
     const base = typeof raw === "number"
       ? raw
       : engineKind === "pdf"
         ? kernelRef.current?.getZoomPercent?.() ?? 100
         : 100;
     const next = stepZoomPercent(base, steps);
+    // 自适应可能比数值档范围更宽；超限方向保持当前档，避免放大操作反而缩小。
+    if (typeof raw !== "number" && (next - base) * steps <= 0) return;
     if (typeof raw === "number" && next === raw) return;
     const nextSettings = { ...cur, appearance: { ...cur.appearance, zoom: next } };
     const now = Date.now();
@@ -2966,6 +2969,7 @@ export default function Reader({
               <StructureFlowHost
                 kernel={lensKernel}
                 engineKind={engineKind}
+                canReserve={!(engineKind === "pdf" && typeof readerSettings.appearance.zoom === "number")}
                 documentId={lensDocId}
                 title={lensTitle}
                 open={lensOpen && lensSupported}
@@ -3069,6 +3073,7 @@ export default function Reader({
         <OcclusionEditor
           image={occlEditor.image}
           origin={occlEditor.origin}
+          viewer={occlEditor.viewer}
           onAISuggest={runOcclusionSuggest}
           onClose={closeOcclusionEditor}
           onSubmit={submitOcclusionEditor}

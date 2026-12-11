@@ -155,6 +155,12 @@ export function extractClozeAnswers(text: string, ords: number[]): string[] {
   return ords.map((o) => extractClozeAnswer(text, o));
 }
 
+export function formatClozeAnswers(text: string, ords: number[]): string {
+  const answers = extractClozeAnswers(text, ords);
+  const numbers = "①②③④⑤⑥⑦⑧⑨⑩";
+  return answers.length > 1 ? answers.map((answer, i) => `${numbers[i] ?? "·"} ${answer}`).join("　") : answers[0] ?? "";
+}
+
 /**
  * v30（D27）一卡多空的形态落地：
  * - together（缺省）：单卡同答，clozeOrds 留空（渲染端约定：空=遮全部 ord，且随编辑后的实际文本走）；
@@ -1236,7 +1242,7 @@ export const cardGenerator: {
       langLine +
       [`【选中文本】\n${sourceText}`, ...explainContextBlocks(sourceText, context), question ? `【用户追问】${question}` : "请解释这段文字。"].join("\n\n") +
       // D299：无组件时为空串——提示词与既有基线逐字一致
-      presentationAppendix(opts?.presentation?.kinds ?? [], { catalog: opts?.presentation?.catalog ?? false });
+      presentationAppendix(opts?.presentation?.kinds ?? [], opts?.presentation);
     return aiGateway.chat(
       [
         { role: "system", content: sys },
@@ -1837,9 +1843,11 @@ export function buildSourceRef(
  * v34（M12）：siblingKey=调用点显式同源键（翻转对/单词四卡/对比动作）；sourceText=本次制卡源文本
  * （短材料锚点键的长度门控输入）；缺省时由 contextRef+sourceText 推导，per-blank 拆卡自动继承同键。
  */
+export type CardImageAttachment = { placement: "front" | "back"; markdown: string };
+
 export async function createAcceptedCard(
   d: CardDraft,
-  ctx: { sourceTitle?: string | null; /** D121 §1.3：书籍作者（非空才写入 sourceRef.author） */ sourceAuthor?: string | null; contextRef?: CardRecord["contextRef"]; dictJson?: unknown; siblingKey?: string | null; sourceText?: string | null; genBatchId?: string | null } = {}
+  ctx: { sourceTitle?: string | null; /** D121 §1.3：书籍作者（非空才写入 sourceRef.author） */ sourceAuthor?: string | null; contextRef?: CardRecord["contextRef"]; dictJson?: unknown; siblingKey?: string | null; sourceText?: string | null; genBatchId?: string | null; attachment?: CardImageAttachment } = {}
 ): Promise<string[]> {
   const expanded = expandClozeDraft(d);
   const siblingKey = siblingKeyFor({
@@ -1915,11 +1923,24 @@ export async function createAcceptedCard(
       knowledgePointId: card.knowledgePointId,
       tags: card.tags
     });
+    const attachment = ctx.attachment;
+    if (attachment?.placement === "front") {
+      card.frontMarkdown = [card.frontMarkdown || cloze, attachment.markdown].filter(Boolean).join("\n\n");
+      card.noteText = card.frontMarkdown;
+    } else if (attachment?.placement === "back") {
+      // An image alone would suppress the reviewer's implicit cloze answers.
+      const front = card.frontMarkdown || cloze;
+      const parsed = card.cardType === "cloze" && !card.backMarkdown.trim() ? parseCloze(front) : null;
+      const back = parsed
+        ? formatClozeAnswers(front, parsed.renderDetail(card.clozeOrds.length ? card.clozeOrds : parsed.ords).maskedOrds)
+        : card.backMarkdown;
+      card.backMarkdown = [back, attachment.markdown].filter(Boolean).join("\n\n");
+    }
     const created = await cardsApi.create(card);
     ids.push(created.id);
     // D276（审计 #56）：lint 问题一次批量写（原逐条 addIssue = N 次 checkpoint）；载荷与顺序原样
     await cardsApi.addIssues(issues.map((issue) => ({ cardId: created.id, ...issue, source: "lint" })));
-    const similar = await similaritySearch.findSimilar(card.frontMarkdown || cloze, 2);
+    const similar = await similaritySearch.findSimilar(dd.front || cloze, 2);
     if (similar.length > 0) {
       await cardsApi.addIssue({
         cardId: created.id,

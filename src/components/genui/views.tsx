@@ -4,9 +4,10 @@
 // 新增组件：spec.ts 加类型+校验+blockToMarkdown → clipboard.ts 加 blockToHtml → 这里加视图 → GenUIBlock 分支 →
 // prompt.ts 加示例与适用场景 → decisions/specs.ts 加选项与本地规则（见设计稿 §4）。
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import katex from "katex";
 import DOMPurify from "dompurify";
-import { useT } from "../../lib/i18n";
+import { getLocale, useT } from "../../lib/i18n";
 import {
   QUIZ_LETTERS,
   fmtSci,
@@ -18,6 +19,7 @@ import {
   type FormulaBlock,
   type GlossaryBlock,
   type HtmlBlock,
+  type ImageBlock,
   type PronounceBlock,
   type QuizBlock,
   type ScaleBlock,
@@ -27,7 +29,10 @@ import {
   type TreeNode
 } from "../../lib/genui/spec";
 import { speakForeign } from "../../lib/genui/speak";
+import type { ImageResolveInput, ImageResolveResult } from "../../lib/genui/imageAPI";
+import ImageLightbox, { type ImageLightboxHandle } from "../ImageLightbox";
 import { IconVolume } from "../icons";
+import { useGenUIActions } from "./GenUIContext";
 
 const KATEX_PURIFY = { USE_PROFILES: { html: true, svg: true, mathMl: true } };
 
@@ -431,6 +436,200 @@ export function BreakdownView({ block }: { block: BreakdownBlock }) {
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+export function ImageView({ block, label }: { block: ImageBlock; label: string }) {
+  const { surface } = useGenUIActions();
+  const { subject, kind, alias, view } = block;
+  const locale = getLocale();
+  const lang = locale === "zh-CN" ? "zh" : locale;
+  const cacheOnly = surface !== "panel";
+  const input = { subject, kind, alias, view, lang, cacheOnly };
+  return <ResolvedImageView key={JSON.stringify(input)} block={block} label={label} input={input} />;
+}
+
+/** 单张配图的解析状态（单图与并排行的每一格共用） */
+function useImageResolve(input: ImageResolveInput) {
+  const [resolved, setResolved] = useState<ImageResolveResult | null>();
+  const [searchOpen, setSearchOpen] = useState(false);
+  const live = useRef(false);
+  const { subject, kind, alias, view, lang, cacheOnly } = input;
+  const panel = !cacheOnly;
+
+  useEffect(() => {
+    live.current = true;
+    let active = true;
+    const request = window.genuiImageAPI?.resolve({ subject, kind, alias, view, lang, cacheOnly });
+    if (request) void request.then((result) => { if (active) setResolved(result); }, () => { if (active) setResolved(null); });
+    else setResolved(null);
+    return () => {
+      active = false;
+      live.current = false;
+    };
+  }, [subject, kind, alias, view, lang, cacheOnly]);
+
+  const search = resolved?.state === "search";
+  const src = resolved?.state !== "none" && resolved?.src && /^nuiimg:\/\/g\/[a-f0-9]{64}\.(jpg|png|webp)$/.test(resolved.src) ? resolved.src : null;
+  const searchToken = search ? resolved.searchToken : undefined;
+  const showSearchButton = !!(panel && search && !searchOpen && (src || searchToken));
+  const showImage = !!src && !showSearchButton;
+  const pending = resolved === undefined || (search && searchOpen && !src);
+  const visible = panel ? pending || showImage || showSearchButton : showImage;
+
+  const openSearch = async () => {
+    setSearchOpen(true);
+    if (src || !searchToken) return;
+    try {
+      const result = await window.genuiImageAPI?.resolve({ searchToken });
+      if (live.current) setResolved(result?.src ? result : null);
+    } catch {
+      if (live.current) setResolved(null);
+    }
+  };
+  return { resolved, setResolved, panel, search, src, showSearchButton, showImage, pending, visible, openSearch };
+}
+type ImageResolveState = ReturnType<typeof useImageResolve>;
+
+/** 复制图片本身（统一转 PNG：各类应用都能直接粘贴） */
+async function copyImage(src: string): Promise<boolean> {
+  try {
+    const dataUrl = (await window.genuiImageAPI?.dataUrl(src)) ?? null;
+    if (!dataUrl || typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) return false;
+    const img = new Image();
+    img.src = dataUrl;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    canvas.getContext("2d")?.drawImage(img, 0, 0);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!blob) return false;
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 原图查看 + 针对这一张的操作：复制图片 / 制卡（图片放进手动制卡的题面） */
+function ImageViewer({ block, resolved, src, onClose }: { block: ImageBlock; resolved: ImageResolveResult; src: string; onClose: () => void }) {
+  const T = useT();
+  const actions = useGenUIActions();
+  const [notice, setNotice] = useState<"copied" | "error" | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [occluding, setOccluding] = useState(false);
+  const lightboxRef = useRef<ImageLightboxHandle>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const flash = (value: "copied" | "error") => {
+    setNotice(value);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setNotice(null), 1600);
+  };
+  const tools = <>
+    <button type="button" className="btn btn-outline btn-sm btn-accent-reveal" onClick={() => void copyImage(src).then((ok) => flash(ok ? "copied" : "error"))}>
+      {notice === "copied" ? T("已复制") : T("复制图片")}
+    </button>
+    {actions.insertImageToCard && <button type="button" className="btn btn-outline btn-sm btn-accent-reveal" disabled={saving || occluding} onClick={() => {
+      setSaving(true);
+      void actions.insertImageToCard!(block, resolved).then(onClose, () => {
+        setSaving(false);
+        flash("error");
+      });
+    }}>{T("插入制卡")}</button>}
+    {actions.occludeImage && <button type="button" className="btn btn-outline btn-sm btn-accent-reveal" disabled={saving || occluding} onClick={() => {
+      setOccluding(true);
+      const viewer = lightboxRef.current?.captureViewerRects() ?? undefined;
+      void actions.occludeImage!(block, resolved, viewer).then(onClose, () => {
+        setOccluding(false);
+        flash("error");
+      });
+    }}>{T("图片挖空")}</button>}
+    {notice === "error" && <span className="nui-note" role="status">{T("操作失败")}</span>}
+  </>;
+  return createPortal(<ImageLightbox ref={lightboxRef} assetPath={src} rects={[]} cardOrd={0} title={block.subject} actions={tools} onClose={onClose} />, document.body);
+}
+
+/** 一张配图：图片（点开原图）+ 图下一行小字（对象名 · 出处） */
+function ImageTile({ block, state, onRatio }: { block: ImageBlock; state: ImageResolveState; onRatio?: (ratio: number) => void }) {
+  const T = useT();
+  const [open, setOpen] = useState(false);
+  const { pending, showSearchButton, showImage, src, panel, openSearch, setResolved, resolved, search } = state;
+  const credit = resolved?.credit;
+  const sourceUrl = panel && credit?.sourceUrl && /^https?:\/\//i.test(credit.sourceUrl) ? credit.sourceUrl : undefined;
+  const img = src && <img className="nui-img" src={src} alt={block.subject}
+    onLoad={(e) => e.currentTarget.naturalHeight && onRatio?.(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)}
+    onError={() => setResolved(null)} />;
+  return <>
+    {pending && <div className="nui-img-placeholder nui-note" role="status">{T("正在获取配图…")}</div>}
+    {showSearchButton && <button type="button" className="nui-tool" onClick={() => void openSearch()}>{T("找到一张搜索结果（未核实）· 点开查看")}</button>}
+    {showImage && src && <>
+      {panel ? <button type="button" className="nui-img-open" aria-label={T("原图查看")} onClick={() => setOpen(true)}>{img}</button> : img}
+      <figcaption className="nui-img-cap">
+        <span className="nui-img-name">{block.caption || block.subject}</span>
+        {(search || credit) && <span className="nui-img-src">
+          {search && T("搜索结果，未核实")}
+          {credit && <>
+            {credit.author && `${credit.author} · `}
+            {sourceUrl ? <a href={sourceUrl} onClick={(event) => {
+              event.preventDefault();
+              void window.windowAPI?.openExternal(sourceUrl);
+            }}>{credit.source}</a> : credit.source}
+          </>}
+        </span>}
+      </figcaption>
+      {open && resolved && <ImageViewer block={block} resolved={resolved} src={src} onClose={() => setOpen(false)} />}
+    </>}
+  </>;
+}
+
+function ResolvedImageView({ block, input }: { block: ImageBlock; label: string; input: ImageResolveInput }) {
+  const state = useImageResolve(input);
+  if (!state.visible) return null;
+  return (
+    <figure className={`nui nui--image${state.panel ? "" : " nui-compact"}`} data-nui-type="image">
+      <ImageTile block={block} state={state} />
+    </figure>
+  );
+}
+
+/** 并排行的一格：宽度按图片宽高比分配（flex-grow＝宽高比），整行因此等高 */
+function RowTile({ block, input, onVisible }: { block: ImageBlock; input: ImageResolveInput; onVisible: (ratio: number | null) => void }) {
+  const state = useImageResolve(input);
+  const [ratio, setRatio] = useState(0.8);
+  const report = useRef(onVisible);
+  report.current = onVisible;
+  useEffect(() => { report.current(state.visible ? ratio : null); }, [state.visible, ratio]);
+  if (!state.visible) return null;
+  return (
+    <figure className="nui-row-tile" style={{ flexGrow: ratio, flexBasis: 0 }}>
+      <ImageTile block={block} state={state} onRatio={setRatio} />
+    </figure>
+  );
+}
+
+/**
+ * 同一处的多张配图：一行等高并排、无外框，各自带图下小字；点任一张进入原图查看，在那里复制 / 制卡。
+ * 行高封顶（--row-h）：几张竖图并排时不撑满整行，居中收窄。
+ */
+export function ImageGalleryView({ blocks }: { blocks: ImageBlock[]; label: string }) {
+  const { surface } = useGenUIActions();
+  const locale = getLocale();
+  const lang = locale === "zh-CN" ? "zh" : locale;
+  const cacheOnly = surface !== "panel";
+  const [ratios, setRatios] = useState<Record<number, number | null>>({});
+  const live = blocks.map((_, i) => ratios[i] === undefined ? 0.8 : ratios[i]).filter((r): r is number => r !== null);
+  const sum = live.reduce((a, b) => a + b, 0);
+  return (
+    <div className={`nui-imgrow${cacheOnly ? " nui-compact" : ""}`} data-nui-type="image" hidden={!live.length}
+      style={{ ["--ratio-sum" as string]: sum, ["--tiles" as string]: live.length }}>
+      {blocks.map((block, i) => {
+        const input = { subject: block.subject, kind: block.kind, alias: block.alias, view: block.view, lang, cacheOnly };
+        return <RowTile key={JSON.stringify(input)} block={block} input={input}
+          onVisible={(r) => setRatios((prev) => prev[i] === r ? prev : { ...prev, [i]: r })} />;
+      })}
     </div>
   );
 }
