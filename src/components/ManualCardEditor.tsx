@@ -67,6 +67,7 @@ interface PrecheckHit {
     生成链的流式落点（全量覆盖背面，逐 delta 调用）。 */
 export interface ManualFormHandle {
   setFrontValue: (text: string) => void;
+  appendToFront: (markdown: string) => void;
   setBackValue: (text: string) => void;
 }
 
@@ -191,6 +192,10 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
       setFrontValue: (text: string) => {
         pendingFrontCaret.current = true;
         setFront(text);
+      },
+      appendToFront: (markdown: string) => {
+        pendingFrontCaret.current = true;
+        setFront((current) => [current.trimEnd(), markdown].filter(Boolean).join("\n\n"));
       },
       // v48.101（D146）：「带入 AI 回答」生成链的流式落点——全量覆盖背面（逐 delta 调用），不动光标
       setBackValue: (text: string) => {

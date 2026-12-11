@@ -52,6 +52,9 @@ export function publishWorkbenchState(s: WorkbenchState): void {
 export interface DockShiftHost {
   capture: () => ReadonlyArray<ShiftTarget | null | undefined>;
   beforeToggle?: () => void;
+  /** 布局已落到终态、FLIP 量终点之前同步调用：宿主在此把自身随宽度变化的让位（如随文结构平移）
+   *  一次落定，使其并入同一次 FLIP，而不是等 ResizeObserver 落定后再补一段位移。 */
+  afterToggle?: () => void;
 }
 
 interface PendingDockSnap {
@@ -182,6 +185,7 @@ function applyOpen(onCommit: (() => void) | undefined, animate: boolean): void {
   }
   applied = true;
   onCommit?.();
+  if (shouldAnim) for (const host of dockHosts) host.afterToggle?.();
   consumePendingSnap(shouldAnim);
 }
 
@@ -212,6 +216,7 @@ function applyClose(onCommit: (() => void) | undefined, animate: boolean): void 
   }
   applied = false;
   onCommit?.();
+  if (shouldAnim) for (const host of dockHosts) host.afterToggle?.();
   consumePendingSnap(shouldAnim);
 }
 

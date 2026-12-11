@@ -51,6 +51,29 @@ export interface HtmlBlock {
   height?: number;
 }
 
+const IMAGE_KINDS = ["person", "taxon", "anatomy", "structure", "work", "artifact", "building", "place", "chemical", "astronomy", "flag", "document", "object", "event"] as const;
+const IMAGE_VIEWS = ["schematic", "section", "plan", "portrait", "structure", "map", "interior"] as const;
+export type ImageKind = typeof IMAGE_KINDS[number];
+export type ImageViewKind = typeof IMAGE_VIEWS[number];
+export interface ImageBlock {
+  type: "image";
+  title?: string;
+  subject: string;
+  kind: ImageKind;
+  alias?: string;
+  view?: ImageViewKind;
+  caption?: string;
+}
+
+export interface ImageCandidate {
+  qid: string;
+  name: string;
+  kind: ImageKind;
+  alias?: string;
+  has: { atlas: boolean; wp: boolean; ext: boolean };
+  hint: string;
+}
+
 export interface TreeNode {
   label: string;
   note?: string;
@@ -136,9 +159,10 @@ export type UIBlock =
   | ScaleBlock
   | ExamplesBlock
   | BreakdownBlock
-  | HtmlBlock;
+  | HtmlBlock
+  | ImageBlock;
 export type UIKind = UIBlock["type"];
-export const UI_KINDS: readonly UIKind[] = ["formula", "compare", "chart", "steps", "timeline", "tree", "quiz", "pronounce", "glossary", "analogy", "scale", "examples", "breakdown", "html"];
+export const UI_KINDS: readonly UIKind[] = ["formula", "compare", "chart", "steps", "timeline", "tree", "quiz", "pronounce", "glossary", "analogy", "scale", "examples", "breakdown", "html", "image"];
 
 export type ParseResult = { ok: true; block: UIBlock } | { ok: false; error: string };
 
@@ -393,12 +417,23 @@ export function parseUIBlock(source: string): ParseResult {
       const h = num(o.height);
       return { ok: true, block: { type: "html", title, html, height: h ? Math.min(900, Math.max(120, h)) : undefined } };
     }
+    case "image": {
+      if ("url" in o || "src" in o) return { ok: false, error: "image 不接受 URL 字段" };
+      const subject = typeof o.subject === "string" ? o.subject.trim() : "";
+      if (!subject) return { ok: false, error: "image 缺少 subject" };
+      if (/[〈〉]/.test(subject)) return { ok: false, error: "image.subject 不接受占位符" };
+      if (/:\/\/|www\.|^\/|^data:/i.test(subject)) return { ok: false, error: "image.subject 不接受 URL" };
+      const kind = IMAGE_KINDS.find((k) => k === o.kind) ?? "object";
+      const view = IMAGE_VIEWS.find((v) => v === o.view);
+      return { ok: true, block: { type: "image", title, subject: subject.slice(0, 60).trimEnd(), kind, alias: optStr(o.alias, 80), view, caption: optStr(o.caption, 80) } };
+    }
     default:
       return { ok: false, error: `未知组件类型：${String(o.type)}` };
   }
 }
 
 const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n+/g, " ");
+const imageMarkdownText = (s: string) => s.replace(/[\r\n]+/g, " ").replace(/[\\`*_\[\]<>~&]/g, "\\$&");
 
 /** 组件 → Markdown（复制纯文本 / 插入制卡面板 / 就此制卡的材料）。Milkdown 与 Anki 均可直接接收 */
 export function blockToMarkdown(b: UIBlock): string {
@@ -453,7 +488,27 @@ export function blockToMarkdown(b: UIBlock): string {
       return `${head}> ${b.sentence.replace(/\n+/g, " ")}\n\n${b.parts.map((p) => `- **${p.role}**：${p.text}${p.note ? ` —— ${p.note}` : ""}`).join("\n")}`;
     case "html":
       return `${head}\`\`\`html\n${b.html}\n\`\`\``;
+    case "image":
+      return `［配图：${imageMarkdownText(b.subject)}］`;
   }
+}
+
+/** 运行时图片 Markdown；缓存 URL 仅用于「复制 Markdown」，不得作为模型输入。 */
+export function imageBlockToMarkdown(
+  block: ImageBlock,
+  resolved?: { src?: string; credit?: { author?: string; source: string; sourceUrl?: string } } | null,
+  assetPath?: string
+): string {
+  const { author, source } = resolved?.credit ?? {};
+  const src = resolved?.src;
+  const localAsset = assetPath && /^bookasset:\/\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}$/.test(assetPath)
+    ? assetPath
+    : undefined;
+  const cachedImage = src && /^nuiimg:\/\/g\/[a-f0-9]{64}\.(jpg|png|webp)$/.test(src) ? src : undefined;
+  const path = localAsset ?? cachedImage;
+  if (!path) return blockToMarkdown(block) + (source ? `（来源：${imageMarkdownText(source)}）` : "");
+  const credit = [author, source].filter((name): name is string => !!name).map(imageMarkdownText).join(" · ");
+  return `![${imageMarkdownText(block.subject)}](${path})${credit ? `\n\n${credit}` : ""}`;
 }
 
 /** 渲染容错（D299 第四轮，实机 DeepSeek-V4.1-Flash）：弱模型常把组件写进 ```json / ```js / 无语言代码块，
@@ -492,6 +547,148 @@ export function normalizeComponentFences(markdown: string): string {
   return out.join("\n");
 }
 
+// ---------- 配图落位（确定性兜底） ----------
+// 提示词只要求「插在它所说明的段落之后」，弱模型经常做不到（实机：肖像总落在回答最底部）。
+// 这里在渲染前做一次确定性重排，不依赖模型自觉：每张配图移到「讲它的那段」之前（分别解释多个概念时各配各的位置），
+// 同一处的多张合成一行。只按空行分段，不改写任何非 image 围栏。
+
+/** 从围栏块体解析出 image 块（非 image / 解析失败 → null） */
+function imageOf(body: string): ImageBlock | null {
+  const t = body.trim();
+  if (!t.startsWith("{")) return null;
+  const r = parseUIBlock(t);
+  return r.ok && r.block.type === "image" ? r.block : null;
+}
+
+/** 回答里是否已出现「标题行」（`#` / `**加粗**` 独占一行的短行）——肖像要插在它之后 */
+function isHeadingLine(line: string): boolean {
+  const t = line.trim();
+  return /^#{1,6}\s+\S/.test(t) || /^\*\*[^*]{1,60}\*\*[：:]?$/.test(t);
+}
+
+/**
+ * 配图落位：把 ```nui image 围栏移动到更合适的位置。
+ * 以「空行」为段落边界切分；只移动独立成段的 image 围栏，与正文混排的保持原样，避免破坏结构。
+ */
+export function placeImages(markdown: string): string {
+  const src = String(markdown ?? "");
+  if (!src.includes("```nui")) return src;
+  const lines = src.split("\n");
+
+  // 1) 按空行切段（围栏内部不切）
+  type Seg = { fence: ImageBlock | null; lines: string[] };
+  const segs: Seg[] = [];
+  let cur: string[] = [];
+  let inFence = false;
+  const flush = () => {
+    // 去掉段尾空行再入列
+    while (cur.length && !cur[cur.length - 1].trim()) cur.pop();
+    if (cur.length) {
+      segs.push({ fence: null, lines: cur });
+      cur = [];
+    }
+  };
+  for (const line of lines) {
+    const t = line.trim();
+    if (t.startsWith("```")) inFence = !inFence;
+    if (!inFence && !t && !cur.length) continue; // 连续空行
+    if (!inFence && !t) {
+      flush();
+      continue;
+    }
+    cur.push(line);
+    if (!inFence && t === "```") flush();
+  }
+  flush();
+  if (!segs.length) return src;
+
+  // 2) 标注 image 段（围栏段才可能是 image）
+  for (const s of segs) {
+    const first = s.lines[0]?.trim() ?? "";
+    if (!/^```\s*nui\s*$/.test(first)) continue;
+    const last = s.lines[s.lines.length - 1]?.trim() ?? "";
+    if (last !== "```") continue; // 未闭合：不参与重排
+    s.fence = imageOf(s.lines.slice(1, -1).join("\n"));
+  }
+  if (!segs.some((s) => s.fence)) return src;
+
+  // 3) 每张配图插到「讲它的那段」之前：优先找以该对象开头的段落 / 列表项 / 标题（分别解释多个概念时的落点），
+  //    其次找首次提到它的段落；标题独占的段则插在标题之后。找不到就留在原位。
+  const keysOf = (b: ImageBlock): string[] => {
+    const names = [b.subject, b.alias ?? ""];
+    for (const n of [b.subject, b.alias ?? ""]) {
+      const parts = n.split(/[·・•\s]+/).filter(Boolean);
+      if (parts.length > 1) names.push(parts[parts.length - 1]);
+    }
+    return [...new Set(names.map(foldForMatch).filter((k) => [...k].length >= 2))];
+  };
+  const leadOf = (line: string) => foldForMatch(line.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)、]\s*)*/, "").replace(/[*_「『“"（(\[]/g, "")).slice(0, 24);
+  const images = segs.filter((s) => s.fence);
+  const body = segs.filter((s) => !s.fence);
+  const before = new Map<Seg, Seg[]>();
+  const after = new Map<Seg, Seg[]>();
+  const stay: Seg[] = [];
+  for (const img of images) {
+    const keys = keysOf(img.fence!);
+    const has = (t: string) => keys.some((k) => t.includes(k));
+    const leads = (t: string) => keys.some((k) => t.startsWith(k));
+    const target =
+      body.find((s) => s.lines.some((l) => leads(leadOf(l)))) ??
+      body.find((s) => has(foldForMatch(s.lines.join("\n"))));
+    if (!target) {
+      stay.push(img);
+      continue;
+    }
+    const headingOnly = target.lines.every((l) => !l.trim() || isHeadingLine(l));
+    const bucket = headingOnly ? after : before;
+    bucket.set(target, [...(bucket.get(target) ?? []), img]);
+  }
+  const ordered: Seg[] = [];
+  for (const s of segs) {
+    if (s.fence) {
+      if (stay.includes(s)) ordered.push(s);
+      continue;
+    }
+    ordered.push(...(before.get(s) ?? []), s, ...(after.get(s) ?? []));
+  }
+
+  // 4) 同一处的多张配图（紧邻）合成一行（仅渲染用；回答原文不变），等高并排，不加外框
+  const merged: (Seg & { group?: ImageBlock[] })[] = [];
+  for (const s of ordered) {
+    const prev = merged[merged.length - 1];
+    if (s.fence && prev?.fence) {
+      const group = prev.group ?? [prev.fence];
+      if (!group.some((b) => b.subject === s.fence!.subject)) group.push(s.fence);
+      prev.group = group;
+      continue;
+    }
+    merged.push(s);
+  }
+  for (const s of merged) {
+    if (s.group && s.group.length > 1) s.lines = ["```nui", JSON.stringify({ type: GALLERY_TYPE, items: s.group.slice(0, 4) }), "```"];
+  }
+  return merged.map((s) => s.lines.join("\n")).join("\n\n");
+}
+
+/** 组图围栏（placeImages 合成，仅渲染用）的类型名 */
+export const GALLERY_TYPE = "image-gallery";
+
+/** 解析组图围栏：每项按 image 块校验；非组图 / 一项不剩 → null */
+export function parseImageGallery(source: string): ImageBlock[] | null {
+  const t = String(source ?? "").trim();
+  if (!t.startsWith("{") || !t.includes(GALLERY_TYPE)) return null;
+  try {
+    const o = JSON.parse(t) as { type?: unknown; items?: unknown };
+    if (o.type !== GALLERY_TYPE || !Array.isArray(o.items)) return null;
+    const blocks = o.items
+      .map((x) => parseUIBlock(JSON.stringify(x)))
+      .flatMap((r) => (r.ok && r.block.type === "image" ? [r.block] : []));
+    return blocks.length ? blocks : null;
+  } catch {
+    return null;
+  }
+}
+
 // ---------- D300：组件内容落地校验 ----------
 // 根因：提示词里的组件目录给的是「完整可照抄的示范」，弱模型会把示范里的词条原样抄进回答（实机：选中一段与单位毫无关系的
 // 叔本华译文，回答里却出现示范用的 Ångström 发音卡）。提示词侧已改为占位示范，这里再做确定性兜底：
@@ -515,9 +712,20 @@ export function groundingText(...parts: (string | null | undefined)[]): string {
     .join("\n");
 }
 
-/** 落地校验：发音 / 术语组件只保留出现在出处文本里的词条；一条不剩返回 null（整个组件不展示）。
- *  未提供出处（卡面、复习等已由用户确认入库的展示面）时原样返回。 */
-export function groundBlock(block: UIBlock, ground?: string): UIBlock | null {
+export interface ImageGrounding {
+  groundSource?: string;
+  imageCandidates?: readonly ImageCandidate[];
+}
+
+/** 图片只认选区与当前问题；已知候选清单时，名称和类别都必须匹配。 */
+export function groundBlock(block: UIBlock, ground?: string, { groundSource, imageCandidates }: ImageGrounding = {}): UIBlock | null {
+  if (block.type === "image") {
+    if (/[〈〉]/.test(JSON.stringify(block))) return null;
+    if (groundSource === undefined) return ground === undefined && imageCandidates === undefined ? block : null;
+    // 所指对象由 AI 结合上下文判定（可用全名指代原文里的简称 / 片段），不再要求名称字面出现或命中本地候选；
+    // 真实性由主进程按 Atlas 唯一解析兜底（解析不到唯一对象就不出图）。
+    return block.subject.trim() ? block : null;
+  }
   if (ground === undefined) return block;
   // 照抄了提示词示范的占位（〈…〉）——整块不展示
   if (/〈[^〉\n]{1,40}〉/.test(JSON.stringify(block))) return null;

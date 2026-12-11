@@ -1,4 +1,8 @@
 // LibrarySourceProvider 的本地实现（Phase 1：粘贴成书）
+import type {
+  CoverCandidateQuery, CoverCandidates, CoverMark, CoverMarkResult, PdfCoverSourceResult,
+  PdfSourceFingerprint, WriteCoverResult,
+} from "./reader/pdf/coverContract";
 declare global {
   interface Window {
     libraryAPI?: {
@@ -34,6 +38,10 @@ declare global {
       readContentImages?: (id: string) => Promise<{ filename: string; bytes: Uint8Array }[]>;
       // M6-2 修订（v28 PDF 原生阅读）：读 PDF 原文件字节给 pdf.js 内核打开
       readPdfFile?: (id: string) => Promise<Uint8Array | null>;
+      pdfCoverCandidates?: (input: CoverCandidateQuery) => Promise<CoverCandidates>;
+      pdfCoverSource?: (id: string) => Promise<PdfCoverSourceResult>;
+      setItemCover?: (id: string, bytes: Uint8Array, source: PdfSourceFingerprint) => Promise<WriteCoverResult>;
+      pdfCoverBackfillMark?: (input: CoverMark) => Promise<CoverMarkResult>;
       // M6-3（v30，D27）统一导入入口
       pickImportFiles?: () => Promise<{ name: string; path: string }[] | null>;
       readFileBytes?: (filePath: string) => Promise<Uint8Array | null>;

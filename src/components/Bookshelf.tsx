@@ -9,8 +9,9 @@ import { isImeComposing } from "../lib/ime";
 import { libraryApi, lastReadDisplay, BOOK_LANGUAGES, type LibraryItem } from "../lib/library";
 import type { PickedFile } from "../lib/importRouter";
 import { eventBus } from "../lib/eventbus";
+import type { LibraryCoverChanged } from "../lib/reader/pdf/coverContract";
 import {
-  EmptyShelfArt, IconAlert, IconArrowLeft, IconEllipsis, IconFolderPlus, IconImport, IconLanguages,
+  EmptyShelfArt, IconAlert, IconArrowLeft, IconEllipsis, IconFolderPlus, IconImport,
   IconLayoutGrid, IconList, IconPencil, IconTrash,
 } from "./icons";
 import Dropdown from "./Dropdown";
@@ -47,21 +48,30 @@ function titleMonogram(title: string): string {
   return title.trim().charAt(0).toUpperCase();
 }
 
-function CoverImg({ itemId, filename, title, author }: { itemId: string; filename: string; title: string; author?: string | null }) {
+function CoverImg({ url, title, author }: { url: string; title: string; author?: string | null }) {
   const [attempt, setAttempt] = useState(0);
   // D120-R2（MOTION-DESIGN-SPEC §10-R2）：封面解码淡入——解码完成（onLoad）前 is-loaded 不在场，
   // img 在 no-preference 环境下 opacity:0；成功后 150ms 淡入。失败回落暖纸封面（D167）不走此规则。
   const [loaded, setLoaded] = useState(false);
+  const retry = useRef<number | undefined>(undefined);
+  const clearRetry = () => {
+    window.clearTimeout(retry.current);
+    retry.current = undefined;
+  };
+  useLayoutEffect(() => clearRetry, []);
   if (attempt > COVER_RETRY_MAX) {
     return <DefaultCover title={title} author={author} />;
   }
   return (
     <img
       className={`cover-img${loaded ? " is-loaded" : ""}`}
-      src={`bookasset://${itemId}/${filename}${attempt > 0 ? `?r=${attempt}` : ""}`}
+      src={attempt > 0 ? `${url}${url.includes("?") ? "&" : "?"}r=${attempt}` : url}
       alt={title}
-      onLoad={() => setLoaded(true)}
-      onError={() => window.setTimeout(() => setAttempt((a) => a + 1), 400)}
+      onLoad={() => { clearRetry(); setLoaded(true); }}
+      onError={() => {
+        clearRetry();
+        retry.current = window.setTimeout(() => setAttempt(a => a + 1), 400);
+      }}
     />
   );
 }
@@ -166,6 +176,27 @@ const shelfCache: {
   prefs: { mode: ShelfViewMode; density: ShelfDensity; sort: ShelfSort } | null;
 } = { items: null, shelf: null, prefs: null };
 
+const coverRuntime = { seq: 0, byId: new Map<string, LibraryCoverChanged & { revision: number }>() };
+function coverAssetUrl(item: LibraryItem): string {
+  const change = coverRuntime.byId.get(item.id);
+  const version = change && change.cover === item.cover ? `?v=${change.hash}-${change.revision}` : "";
+  return `bookasset://${item.id}/${item.cover}${version}`;
+}
+
+function patchCover(items: LibraryItem[], change: LibraryCoverChanged): LibraryItem[] {
+  const index = items.findIndex(item => item.id === change.itemId);
+  if (index < 0) return items;
+  const next = items.slice();
+  next[index] = { ...items[index], cover: change.cover };
+  return next;
+}
+
+eventBus.on("library/cover-changed", payload => {
+  const change = payload as LibraryCoverChanged;
+  coverRuntime.byId.set(change.itemId, { ...change, revision: ++coverRuntime.seq });
+  if (shelfCache.items) shelfCache.items = patchCover(shelfCache.items, change);
+});
+
 export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, onImportDropped, topLevelSignal }: Props) {
   const T = useT();
   /** D248：书架点开先登记 shelf 来源（Reader 打开时消费；一次消费、3s 过期） */
@@ -242,8 +273,16 @@ export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, 
   /* 新入库的材料插到队首并高亮 1.2s（避免"导入完找不到"，§5.4）。
      首帧不算新增——否则开机就整墙闪一遍。 */
   const prevIds = useRef<Set<string> | null>(null);
+  const refreshRequest = useRef(0);
   const refresh = useCallback(async () => {
-    const list = await libraryApi.list();
+    const request = ++refreshRequest.current;
+    const revision = coverRuntime.seq;
+    const rows = await libraryApi.list();
+    if (request !== refreshRequest.current) return;
+    const list = rows.map(item => {
+      const change = coverRuntime.byId.get(item.id);
+      return change && change.revision > revision && item.cover !== change.cover ? { ...item, cover: change.cover } : item;
+    });
     const ids = new Set(list.map((i) => i.id));
     const added = prevIds.current ? list.filter((i) => !prevIds.current!.has(i.id)) : [];
     prevIds.current = ids;
@@ -263,14 +302,20 @@ export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, 
   }, []);
 
   useEffect(() => {
+    let mounted = true;
+    const offCover = eventBus.on("library/cover-changed", payload => {
+      setItems(items => patchCover(items, payload as LibraryCoverChanged));
+    });
     void (async () => {
       const loadedShelf = await loadShelf();
+      if (!mounted) return;
       shelfCache.shelf = loadedShelf;
       setShelf(loadedShelf);
       await refresh();
-      setDataReady(true);
+      if (mounted) setDataReady(true);
     })();
-    return eventBus.on("library/changed", refresh);
+    const offLibrary = eventBus.on("library/changed", refresh);
+    return () => { mounted = false; refreshRequest.current++; offCover(); offLibrary(); };
   }, [refresh]);
 
   /* D120-R2（MOTION-DESIGN-SPEC §10-R2）：书架入场标记。
@@ -920,7 +965,7 @@ export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, 
 
   const bookFace = (item: LibraryItem) =>
     item.cover ? (
-      <CoverImg itemId={item.id} filename={item.cover} title={item.title} author={item.author} />
+      <CoverImg key={coverAssetUrl(item)} url={coverAssetUrl(item)} title={item.title} author={item.author} />
     ) : (
       <DefaultCover title={item.title} author={item.author} />
     );
@@ -964,10 +1009,10 @@ export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, 
                 <div className="f-papers" aria-hidden="true">
                   {members.slice(0, PAPERS_MAX).map((m, pi) => (
                     <i
-                      key={m.id}
+                       key={m.cover ? coverAssetUrl(m) : m.id}
                       style={{
                         "--ci": String(pi),
-                        ...(m.cover ? { backgroundImage: `url(bookasset://${m.id}/${m.cover})` } : {}),
+                         ...(m.cover ? { backgroundImage: `url(${coverAssetUrl(m)})` } : {}),
                       } as React.CSSProperties}
                     />
                   ))}
@@ -1048,10 +1093,10 @@ export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, 
                   <span className="f-papers" aria-hidden="true">
                     {members.slice(0, PAPERS_MAX).map((m, pi) => (
                       <i
-                        key={m.id}
+                         key={m.cover ? coverAssetUrl(m) : m.id}
                         style={{
                           "--ci": String(pi),
-                          ...(m.cover ? { backgroundImage: `url(bookasset://${m.id}/${m.cover})` } : {}),
+                           ...(m.cover ? { backgroundImage: `url(${coverAssetUrl(m)})` } : {}),
                         } as React.CSSProperties}
                       />
                     ))}
@@ -1061,7 +1106,7 @@ export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, 
               </span>
             ) : (
               <span className="thumb">{entry.item.cover
-                ? <img className="cover-img" src={`bookasset://${entry.item.id}/${entry.item.cover}`} alt="" aria-hidden="true"
+                 ? <img key={coverAssetUrl(entry.item)} className="cover-img" src={coverAssetUrl(entry.item)} alt="" aria-hidden="true"
                   onLoad={(e) => e.currentTarget.classList.add("is-loaded")} />
                 : <span className="thumb-mono" aria-hidden="true">{titleMonogram(entry.item.title)}</span>}</span>
             )}
@@ -1089,7 +1134,18 @@ export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, 
           <div className="bar"><i style={{ width: pct(progress) }} /></div>
         </td>
         <td className="col-num">{isFolder ? "—" : pct(progress)}</td>
-        <td className="col-num">{isFolder ? "—" : <span className="lang">{(entry.item.lang || "").toUpperCase() || "—"}</span>}</td>
+        <td className="col-num col-lang">
+          {isFolder ? "—" : (
+            <span className="dd">
+              <button type="button" className="lang lang-pick" title={T("书籍语言")} aria-label={T("书籍语言")} aria-haspopup="true"
+                aria-expanded={menu?.id === entry.id && menu.kind === "lang"}
+                onClick={() => setMenu(menu?.id === entry.id && menu.kind === "lang" ? null : { id: entry.id, kind: "lang" })}>
+                {(entry.item.lang || "").toUpperCase() || "—"}
+              </button>
+              {menu?.id === entry.id && menu.kind === "lang" && langMenu(entry.item)}
+            </span>
+          )}
+        </td>
         <td className="col-num">{isFolder ? (agg!.latest ? dayLabel(agg!.latest) : "—") : dayLabel(entry.item.updatedAt) || "—"}</td>
         <td className="col-num">{isFolder ? entry.folder.created.slice(5) : dayLabel(entry.item.createdAt)}</td>
         <td className="col-act">
@@ -1107,12 +1163,6 @@ export default function Bookshelf({ onOpenBook, onImportFiles, onPasteMaterial, 
                 </span>
               ) : (
                 <>
-                  <span className="dd">
-                    <button className="act" title={T("书籍语言")} aria-label={T("书籍语言")} aria-haspopup="true"
-                      onClick={() => setMenu(menu?.id === entry.id && menu.kind === "lang" ? null : { id: entry.id, kind: "lang" })}>
-                      <IconLanguages />
-                    </button>
-                    {menu?.id === entry.id && menu.kind === "lang" && langMenu(entry.item)}                  </span>
                   <span className="dd">
                     <button className="act" title={T("归入文件夹")} aria-label={T("归入文件夹")} aria-haspopup="true"
                       onClick={() => setMenu(menu?.id === entry.id && menu.kind === "group" ? null : { id: entry.id, kind: "group" })}>

@@ -50,6 +50,10 @@ export async function importOne(picked: PickedFile): Promise<ImportOutcome> {
     }
     // word / txt / markdown / pdf：主进程按路径读盘并转换
     const created = await libraryApi.createImported(kind, { name, path: picked.path });
+    if (created && kind === "pdf") {
+      void import("./pdfCoverQueue").then(queue => queue.pokeCoverQueue(created.id))
+        .catch(error => console.warn("[pdf-cover] Queue unavailable:", error?.name));
+    }
     return created ? { name, ok: true, title: created.title } : { name, ok: false, error: "未能提取到内容" };
   } catch (err) {
     return { name, ok: false, error: err instanceof Error ? err.message : String(err) };

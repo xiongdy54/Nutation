@@ -1,5 +1,5 @@
 /* ============================================================================
-   雨林（Claude）皮肤 · v49.91 / D258（v49.0 / D173 建；D175 选中强调统一；D183 对齐 CDS 2.0 动效档；D184 输入件圆角 12px；D185 发丝边/骨架扫光/数字等宽；D186 VT 转场 300ms；D257 亮色＝品牌设计系统「米白」、暗色＝「森林」；D258 显示名「森林」→「雨林」）
+   雨林（Claude）皮肤 · v49.191 / D363（v49.0 / D173 建；D175 选中强调统一；D183 对齐 CDS 2.0 动效档；D184 输入件圆角 12px；D185 发丝边/骨架扫光/数字等宽；D186 VT 转场 300ms；D257 亮色＝品牌设计系统「米白」、暗色＝「森林」；D258 显示名「森林」→「雨林」；D360 浅色档首轮去黄 → D361「暖度回归」→ D362 再减一档黄 → D363 改用指定色 #fcfaf5 并连带提亮表面）
    设计语言：src/skins/claude/DESIGN.md；部件选择器来源：docs/skins/component-map.md
    纪律：skin 层由 SkinHost 包裹（@layer skin）——本文件全部规则恒压 base 层；
    颜色 Token 两档各声明一次（A4）；动效全部在 body.motion-full 作用域（A6，VT 例外）；
@@ -12,9 +12,27 @@ body.skin-claude {
      --bg → --paper、--surface → 卡片/弹层、--surface-2 → --grey-1/填充卡、
      --fill-2 → --grey-2、--muted → --grey-3/次要文字、--text → --ink、
      --border → --border-subtle、--ground → --border-strong（空态地平线同源）、
-     --ink/--on-ink → --accent/--accent-on、--dot → --dot。 */
-  --paper: #f4f1e8;
-  --grey-1: #efebe0;
+     --ink/--on-ink → --accent/--accent-on、--dot → --dot。
+     v49.188 / D360 首轮去黄（已由 D361 修订，数值见下）。
+     v49.189 / D361：浅色档「暖度回归」——D360 改后用户实测「底色变成灰色、丢了暖意」。
+     归因＝「变灰」是两个通道同时抽掉暖意：D360 把 b* 砍到 44%（黄量减半）**同时**把色相
+     往绿侧推到 100°（已属黄绿区）；Lab 里暖色＝a*>0（偏橙）+ b*>0（偏黄），a* 归零 + b* 砍半
+     ⇒ 只剩中性灰。**方向修正**：降黄不该靠砍 b*，而应把色相推向**橙侧**（h<90°）——
+     暖意来自「奶」而非「黄」。现行值取用户从 6 方案样张（design-samples/rainforest-warmth-D360b.html）
+     选定的「米杏」：色相 78–81°、b* 回到接近 D257 原版，**明度阶梯与全部对比度逐值不动**。
+     v49.190 / D362：用户再反馈「还是稍微有一点点偏黄」（书架页底色）。按书架页样张
+     （design-samples/rainforest-shelf-deyellow.html，四档同屏）选定「减黄一档」——
+     **色相仍锁在橙侧 79.6°（不再往绿推，避免重犯 D360 的变灰）**，只把 b* 从 4.09 降到 3.48（−15%）。
+     v49.191 / D363：用户再反馈「还是有点偏深，甚至稍微有一点点红」，并指定改用 #fcfaf5。
+     实测印证——D362 的 --paper 是 a*=+0.64（**Lab 红绿轴正值＝偏红**）：D361/D362 为找回暖意
+     把色相推到橙侧 h≈79°，而**橙的下一站就是红**，a* 被推成正值。#fcfaf5 为 L*=98.30 / a*=-0.20
+     （明度更高不偏深、a* 转负红味去除）。**连带调整的必要性**：#fcfaf5 的 L*=98.30 高于 D362 的
+     卡面色 98.07，若只改 --paper，卡面会比页面更暗 ⇒ 书卡「陷进去」而非浮起。故按
+     「保持 card > paper > grey1 层次」连带提亮：card → #fffefb（ΔL +1.36）、
+     grey-1/card-fill → #f6f4ef（ΔL −2.08）。
+     --ink / --grey-2 / --grey-3 / 文字三阶 / --accent / --skin-brand / 描边两档一律不动。 */
+  --paper: #fcfaf5;
+  --grey-1: #f6f4ef;
   --grey-2: #c7d6c0;
   --grey-3: #5c635b;
   --ink: #22302a;
@@ -24,16 +42,16 @@ body.skin-claude {
   --border-strong: rgba(46, 74, 58, 0.34);
   /* 雨林墨色双角色（A3，D257 取设计系统「森林」的 --ink）：--accent＝--ink，--skin-brand 纯装饰同值 */
   --accent: var(--user-accent, #2e4a3a);
-  --accent-on: var(--user-accent-on, #f4f1e8);
+  --accent-on: var(--user-accent-on, #fcfaf5);
   --skin-brand: #2e4a3a;
   --skin-brand-soft: color-mix(in srgb, var(--skin-brand) 12%, transparent);
   /* 组件表面（P3 组件级 Token；body 层的 var() 引用在本元素重新求值——直接覆盖即生效） */
-  --surface-chrome: #f4f1e8;
-  --surface-card: #fbf9f4;
-  --surface-card-fill: #efebe0;
-  --surface-overlay: #fbf9f4;
-  --surface-input: #fbf9f4;
-  --dot: #f1da8c;
+  --surface-chrome: #fcfaf5;
+  --surface-card: #fffefb;
+  --surface-card-fill: #f6f4ef;
+  --surface-overlay: #fffefb;
+  --surface-input: #fffefb;
+  --dot: #e3dbc4;
   --empty-bud-line: rgba(46, 74, 58, 0.55);
   /* 圆角阶梯（CDS 十档收敛到组件 Token；嵌套圆角「内 = 外 − 内边距」） */
   --radius: 8px;
@@ -510,3 +528,59 @@ body.skin-claude .bg-activity-row::before {
 /* 通知行：圆点与文字间距 8（行 gap 12 收回 4） */
 body.skin-claude .changelog-notice::before { margin-right: calc(var(--sp-2) - var(--sp-3)); }
 body.skin-claude .bg-activity-extra-in { padding-left: calc(var(--sp-3) + 6px + var(--sp-2)); }
+
+/* ============ 9. 书架目录表（v49.196 / D368）============
+   封面墙已随组件 Token 换成雨林语言（卡面圆角 / 柔影），目录表基线却是瑞士「直角 + 实线表头 + 实心 hover」。
+   这里把同一套语言补到表里：软底圆角表头、圆角行 hover（软底而非贴边直角）、封面缩略同卡面圆角 + 柔影、
+   进度轨胶囊、操作钮 danger 软底。全部走既有 Token，零动效属性（A6 不适用）、零颜色字面量。
+   几何：表格改 separate 模型，圆角才能落在 td 上；行底画在 td（tr 无法同时带圆角与底色）。 */
+body.skin-claude .shelf-table { border-collapse: separate; border-spacing: 0; }
+
+/* 表头：圆角软底（填充语言），去掉瑞士的实线下沿 */
+body.skin-claude .shelf-table th { border-bottom: 0; }
+body.skin-claude .shelf-table th:first-child { border-radius: var(--radius-control) 0 0 var(--radius-control); }
+body.skin-claude .shelf-table th:last-child { border-radius: 0 var(--radius-control) var(--radius-control) 0; }
+
+/* 行：hover / 拖拽中 / 归组落点的底色挂在 td 上，首末格圆角 */
+body.skin-claude .shelf-table tbody tr:hover,
+body.skin-claude .shelf-table tbody tr.is-dragging,
+body.skin-claude .shelf-table tbody tr.zone-group { background: transparent; }
+body.skin-claude .shelf-table tbody tr.zone-group { box-shadow: none; }
+body.skin-claude .shelf-table tbody tr:hover td { background: var(--grey-1); }
+body.skin-claude .shelf-table tbody tr.is-dragging td,
+body.skin-claude .shelf-table tbody tr.zone-group td { background: var(--accent-soft); }
+body.skin-claude .shelf-table tbody tr.zone-group td { --ring: calc(var(--sp-1) / 2); box-shadow: inset 0 var(--ring) 0 var(--accent), inset 0 calc(var(--ring) * -1) 0 var(--accent); }
+body.skin-claude .shelf-table tbody tr.zone-group td:first-child { box-shadow: inset var(--ring) 0 0 var(--accent), inset 0 var(--ring) 0 var(--accent), inset 0 calc(var(--ring) * -1) 0 var(--accent); }
+body.skin-claude .shelf-table tbody tr.zone-group td:last-child { box-shadow: inset calc(var(--ring) * -1) 0 0 var(--accent), inset 0 var(--ring) 0 var(--accent), inset 0 calc(var(--ring) * -1) 0 var(--accent); }
+body.skin-claude .shelf-table tbody td:first-child { border-radius: var(--radius-control) 0 0 var(--radius-control); }
+body.skin-claude .shelf-table tbody td:last-child { border-radius: 0 var(--radius-control) var(--radius-control) 0; }
+/* 圆角底与发丝分隔线会互相咬边：hover 行及其上一行的分隔线隐去 */
+body.skin-claude .shelf-table tbody tr:hover td,
+body.skin-claude .shelf-table tbody tr:has(+ tr:hover) td { border-bottom-color: transparent; }
+
+/* 封面缩略：与封面墙卡面同语言（圆角 + 柔影）；文件夹缩略保留外伸标签页，不裁 */
+body.skin-claude .shelf-table .thumb:not(:has(.f-back)) {
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+  box-shadow: var(--shadow-card);
+}
+body.skin-claude .shelf-table .t-cov { border-radius: var(--radius-xs); }
+
+/* 进度轨：胶囊（轨与填充同圆角） */
+body.skin-claude .shelf-table .bar {
+  height: var(--sp-1);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+body.skin-claude .shelf-table .bar i { border-radius: var(--radius-pill); }
+
+/* 语言徽标：单一边框原则——常态软底，hover 提一档底色，不再描边 */
+body.skin-claude .shelf-table .lang { border-color: transparent; background: var(--grey-1); }
+body.skin-claude .shelf-table tbody tr:hover .lang { background: var(--surface-card); }
+body.skin-claude .shelf-table tbody tr:hover .lang-pick:hover { border-color: transparent; background: var(--grey-2); }
+
+/* 操作钮：基线的 .col-act .act:hover（特异度更高）把 danger 红底盖成了灰；皮肤层补回「软底 + 语义色字」 */
+body.skin-claude .shelf-table .col-act .act.is-danger:hover {
+  background: color-mix(in srgb, var(--error) 14%, transparent);
+  color: var(--error);
+}

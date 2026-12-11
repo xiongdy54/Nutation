@@ -1402,11 +1402,13 @@ function listDeletedItemIds() {
 // 会被多张卡共用同一个 path。今后任何「删卡/删书顺带删文件」的逻辑都必须先确认 assets 表里
 // 没有其他行引用同一 path，再动磁盘文件。
 function addAssetRow(itemId, kind, relPath, hash, now) {
+  const id = crypto.randomUUID();
   db.run(
     `INSERT INTO assets (id, library_item_id, kind, path, hash, created_at, updated_at, sync_version, is_deleted)
      VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)`,
-    [crypto.randomUUID(), itemId, kind, relPath, hash, now, now]
+    [id, itemId, kind, relPath, hash, now, now]
   );
+  return id;
 }
 
 // M1.1（v15）：图片挖空卡 —— 把渲染层传来的图片字节落盘 + 入 assets 表（kind=image-occlusion）。
@@ -1684,16 +1686,16 @@ function readBookFile(itemId) {
 }
 
 // M6-2 修订（v28 PDF 原生阅读）：读取书架条目的 PDF 原文件（kind='pdf-original' → original.pdf），
-// 供 pdf.js 内核直接打开；照抄 readBookFile 形状。
+// 供 pdf.js 内核直接打开；封面与阅读共用原资产选择和路径校验。
+const pdfCover = require("./pdfCover").createPdfCoverStore({
+  dataDir, queryAll, run: (sql, params) => db.run(sql, params),
+  withTransaction, readAppMeta, writeAppMeta, addAssetRow,
+});
 function readPdfFile(itemId) {
-  const row = queryAll(
-    "SELECT path FROM assets WHERE library_item_id = ? AND kind = 'pdf-original' AND is_deleted = 0 LIMIT 1",
-    [String(itemId)]
-  )[0];
-  if (!row || !row.path) return null;
+  const source = pdfCover.resolveSource(String(itemId));
+  if (!source) return null;
   try {
-    const p = path.join(dataDir(), "assets", String(itemId), row.path);
-    return new Uint8Array(fs.readFileSync(p));
+    return new Uint8Array(fs.readFileSync(source.file));
   } catch {
     return null;
   }
@@ -10704,6 +10706,10 @@ module.exports = {
   listDeferredToday,
   readBookFile,
   readPdfFile,
+  pdfCoverCandidates: pdfCover.candidates,
+  pdfCoverSource: pdfCover.source,
+  pdfCoverBackfillMark: pdfCover.mark,
+  writeItemCover: pdfCover.write,
   readEbookFile,
   readContentImages,
   // v36（M8-A）：日记条目 + 节流落盘

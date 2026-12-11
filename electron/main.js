@@ -269,15 +269,32 @@ const {
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "bookasset", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+  { scheme: "nuiimg", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
   // M6-2 修订（v28）：pdf.js 的 cMap/标准字体资源——file:// 页面里 fetch file:// 会被 Chromium 拦截
   // （导致字形数据加载失败→白轮廓无文字+重试风暴），走特权协议供渲染进程与 worker fetch
-  { scheme: "pdfres", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
+  // 扫描页的 JPX/JBIG2 WASM 与 fallback decoder 由 PDF.js 通过 pdfres 从阅读页加载；
+  // Electron 45 要求显式 corsEnabled 才允许 file:// / dev server 页面跨协议读取这些资源。
+  { scheme: "pdfres", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
 ]);
 
 // C-15：settings.json 读写唯一实现（主进程 IPC 与 db / 优化器 / 插件共用；默认形状 { app, theme }）。
 // 必须位于 pinUserData() 之后——C-40a 起 SETTINGS_FILE 惰性解析，但此处的解构即首次读取（ getter
 // 求值定格），仍晚于 setPath；initDb 显式注入 dataDir 时 configure 同值覆盖。
 const { SETTINGS_FILE, readSettings, writeSettings } = require("./settingsStore");
+
+const { createGenuiImage, readCachedImage } = require("./genuiImage");
+const genuiImage = createGenuiImage({
+  userData: app.getPath("userData"),
+  version: app.getVersion(),
+  fetch: (url, init) => net.fetch(url, init),
+  getSettings: readSettings,
+  atlasResolve: input => require("./genuiImageCandidates").resolveImageNode(input),
+});
+
+ipcMain.handle("genui:imageResolve", (_e, input) => genuiImage.resolve(input || {}));
+ipcMain.handle("genui:imageToAsset", (_e, input) => genuiImage.toAsset(input || {}, dbModule.createAssetForItem));
+ipcMain.handle("genui:imageDataUrl", (_e, src) => genuiImage.dataUrl(src));
+ipcMain.handle("genui:imageClearCache", () => genuiImage.clearCache());
 
 ipcMain.handle("settings:get", (_e, scope, key) => {
   const all = readSettings();
@@ -335,6 +352,8 @@ ipcMain.handle("settings:set", (_e, scope, key, value) => {
   if (scope === "app" && key === "tagsEnabled") value = value !== false;
   // v49.132 / D299：追问中自动识别制卡意图（默认开，仅严格 false 为关；与 src/lib/genuiSettings.ts 读侧同规）
   if (scope === "app" && key === "genuiAutoCards") value = value !== false;
+  if (scope === "app" && (key === "genuiImages" || key === "genuiImageSearch")) value = value !== false;
+  if (scope === "app" && key === "genuiImageRelay") value = require("./genuiImageSources").normalizeImageRelay(value);
   if (scope === "app" && key === "cardFaceExtras") {
     const src = value && typeof value === "object" && !Array.isArray(value) ? value : {};
     value = {
@@ -780,6 +799,22 @@ ipcMain.handle("library:readBookFile", (_e, itemId) => dbModule.readBookFile(Str
 
 // M6-2 修订（v28 PDF 原生阅读）：读取 PDF 原文件（assets/<itemId>/original.pdf），供 pdf.js 内核打开
 ipcMain.handle("library:readPdfFile", (_e, itemId) => dbModule.readPdfFile(String(itemId)));
+ipcMain.handle("library:pdfCoverCandidates", async (_e, input) => {
+  await dbReadyGate;
+  return dbModule.pdfCoverCandidates(input);
+});
+ipcMain.handle("library:pdfCoverSource", async (_e, itemId) => {
+  await dbReadyGate;
+  return dbModule.pdfCoverSource(itemId);
+});
+ipcMain.handle("library:setItemCover", async (_e, itemId, bytes, source) => {
+  await dbReadyGate;
+  return dbModule.writeItemCover(itemId, bytes, source);
+});
+ipcMain.handle("library:pdfCoverBackfillMark", async (_e, input) => {
+  await dbReadyGate;
+  return dbModule.pdfCoverBackfillMark(input);
+});
 
 // 外链：仅允许 http/https，交系统浏览器（渲染层永不自行导航）
 ipcMain.handle("shell:openExternal", (_e, url) => {
@@ -1830,6 +1865,12 @@ ipcMain.handle("atlas:node", async (_e, id) => {
 });
 ipcMain.handle("atlas:neighbors", (_e, id, opts) => require("./kgService").atlasNeighbors(String(id || ""), opts || {}));
 ipcMain.handle("atlas:candidates", (_e, text, opts) => require("./atlas").candidates(String(text || ""), opts || {}));
+// D369 / T6：配图候选只读本地 Atlas；question 只在本地参与名称匹配，不进入任何外部请求。
+ipcMain.handle("genui:imageCandidates", (_e, text, question) => {
+  const appSettings = readSettings().app || {};
+  if (appSettings.genuiImages === false) return { items: [], enabled: false };
+  return { items: require("./genuiImageCandidates").imageCandidates(text, question, { search: appSettings.genuiImageSearch !== false }), enabled: true };
+});
 ipcMain.handle("atlas:roadmap", async (_e, targets) => {
   const g = await require("./kgService").getGraph({});
   const mastered = g.snapshot.nodes.filter((n) => n.atlasId && (n.state === "lit" || n.state === "solid" || n.state === "firm")).map((n) => n.atlasId);
@@ -2635,6 +2676,12 @@ app.whenReady().then(async () => {
       return new Response("not found", { status: 404 });
     }
   });
+  // D369: hashed image cache only; malformed, missing and non-image files resolve to 404.
+  protocol.handle("nuiimg", (request) => {
+    const image = readCachedImage(app.getPath("userData"), request.url);
+    return image ? new Response(image.bytes, { headers: { "content-type": image.mime, "x-content-type-options": "nosniff" } }) : new Response(null, { status: 404 });
+  });
+  setTimeout(() => genuiImage.maintainCache(), 5000).unref?.();
 
   // M6-2 修订（v28）：pdfres:// 协议——供 pdf.js 加载 cMap/标准字体/ICC/JSXX-wasm 四类资源
   // （host=cmaps|standard_fonts|iccs|wasm，path=文件名；缺 icc/wasm 时渲染任务会卡死在 loading 态）。

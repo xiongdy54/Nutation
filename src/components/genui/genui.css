@@ -70,6 +70,66 @@
 .nui-invalid { padding: var(--sp-2) var(--sp-3); border-style: dashed; }
 .nui-invalid pre { margin: var(--sp-2) 0 0; max-height: 200px; overflow: auto; font-size: var(--fs-meta); }
 
+/* ---------- 配图 ----------
+   像书里的插图：无外框、无标题栏、无工具条；图下一行小字（对象名 · 出处）。
+   操作（复制图片 / 制卡）在点开后的原图查看里，针对那一张。 */
+.nui--image { border: 0; background: transparent; overflow: visible; }
+.nui-img-placeholder {
+  display: grid;
+  place-items: center;
+  min-height: var(--sp-8);
+  border: var(--bw-hairline) solid var(--border-subtle);
+  background: var(--surface-card);
+}
+.nui--image .nui-img,
+.nui-imgrow .nui-img {
+  display: block;
+  max-width: 100%;
+  max-height: min(46vh, 360px);
+  margin-inline: auto;
+  object-fit: contain;
+}
+.nui-img-open {
+  display: block;
+  max-width: 100%;
+  margin-inline: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+.nui-img-open:focus-visible { outline: var(--bw-hairline) solid var(--accent); outline-offset: 2px; }
+.nui-img-cap {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 var(--sp-2);
+  margin-top: var(--sp-2);
+  font-size: var(--fs-meta);
+  line-height: 1.4;
+  color: var(--text-secondary);
+  text-align: center;
+}
+.nui-img-name { color: var(--text-primary); }
+.nui-img-src { color: var(--text-helper); }
+.nui-img-src a { color: inherit; text-decoration: underline; text-decoration-color: var(--border-subtle); text-underline-offset: 2px; }
+.nui-img-src a:hover { color: var(--text-secondary); text-decoration-color: currentColor; }
+
+/* 同一处的多张：一行等高并排（每格 flex-grow＝宽高比）；行高封顶 --row-h，竖图少时整行收窄居中 */
+.nui-imgrow {
+  --row-h: min(38vh, 300px);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  max-width: calc(var(--row-h) * var(--ratio-sum, 1.6) + var(--sp-3) * (var(--tiles, 2) - 1));
+  margin: var(--sp-4) auto;
+}
+.nui-imgrow.nui-compact { margin: var(--sp-3) auto; }
+.nui-row-tile { margin: 0; min-width: 0; }
+.nui-row-tile .nui-img-open { width: 100%; }
+.nui-imgrow .nui-row-tile .nui-img { width: 100%; height: auto; max-height: none; }
+.nui-row-tile .nui-img-cap { flex-direction: column; gap: 0; }
+
 /* ---------- 色板（数据系列 6 色循环；首色＝主题强调色） ---------- */
 .nui-c0 { color: var(--accent); }
 .nui-c1 { color: var(--chart-2, var(--accent)); }

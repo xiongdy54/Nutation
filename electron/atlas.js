@@ -140,7 +140,7 @@ function caps(d) {
       return false;
     }
   };
-  c = { nameT: has("name", "t"), alias: has("alias", "gloss"), def: has("node", "def_zh") };
+  c = { nameT: has("name", "t"), alias: has("alias", "gloss"), def: has("node", "def_zh"), images: has("img", "file"), imageWp: has("img_wp", "file"), imageExt: has("img_ext", "val"), imageAuthor: has("img_author", "author") };
   capsCache.set(d, c);
   return c;
 }
@@ -200,6 +200,48 @@ const toInt = (id) => {
 
 const snap = () => require("./atlasSnapshot");
 const online = () => require("./atlasOnline");
+
+function imagesFromShard(rows) {
+  const result = { images: [], wp: [], ext: {} };
+  for (const row of Array.isArray(rows) ? rows.slice(0, 4) : []) {
+    if (typeof row?.f !== "string" || !row.f) continue;
+    const image = { file: row.f, author: row.a };
+    if (row.s === "wp") result.wp.push({ ...image, lang: row.l });
+    else if (/^P\d+$/.test(row.p)) result.images.push({ ...image, prop: row.p });
+  }
+  return result;
+}
+
+function hasImages(result) {
+  return result.images.length > 0 || result.wp.length > 0 || Object.keys(result.ext).length > 0;
+}
+
+/** 同步读取图源元数据，只访问只读库、已有快照和本地分片缓存。 */
+function imagesOf(id, { localOnly = false } = {}) {
+  const n = toInt(id);
+  const result = imagesFromShard(null);
+  if (!n || n < 0) return result;
+  const d = open();
+  if (d) {
+    const c = caps(d);
+    const author = c.imageAuthor ? ", (SELECT author FROM img_author WHERE file = i.file) AS author" : "";
+    if (c.images) result.images = d.prepare(`SELECT prop, file, caption${author} FROM img i WHERE node = ? ORDER BY prop, ord`).all(n);
+    if (c.imageWp) result.wp = d.prepare(`SELECT lang, file${author} FROM img_wp i WHERE node = ? ORDER BY lang`).all(n);
+    if (c.imageExt) result.ext = Object.fromEntries(d.prepare("SELECT prop, val FROM img_ext WHERE node = ?").all(n).map(({ prop, val }) => [prop, val]));
+    if (hasImages(result)) return result;
+  }
+  if (localOnly) return result;
+  try {
+    const saved = snap().getDetail(n)?.img;
+    if (saved && Array.isArray(saved.images) && Array.isArray(saved.wp) && saved.ext && hasImages(saved)) return saved;
+  } catch { /* 用户库未就绪 */ }
+  return imagesFromShard(online().imagesCachedSync(n));
+}
+
+async function imagesOfAsync(id) {
+  const local = imagesOf(id);
+  return hasImages(local) ? local : imagesFromShard(await online().fetchImages(id));
+}
 
 /** 只查已打开的库（不含快照 / 在线）；返回 { nodes, found:Set<请求的整数编号> } */
 function dbNodes(ints) {
@@ -831,4 +873,4 @@ function roadmap(targetIds, masteredIds, opts = {}) {
   return { available: true, gap, closure: seen.size, mastered: [...seen].filter((x) => mastered.has(x)).length };
 }
 
-module.exports = { status, search, searchAsync, node, nodeAsync, nodeLocal, getNodes, getNodesAsync, getNodesLocal, neighbors, neighborsAsync, skeletonAmong, contextAmong, worldAmong, edgesOf, edgesOfMany, _limits: { MAX_ENDS, MAX_CACHED_NODE_FILES, MAX_REMOTE_ENDS, MAX_REMOTE_FILES, MAX_SYNC_EDGE_FILES }, candidates, roadmap, norm, _reset, openHandle, KIND_LABEL };
+module.exports = { status, search, searchAsync, node, nodeAsync, nodeLocal, getNodes, getNodesAsync, getNodesLocal, neighbors, neighborsAsync, skeletonAmong, contextAmong, worldAmong, edgesOf, edgesOfMany, imagesOf, imagesOfAsync, _limits: { MAX_ENDS, MAX_CACHED_NODE_FILES, MAX_REMOTE_ENDS, MAX_REMOTE_FILES, MAX_SYNC_EDGE_FILES }, candidates, roadmap, norm, _reset, openHandle, KIND_LABEL };

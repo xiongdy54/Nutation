@@ -11,7 +11,7 @@ import { isImeComposing } from "../lib/ime";
 import ReadMarkdown from "./editor/ReadMarkdown";
 import { GenUIPanelSurface } from "./genui/GenUIContext";
 import CardSuggestions from "./genui/CardSuggestions";
-import { normalizeComponentFences } from "../lib/genui/spec";
+import { normalizeComponentFences, placeImages, type ImageGrounding } from "../lib/genui/spec";
 import { parseFollowUps, type CardDraft, type CardGenMode, type FollowUpGroup, type OcclusionRegion } from "../lib/cards";
 import { isLikelySameText, parseSteMarkers, stripSteMarkers, type ExplainModePref } from "../lib/explainRouter";
 import Dropdown from "./Dropdown";
@@ -148,7 +148,7 @@ export function answerPlainText(el: HTMLElement | null, fallback: string): strin
 
 /** v49.163 / D333：AI 输出块——回答正文 + 底部动作条（左：一键复制；右：宿主给的制卡动作）。
     三处 AI 输出（解释页主回答 / 自由追问线程 / 知识点解释）共用，按钮排布与样式同一规范。 */
-export function AnswerBlock({ answer, ground, done, action }: { answer: string; ground: (string | null | undefined)[]; done: boolean; action?: ReactNode }) {
+export function AnswerBlock({ answer, ground, groundSource, imageCandidates, done, action }: ImageGrounding & { answer: string; ground: (string | null | undefined)[]; done: boolean; action?: ReactNode }) {
   const T = useT();
   const ref = useRef<HTMLDivElement | null>(null);
   const [copied, setCopied] = useState(false);
@@ -166,7 +166,9 @@ export function AnswerBlock({ answer, ground, done, action }: { answer: string; 
       <div className="ai-answer" ref={ref}>
         {/* v48.74（D118 §3①）：渲染前剥离 <!--ste:…--> 机器标记——react-markdown@10 会把未挂 rehype-raw 的
             HTML 注释以转义文本渲染出来；answer 数据层原样保留（parseSteMarkers / 相似性判定不受影响） */}
-        <GenUIPanelSurface ground={ground}><ReadMarkdown text={normalizeComponentFences(stripSteMarkers(answer))} /></GenUIPanelSurface>
+        <GenUIPanelSurface ground={ground} groundSource={groundSource} imageCandidates={imageCandidates}>
+          <ReadMarkdown text={placeImages(normalizeComponentFences(stripSteMarkers(answer)))} />
+        </GenUIPanelSurface>
       </div>
       {done && (
         <div className="ai-answer-foot" data-testid="ai-answer-foot">
@@ -197,6 +199,8 @@ export function ExplainThread({ items, onMake }: { items: AskThreadItem[]; onMak
               <AnswerBlock
                 answer={it.answer}
                 ground={[it.src, it.q, it.answer]}
+                groundSource={it.groundSource ?? it.q}
+                imageCandidates={it.imageCandidates}
                 done={!it.running}
                 action={
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => onMake(it.answer as string)}>
@@ -302,7 +306,7 @@ function FollowUpList({
     running: boolean;
     followUpBusy?: string[];
     followUpErrors?: Record<string, string>;
-    explorations?: { id: number; item: string; srcKey?: string; question?: string; answer?: string; running: boolean; startedAt?: number; thinking?: number; error?: string }[];
+    explorations?: (Pick<ImageGrounding, "imageCandidates"> & { id: number; item: string; srcKey?: string; question?: string; answer?: string; running: boolean; startedAt?: number; thinking?: number; error?: string })[];
   };
   groups: KpGroup[];
   onExploration: (item: string, kpTitle: string, srcKey?: string) => void;
@@ -456,6 +460,8 @@ function FollowUpList({
                     <AnswerBlock
                       answer={exp.answer}
                       ground={[panel.text, item, exp.question, exp.answer]}
+                      groundSource={panel.text}
+                      imageCandidates={exp.imageCandidates}
                       done={!exp.running}
                       action={
                         <button
@@ -508,7 +514,7 @@ export default function AIPanel({
   onStop,
   elapsedTick = 0
 }: {
-  panel: {
+  panel: ImageGrounding & {
     kind: "explain" | "cards" | "occlusion";
     text: string;
     answer?: string;
@@ -534,7 +540,7 @@ export default function AIPanel({
     followUpBusy?: string[];
     followUpStarted?: Record<string, number | undefined>;
     followUpErrors?: Record<string, string>;
-    explorations?: {
+    explorations?: (Pick<ImageGrounding, "imageCandidates"> & {
       id: number;
       item: string;
       kpTitle: string;
@@ -544,7 +550,7 @@ export default function AIPanel({
       startedAt?: number;
       thinking?: number;
       error?: string;
-    }[];
+    })[];
   };
   onAccept: (draft: CardDraft, draftIndex: number, edited?: Partial<CardDraft>) => Promise<void>;
   onAcceptOcclusion: (draft: CardDraft, draftIndex: number) => Promise<void>;
@@ -629,6 +635,8 @@ export default function AIPanel({
             <AnswerBlock
               answer={panel.answer}
               ground={[panel.text, panel.answer]}
+              groundSource={panel.groundSource ?? panel.text}
+              imageCandidates={panel.imageCandidates}
               done={!panel.running}
               action={
                 <button className="btn btn-primary btn-sm" disabled={panel.running} onClick={onMakeCards}>

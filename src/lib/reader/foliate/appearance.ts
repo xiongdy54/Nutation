@@ -52,9 +52,24 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
 
 const PRESETS: Record<Exclude<ReaderTheme, "custom" | "auto">, { bg: string; fg: string }> = {
   paper: { bg: "#fafaf8", fg: "#1a1a1a" },
-  sepia: { bg: "#f4ecd8", fg: "#5b4636" },
+  // 存储键 sepia 保持不变（兼容存量设置），显示名「雨林日」；配色＝雨林皮肤浅色档（--paper / --ink）。
+  // v49.192 / D364：bg 必须与 src/skins/claude/claude.css 的 --paper 逐值相同——皮肤改色时此处要同步
+  // （两处是同一份事实的两份声明，本仓无自动派生，改皮肤浅色档 --paper 后务必同改本行）。
+  // 守护测试：tests/d364-reader-preset-skin-sync.test.cjs（任一侧没同步立即红）。
+  sepia: { bg: "#fcfaf5", fg: "#22302a" },
+  // 雨林夜：配色＝雨林皮肤深色档（--paper / --ink）；深色档未改动时此处不动
+  forestNight: { bg: "#133b2b", fg: "#f3eedf" },
   dark: { bg: "#141414", fg: "#c9c9c9" }
 };
+
+/** 当前是否处于雨林（claude）皮肤——「跟随应用」据此直接取雨林日/雨林夜 */
+function isRainforestSkin(): boolean {
+  try {
+    return typeof document !== "undefined" && !!document.body && document.body.classList.contains("skin-claude");
+  } catch {
+    return false;
+  }
+}
 
 // 多语言默认字体栈：中日韩 + 拉丁全覆盖（阅读器须支持各种语言）。
 // D245：默认改无衬线（黑体）——用户 2026-10-27 反馈「衬线字体看着太累，无衬线更清晰」。
@@ -176,7 +191,7 @@ export function normalizeReaderSettings(s: unknown): ReaderSettings {
   // D297：主题归一——非法值 → auto；旧版默认值 "paper"（无 themeExplicit 标记）迁移为 auto；
   // themeExplicit 只在「显式纸白」时落盘（auto/羊皮/暗夜/自定义本身就是显式或跟随，不需要标记）
   const rawTheme = appearance.theme as string;
-  if (rawTheme !== "auto" && rawTheme !== "paper" && rawTheme !== "sepia" && rawTheme !== "dark" && rawTheme !== "custom") {
+  if (rawTheme !== "auto" && rawTheme !== "paper" && rawTheme !== "sepia" && rawTheme !== "forestNight" && rawTheme !== "dark" && rawTheme !== "custom") {
     appearance.theme = "auto";
   } else if (rawTheme === "paper" && raw.appearance?.themeExplicit !== true) {
     appearance.theme = "auto";
@@ -196,9 +211,17 @@ export function normalizeReaderSettings(s: unknown): ReaderSettings {
  * 不再随应用明暗变化。`baseTone` 是**应用设置解析出的明暗**（不是阅读中临时覆盖后的档）。
  * 输出的 theme 永远是具体主题（"auto" 在此解析掉）。
  */
-export function resolveAppearance(s: ReaderSettings | null, baseTone: "light" | "dark" = "light"): ReaderAppearanceEx {
+export function resolveAppearance(
+  s: ReaderSettings | null,
+  baseTone: "light" | "dark" = "light",
+  rainforest: boolean = isRainforestSkin()
+): ReaderAppearanceEx {
   const a = s?.appearance ?? DEFAULT_READER_SETTINGS.appearance;
-  const theme: Exclude<ReaderTheme, "auto"> = a.theme === "auto" ? (baseTone === "dark" ? "dark" : "paper") : a.theme;
+  // 「跟随应用」：雨林皮肤 → 雨林日/雨林夜；其它皮肤 → 纸白/暗夜
+  const autoTheme: Exclude<ReaderTheme, "auto"> = rainforest
+    ? (baseTone === "dark" ? "forestNight" : "sepia")
+    : (baseTone === "dark" ? "dark" : "paper");
+  const theme: Exclude<ReaderTheme, "auto"> = a.theme === "auto" ? autoTheme : a.theme;
   const preset = theme === "custom" ? null : PRESETS[theme];
   // v29 PDF 缩放：预设字符串或 50-300 百分比，非法值回退适应宽度
   const zoom = a.zoom === "page-width" || a.zoom === "page-fit" ? a.zoom
@@ -231,7 +254,7 @@ export function resolveAppearance(s: ReaderSettings | null, baseTone: "light" | 
  * D297：入参应是 resolveAppearance 的输出（theme 已是具体主题）；未解析的 "auto" 按浅色处理。
  */
 export function readerThemeTone(a: ReaderAppearance): "light" | "dark" {
-  if (a.theme === "dark") return "dark";
+  if (a.theme === "dark" || a.theme === "forestNight") return "dark";
   if (a.theme !== "custom") return "light";
   const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(a.bgColor ?? "");
   if (!m) return "light";
@@ -352,6 +375,124 @@ function forcedPublisherFontCss(family: string): string {
 }
 
 /**
+ * 文字对比度兜底：出版方 / 转换工具常把正文色写死（p { color:#000 }、<font color>、行内 style），
+ * 主题只给 body 设色，子元素自带颜色会盖过它——深色主题下黑字落在深色底上＝看不见。
+ * 逐个有文字的元素量取「实际文字色 vs 实际底色」的对比度，低于阈值的打上 data-kc-fix 标记，
+ * 由注入样式表里的 !important 规则改成可读色；对比度够的出版方配色（含刻意的彩色）原样保留。
+ * 标记是纯属性（不动 DOM 结构 / 文本），CFI 与批注锚点不受影响；每次外观变更先清后算，主题互切不残留。
+ */
+const COLOR_FIX_ATTR = "data-kc-fix";
+const COLOR_FIX_MIN_RATIO = 3;
+const COLOR_FIX_DARK = "#1a1a1a";
+const COLOR_FIX_LIGHT = "#f2f2f2";
+type Rgba = [number, number, number, number];
+
+function parseCssColor(input: string | null | undefined): Rgba | null {
+  const t = String(input ?? "").trim().toLowerCase();
+  if (!t) return null;
+  if (t === "transparent") return [0, 0, 0, 0];
+  const alphaOf = (s: string | undefined) => {
+    if (s == null) return 1;
+    const n = parseFloat(s);
+    if (!Number.isFinite(n)) return 1;
+    return Math.min(1, Math.max(0, s.endsWith("%") ? n / 100 : n));
+  };
+  let m = /^rgba?\(([^)]+)\)$/.exec(t);
+  if (m) {
+    const p = m[1].split(/[\s,/]+/).filter(Boolean);
+    if (p.length < 3) return null;
+    const ch = p.slice(0, 3).map((x) => (x.endsWith("%") ? (parseFloat(x) / 100) * 255 : parseFloat(x)));
+    if (ch.some((n) => !Number.isFinite(n))) return null;
+    return [ch[0], ch[1], ch[2], alphaOf(p[3])];
+  }
+  m = /^color\(\s*srgb\s+([^)]+)\)$/.exec(t);
+  if (m) {
+    const p = m[1].split(/[\s/]+/).filter(Boolean);
+    if (p.length < 3) return null;
+    const ch = p.slice(0, 3).map((x) => parseFloat(x) * 255);
+    if (ch.some((n) => !Number.isFinite(n))) return null;
+    return [ch[0], ch[1], ch[2], alphaOf(p[3])];
+  }
+  m = /^#([0-9a-f]{6})$/.exec(t);
+  if (m) {
+    const v = m[1];
+    return [parseInt(v.slice(0, 2), 16), parseInt(v.slice(2, 4), 16), parseInt(v.slice(4, 6), 16), 1];
+  }
+  return null;
+}
+
+function relLuminance(c: readonly number[]): number {
+  const lin = (v: number) => {
+    const x = Math.min(255, Math.max(0, v)) / 255;
+    return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+}
+
+function contrastRatio(a: readonly number[], b: readonly number[]): number {
+  const la = relLuminance(a);
+  const lb = relLuminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+const latestAppearance = new WeakMap<Document, ReaderAppearanceEx>();
+
+function fixPublisherColors(doc: Document, a: ReaderAppearanceEx) {
+  try {
+    const win = doc.defaultView;
+    if (!win || !doc.body || typeof doc.createTreeWalker !== "function" || typeof doc.querySelectorAll !== "function") return;
+    for (const el of Array.from(doc.querySelectorAll(`[${COLOR_FIX_ATTR}]`))) el.removeAttribute(COLOR_FIX_ATTR);
+    const page = parseCssColor(a.bgColor);
+    if (!page) return;
+    const HTML_NS = "http://www.w3.org/1999/xhtml";
+    const owners = new Set<Element>();
+    const walker = doc.createTreeWalker(doc.body, 4 /* NodeFilter.SHOW_TEXT */);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!/\S/.test(n.nodeValue ?? "")) continue;
+      const el = n.parentElement;
+      if (!el || el.namespaceURI !== HTML_NS) continue;
+      const tag = el.localName;
+      if (tag === "script" || tag === "style" || tag === "noscript") continue;
+      owners.add(el);
+    }
+    type Back = { rgb: Rgba; own: boolean } | null;
+    const backs = new Map<Element, Back>();
+    const backOf = (el: Element | null): Back => {
+      if (!el || el === doc.body || el === doc.documentElement) return { rgb: page, own: false };
+      const hit = backs.get(el);
+      if (hit !== undefined) return hit;
+      const cs = win.getComputedStyle(el);
+      let res: Back;
+      if (cs.backgroundImage && cs.backgroundImage !== "none") res = null;
+      else {
+        const bg = parseCssColor(cs.backgroundColor);
+        if (bg && bg[3] >= 0.5) {
+          const k = bg[3];
+          res = { rgb: [bg[0] * k + page[0] * (1 - k), bg[1] * k + page[1] * (1 - k), bg[2] * k + page[2] * (1 - k), 1], own: true };
+        } else res = backOf(el.parentElement);
+      }
+      backs.set(el, res);
+      return res;
+    };
+    for (const el of owners) {
+      const fg = parseCssColor(win.getComputedStyle(el).color);
+      // alpha≈0 是出版方刻意隐藏的文字（无障碍占位等），不替它显形
+      if (!fg || fg[3] < 0.1) continue;
+      const back = backOf(el);
+      if (!back) continue;
+      const k = fg[3];
+      const shown = [fg[0] * k + back.rgb[0] * (1 - k), fg[1] * k + back.rgb[1] * (1 - k), fg[2] * k + back.rgb[2] * (1 - k)];
+      if (contrastRatio(shown, back.rgb) >= COLOR_FIX_MIN_RATIO) continue;
+      let kind: "fg" | "dark" | "light" = "fg";
+      if (back.own) kind = relLuminance(back.rgb) > 0.4 ? "dark" : "light";
+      el.setAttribute(COLOR_FIX_ATTR, kind);
+    }
+  } catch {
+    // 兜底层：任何失败都退回出版方原色，不影响阅读
+  }
+}
+
+/**
  * 向章节 iframe 文档注入外观样式（每次 section 加载与外观变更时调用；flow 用于按模式微调媒体规则）。
  * opts.cssZoom=false 用于固定版式（foliate-fxl）：它的 zoom 由 renderer 属性做 transform 缩放，
  * 再在文档里套一层 CSS zoom 会双重放大。
@@ -388,6 +529,19 @@ export function injectAppearanceStyle(
     `body { background: ${a.bgColor} !important; color: ${a.fgColor} !important; line-height: ${a.lineHeight} !important; }`,
     // ruby 注音随正文颜色（CJK 排版观察项，L1 日文夹具覆盖）
     "rt { color: inherit; }",
+    `html body [${COLOR_FIX_ATTR}="fg"] { color: ${a.fgColor} !important; }`,
+    `html body [${COLOR_FIX_ATTR}="dark"] { color: ${COLOR_FIX_DARK} !important; }`,
+    `html body [${COLOR_FIX_ATTR}="light"] { color: ${COLOR_FIX_LIGHT} !important; }`,
     ...(force ? [forcedPublisherFontCss(family)] : [])
   ].join("\n");
+  latestAppearance.set(doc, a);
+  fixPublisherColors(doc, a);
+  // 出版方样式表若尚未加载完，此刻量到的是半成品；load 后按最新外观复核一次
+  const win = doc.defaultView;
+  if (win && doc.readyState !== "complete" && typeof win.addEventListener === "function") {
+    win.addEventListener("load", () => {
+      const latest = latestAppearance.get(doc);
+      if (latest) fixPublisherColors(doc, latest);
+    }, { once: true });
+  }
 }

@@ -10,6 +10,131 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.16",
+    date: "2026-12-12",
+    items: [
+      {
+        kind: "new",
+        text: {
+          zh: "AI 解释可以联网配图。",
+          en: "AI explanations can show images from online sources."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "AI 解释里的配图点开大图后，可以直接点「图片挖空」进入挖空编辑器；原「制卡」按钮改名为「插入制卡」，两者不再混淆。",
+          en: "When viewing an image from an AI explanation, you can now click \"Image occlusion\" to open the occlusion editor directly. The former \"Make card\" button is now \"Insert into card\" so the two actions are easy to tell apart."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "从配图大图进入图片挖空时，图片与工具栏会平滑左移，右侧面板从右边滑入，不再出现界面闪一下的跳变。",
+          en: "Entering image occlusion from an enlarged explanation image now glides the image and toolbar left while the side panel slides in, with no flash or jump."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "配图查看器里的「插入制卡」按钮不再是常驻绿色：平时与同排按钮一样是描边样式，鼠标悬浮时才以主题色填充。",
+          en: "The \"Insert into card\" button in the image viewer is no longer always green; it now matches the other outline buttons and reveals the accent color on hover."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "配图查看器的工具条按钮已统一：复制图片、插入制卡、图片挖空、缩放等按钮平时都是描边样式，悬浮时才显示主题色；关闭按钮悬浮时显示红色。",
+          en: "The image viewer toolbar now behaves consistently: Copy image, Insert into card, Image occlusion and zoom buttons stay outlined until hovered, and the Close button reveals red on hover."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "图片挖空编辑器的「裁剪图片」「AI 挖空」「撤销」按钮也统一为平时描边、悬浮才显示主题色，「清空」悬浮时显示红色；未进行挖空时，撤销和清空仍保持灰色不可点击。",
+          en: "The Crop image, AI occlusion and Undo buttons in the occlusion editor now also stay outlined until hovered, while Clear reveals red on hover; Undo and Clear remain grey and disabled until there is something to act on."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "AI 解释里的人物配图不再受「是否在世」或内部知名度阈值限制；在世人物也能正常显示肖像。",
+          en: "Portraits in AI explanations are no longer restricted by whether the person is living or by an internal notability threshold; living people can show portraits too."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "雨林皮肤下，书架的目录表视图补齐了圆角风格：表头、行高亮、封面缩略图、进度条和语言标签都与封面墙保持一致。",
+          en: "In the Rainforest skin, the shelf table view now matches the cover wall: rounded header, row highlight, cover thumbnails, progress bars and language tags."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "书架目录表视图里，「语言」那一列现在可以直接点击修改书籍语言，不必再去行末找语言按钮。",
+          en: "In the shelf table view, the Language column is now clickable: change a book's language right there instead of hunting for the language button at the end of the row."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "导入 PDF 后，书架会自动显示这本书的第一页作为封面；之前已经导入的 PDF 也会在后台逐步补齐封面，不需要手动操作。",
+          en: "PDFs now show their first page as the shelf cover automatically after import. Previously imported PDFs also get covers filled in gradually in the background, with no manual step."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "页宽不一致的 PDF，阅读时所有页面统一为同一宽度；适应宽度、适应页面、百分比缩放、快捷键与触控板捏合都按这个共同宽度计算，双页对开也保持等宽，已导入的 PDF 无需重新导入。",
+          en: "PDFs with mixed page widths now show every page at one common width; fit width, fit page, percentage zoom, shortcuts and trackpad pinch all follow it, two-page spreads stay equal, and existing PDFs pick it up without re-importing."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "阅读页外观新增「雨林夜」深色主题，配色与雨林皮肤的深色模式一致：夜间阅读时，正文、顶栏、浮层和控件一起变暗。",
+          en: "A new Rainforest Night dark theme is available for the reader: its colors match the Rainforest skin's dark mode, so the body text, top bar, overlays and controls all dim together for night reading."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "阅读页外观中的「羊皮」更名为「雨林日」，配色改为与雨林皮肤的浅色纸面同色。",
+          en: "The reader's \"Sepia\" theme is now called \"Rainforest Day\" and uses the same light paper tone as the Rainforest skin."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复使用雨林皮肤时，阅读设置选「跟随应用」进入阅读后界面突然变白的问题：现在浅色下直接使用「雨林日」，深色下直接使用「雨林夜」，阅读页与书架页的外观保持一致。",
+          en: "Fixed the reader turning white when the Rainforest skin was active and the reading theme was set to \"Match app\": it now uses Rainforest Day in light mode and Rainforest Night in dark mode, so the reader and shelf stay visually consistent."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复部分阅读材料在深色主题下文字看不清的问题：有些电子书把正文颜色写死成黑色，在「暗夜」「雨林夜」下几乎无法阅读；现在会自动换成与主题相配的浅色。",
+          en: "Fixed unreadable text in some books under dark themes: some e-books hard-code their body text to black, which was nearly impossible to read in Dark and Rainforest Night; such text now automatically switches to a theme-appropriate light color."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复阅读 PDF 时，正文里的链接会透到结构全景上的问题：打开结构全景后，链接位置不再出现可点击的色块，也不会误触打开链接。",
+          en: "Fixed PDF links bleeding through the Structure Atlas: after opening the atlas, link areas no longer show a clickable highlight or open links by accident."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复阅读 PDF 并打开随文结构时，展开或收起右侧制卡台会让页面闪一下、正文被挤到左侧、右边空出一大片的问题；收起制卡台后，正文也不再与随文结构重叠，始终是左正文、右结构列。",
+          en: "Fixed PDF reading with Structure Flow: opening or closing the right-hand card desk no longer makes the page jump, squeeze the text to the left or leave a wide empty gap, and after closing the desk the text stays clear of the structure column instead of overlapping it."
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.15",
     date: "2026-12-06",
     items: [

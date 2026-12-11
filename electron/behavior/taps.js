@@ -176,9 +176,11 @@ const TAPS = {
 
 /** 只计数（带理由）：不产生行为事件，仍进 ipc_daily 诊断计数 */
 const COUNT_ONLY = {
+  "系统自动生成封面和维护本地退避状态": ["library:setItemCover", "library:pdfCoverBackfillMark"],
   "只读查询（真源各自唯一，不重复记行为）": [
     "library:list", "library:doc", "library:itemByDoc", "library:readBookFile", "library:readPdfFile",
     "library:pasteAnchor",
+    "library:pdfCoverCandidates", "library:pdfCoverSource",
     "library:readFileBytes", "library:readContentImages", "library:readEbookFile",
     "extracts:listDue", "extracts:listAll", "extracts:get", "extracts:chain",
     "limits:usage", "limits:state", "limits:validate", "session:queue", "session:counts", "undo:info",
@@ -229,6 +231,7 @@ const COUNT_ONLY = {
   "批量操作语义由参数 op 决定（T7 埋点细分）": ["cards:batch"],
   "卡片辨析链接（并入 card.edited 预留）": ["card-links:add", "card-links:update", "card-links:listForCard"],
   "图片资产写入（非学习行为）": ["assets:saveImage"],
+  "在线配图及图片缓存（非学习行为）": ["genui:imageCandidates", "genui:imageResolve", "genui:imageToAsset", "genui:imageDataUrl", "genui:imageClearCache"],
   "草稿节流自动保存（不计行为）": ["journal:draftSave", "journal:flush"],
   "应用更新（联网面在 D180 登记，不是学习行为）": ["update:check", "update:download", "update:install"],
   "导图视图/运行控制（无独立行为语义）": [

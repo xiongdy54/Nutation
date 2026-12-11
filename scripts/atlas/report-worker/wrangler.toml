@@ -1,0 +1,8 @@
+name = "atlas-report"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "atlas-report"
+database_id = "e387b63b-e5de-4527-921c-896332376950"

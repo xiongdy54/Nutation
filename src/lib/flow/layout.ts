@@ -27,6 +27,8 @@ export const FLOW = {
   BAR_MAX: 10, LABEL_GAP: 16, PAD_R: 20, INDENT: 0,
   BRAID_MIN: 64, BRAID_PREF: 96, BRAID_MAX: 160,
   MAX_SHIFT: 200, KEEP_LEFT: 40, SHIFT_STEP: 8, SHIFT_HYST: 16, TEXT_MIN: 480,
+  /** D380：正文宽度固定（canReserve=false，PDF 不画彩带）时，正文与结构列之间允许的最小间距 */
+  BRAID_FIXED_MIN: 24,
   HL_PAD_X: 6, HL_PAD_Y: 2, HL_R: 3, HL_MERGE_GAP: 28, HL_FADE_W: 140, // §14.4：矩形右端向内渐隐长度
   HEADER_FS: 11, HEADER_LH: 16, HEADER_GAP: 10, BACK_H: 22,
   ROW_PAD_Y: 4, ROW_GAP: 6, MORE_H: 20, META_W: 44,
@@ -87,10 +89,19 @@ export function planColumn(env: FlowEnv, prev: FlowPlan | null): FlowPlan {
       const p = make(tag === "compact" ? "compact" : "shift", s, 0, lw);
       return p.right > vp.right - 4 ? null : p;
     }
-    if (vw - reserveW(lw) >= FLOW.TEXT_MIN) {
+    if (env.canReserve !== false && vw - reserveW(lw) >= FLOW.TEXT_MIN) {
       const p = make(tag === "compact" ? "compact" : "reserve", 0, reserveW(lw), lw);
       // 预留后正文在剩余宽度内重排居中：宿主重排完成后会以新的 textRight 再算一次（此时 room 足够 → inside/compact 且 reserve 保持）
       return p.right > vp.right - 4 ? null : p;
+    }
+    // D380：正文宽度固定、不能预留时（数值缩放 PDF；PDF 不画彩带，D350），平移用满 maxShift，
+    // 彩带间距收窄到 BRAID_FIXED_MIN——否则差几个像素就退成只有色条的 whisper，结构条目文字全部消失。
+    if (env.canReserve === false) {
+      const sf = Math.floor(maxShift / FLOW.SHIFT_STEP) * FLOW.SHIFT_STEP;
+      if (sf > 0) {
+        const p = make(tag === "compact" ? "compact" : "shift", sf, 0, lw);
+        if (p.barX - (env.textRight - sf) >= FLOW.BRAID_FIXED_MIN && p.right <= vp.right - 4) return p;
+      }
     }
     return null;
   };

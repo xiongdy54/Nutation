@@ -8,6 +8,7 @@ import type { GraphState } from "../../../lib/mindmap/v2/types";
 import { ROOT_ID } from "../../../lib/mindmap/v2/types";
 import { childrenOf } from "../../../lib/mindmap/v2/graph";
 import { eventBus } from "../../../lib/eventbus";
+import { registerDockHost } from "../../../lib/workbenchLayout";
 import { useT } from "../../../lib/i18n";
 import {
   COLUMN,
@@ -37,6 +38,8 @@ export interface StructureFlowHostProps {
   open: boolean;
   /** 阅读引擎（D350）：PDF 中隐藏段落高亮与彩带，只保留右侧结构列；缺省按 foliate 处理 */
   engineKind?: "pdf" | "foliate";
+  /** 正文被预留挤窄后能否重排；数值缩放的 PDF 页宽固定，必须为 false（缺省 true） */
+  canReserve?: boolean;
   /** 结构全景正盖着正文（走关闭编排） */
   covered: boolean;
   /** 关闭方式：fade＝原有淡出编排；handoff＝结构全景交接（瞬时收起渲染层，复位延后） */
@@ -297,7 +300,11 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
     return { left: vr.left, top: vr.top, right: vr.right, bottom: vr.bottom };
   }, [viewportEl]);
 
-  /** §14.5：版心＝「未预留时量到的宽度」在【当前】视口里居中——resize / 平移 / 预留都不再互相污染 */
+  /** 版心＝「未预留时量到的宽度」在【当前】视口里居中——resize / 平移 / 预留都不再互相污染 */
+  // D380 修订：canReserve 随阅读设置异步到位（首渲染时设置未载入、缩放按缺省档算），
+  // 必须经 ref 读最新值——syncPlan 是稳定回调，直接闭包 props 会永远停在首渲染的 true。
+  const canReserveRef = useRef(props.canReserve !== false);
+  canReserveRef.current = props.canReserve !== false;
   const baseTextNow = useCallback((vp: FlowEnv["viewport"]) => {
     const vw = Math.max(1, vp.right - vp.left);
     const w = Math.min(baseWRef.current ?? vw * 0.6, vw - 8);
@@ -308,7 +315,10 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
     const vp = readViewport();
     const base = baseTextNow(vp);
     const prev = planRef.current;
-    const next = planColumn({ on: true, viewport: vp, textLeft: base.left, textRight: base.right }, prev);
+    const next = planColumn(
+      { on: true, viewport: vp, textLeft: base.left, textRight: base.right, canReserve: canReserveRef.current },
+      prev,
+    );
     // 预留保持（§5.3）：决策用 baseText（未预留版心）；reserve 方案的 barX 再用重排后的实际 textRight 修正
     if (next.reserve > 0) {
       const bw = FLOW.BAR_MAX + FLOW.LABEL_GAP + next.labelW + FLOW.PAD_R;
@@ -327,6 +337,21 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
       if (shiftEl) shiftEl.style.transform = s ? `translateX(${-s}px)` : "";
     },
     [shiftEl],
+  );
+  /** 瞬时落定平移（跳过 .flow-shift-target 的 420ms 过渡）：正文此刻不可见，或由外层 FLIP 负责视觉过渡 */
+  const applyShiftInstant = useCallback(
+    (s: number) => {
+      if (!shiftEl) {
+        applyShift(s);
+        return;
+      }
+      const prev = shiftEl.style.transition;
+      shiftEl.style.transition = "none";
+      applyShift(s);
+      void shiftEl.offsetWidth; // 先让无过渡的终值生效，再恢复过渡
+      shiftEl.style.transition = prev;
+    },
+    [shiftEl, applyShift],
   );
   const applyGutter = useCallback(
     (r: number) => {
@@ -483,6 +508,13 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
         }
         sampleGeometry(true);
         syncPlan();
+        // 预留与平移同时变化时（如 预留 → 平移），排布生效 effect 只发起了预留变更；重排后的排布
+        // 与发起时相同，effect 不会再跑——平移必须在这里补上，否则正文停在中央、结构列压在正文上。
+        const settled = planRef.current;
+        if (settled && settled.reserve === currentReserve.current && settled.shift !== currentShift.current) {
+          applyShiftInstant(settled.shift); // 正文仍处于淡出，直接落位
+          sampleGeometry(true);
+        }
         if (shiftEl) shiftEl.style.opacity = "1";
         setMotion("turn");
         setArmed(true);
@@ -492,8 +524,24 @@ export default function StructureFlowHost(props: StructureFlowHostProps) {
         if (gen === reserveGenRef.current) pendingReserveRef.current = null;
       }
     },
-    [applyGutter, sampleGeometry, shiftEl, syncPlan, bump, settleMotion, waitRelayout, viewportEl],
+    [applyGutter, applyShiftInstant, sampleGeometry, shiftEl, syncPlan, bump, settleMotion, waitRelayout, viewportEl],
   );
+
+  // 制卡台页内开合：布局落到终态的同一刻（FLIP 量终点之前）同步重算排布并瞬时落定平移，
+  // 让平移并入阅读器宿主的那一次 FLIP——否则 FLIP 结束后 ResizeObserver 才补一段 420ms 平移（「平移后再闪一下」）。
+  // 需要改预留的情形（正文须重排）仍交给 ResizeObserver 收口的 changeReserve。
+  useEffect(() => {
+    return registerDockHost({
+      capture: () => [],
+      afterToggle: () => {
+        if (stageRef.current !== "open" || pendingReserveRef.current !== null) return;
+        syncPlan();
+        const p = planRef.current;
+        if (!p || p.reserve !== currentReserve.current || p.shift === currentShift.current) return;
+        applyShiftInstant(p.shift);
+      },
+    });
+  }, [syncPlan, applyShiftInstant]);
 
   // ---------------------------------------------------------------- 打开 / 关闭
   const waitRailClosed = useCallback(async () => {

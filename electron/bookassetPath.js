@@ -9,10 +9,14 @@ function resolveBookassetPath(userData, requestUrl) {
   const itemId = url.hostname;
   let filename;
   try { filename = decodeURIComponent(url.pathname).replace(/^\//, ""); } catch { return null; }
-  if (!ITEM_ID_RE.test(itemId) || !FILE_RE.test(filename)) return null;
+  return resolveAssetFile(userData, itemId, filename);
+}
+function resolveAssetFile(userData, itemId, filename) {
+  if (typeof itemId !== "string" || typeof filename !== "string" ||
+      !ITEM_ID_RE.test(itemId) || !FILE_RE.test(filename)) return null;
   const root = path.resolve(userData, "assets");
   const file = path.resolve(root, itemId, filename);
   if (!file.startsWith(root + path.sep)) return null;
   return file;
 }
-module.exports = { resolveBookassetPath };
+module.exports = { resolveBookassetPath, resolveAssetFile, ITEM_ID_RE };

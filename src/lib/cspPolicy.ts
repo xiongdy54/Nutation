@@ -7,7 +7,7 @@ export const CSP_DIRECTIVES: readonly string[] = [
   "default-src 'self'",
   "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: bookasset: https:",
+  "img-src 'self' data: blob: bookasset: nuiimg: https:",
   "font-src 'self' data: blob: pdfres:",
   "media-src 'self' data: blob: bookasset: https:",
   "connect-src 'self' data: blob: bookasset: pdfres:",

@@ -66,6 +66,7 @@ import { computeSettingsNotices, latestSaneBackupAt, type SettingsNotice, type S
 // 显式 behavior:"smooth" 会压过 theme.css 的 scroll-behavior:auto !important，只判 matchMedia 不够。
 import { motionPreference } from "../lib/mindmap/v2/animate";
 import { useGenuiAutoCards } from "../lib/genuiSettings";
+import { normalizeGenuiImageRelay, readGenuiImageSettings, type GenuiImageRelay } from "../lib/genuiImageSettings";
 import BufferedInput from "./BufferedInput";
 
 // C-37：新增 "system"（跟随系统）——theme 存的是解析后的落窗档（accent 默认值按它取），
@@ -523,6 +524,108 @@ function GenuiSettingsRow() {
         </button>
       </div>
     </div>
+  );
+}
+
+function GenuiImageSettingsRows() {
+  const T = useT();
+  const [settings, setSettings] = useState<Awaited<ReturnType<typeof readGenuiImageSettings>> | null>(null);
+  const [relayDraft, setRelayDraft] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void readGenuiImageSettings().then((value) => {
+      if (alive) setSettings(value);
+    });
+    return () => { alive = false; };
+  }, []);
+
+  if (!settings) return null;
+
+  const relayOptions = [
+    { value: "weserv", label: T("images.weserv.nl") },
+    { value: "photon", label: T("Photon") },
+    { value: "off", label: T("关闭") },
+    { value: "custom", label: T("自定义") },
+  ];
+  const relayMode = relayOptions.some(({ value }) => value === settings.relay) ? settings.relay : "custom";
+  const draft = relayDraft ?? (relayMode === "custom" ? settings.relay : "");
+  const customRelay = normalizeGenuiImageRelay(draft);
+
+  function saveRelay(relay: GenuiImageRelay) {
+    setRelayDraft(null);
+    setSettings((current) => current && { ...current, relay });
+    void settingsStore.set("app", "genuiImageRelay", relay);
+  }
+
+  const toggles = [
+    {
+      label: T("图片可能有助于理解时联网取图"),
+      info: T("解释里出现人物、物种、解剖结构、机械原理、艺术作品等对象时，用本地知识图谱匹配后取一张图（只显示来源与作者）。关闭后不发起任何图片请求。"),
+      on: settings.enabled,
+      change: (enabled: boolean) => {
+        setSettings((current) => current && { ...current, enabled });
+        void settingsStore.set("app", "genuiImages", enabled);
+      },
+    },
+    {
+      label: T("允许未核实的搜索结果兜底"),
+      info: T("本地图源没有这张图时，允许用中文搜索兜底。搜索结果不保证是同一对象，会标注「未核实」，默认折叠显示。"),
+      on: settings.search,
+      change: (search: boolean) => {
+        setSettings((current) => current && { ...current, search });
+        void settingsStore.set("app", "genuiImageSearch", search);
+      },
+    },
+  ];
+
+  return (
+    <>
+      {toggles.map(({ label, info, on, change }) => (
+        <div className="settings-row" key={label}>
+          <span className="settings-row-label">
+            {label}
+            <SettingsInfo label={label}>{info}</SettingsInfo>
+          </span>
+          <div className="seg-tabs seg-tabs-sm" role="group" aria-label={label}>
+            <button type="button" className={on ? "active" : ""} aria-pressed={on} onClick={() => change(true)}>{T("开启")}</button>
+            <button type="button" className={!on ? "active" : ""} aria-pressed={!on} onClick={() => change(false)}>{T("关闭")}</button>
+          </div>
+        </div>
+      ))}
+      <div className="settings-row">
+        <span className="settings-row-label">
+          {T("图片中继服务")}
+          <SettingsInfo label={T("图片中继服务")}>
+            {T("维基共享资源直连不通时，经公开中继服务取图（默认 images.weserv.nl；可换成 Photon 或自建地址）。")}
+          </SettingsInfo>
+        </span>
+        <Dropdown
+          title={T("图片中继服务")}
+          value={relayDraft !== null ? "custom" : relayMode}
+          options={relayOptions}
+          onChange={(value) => {
+            if (value === "custom") setRelayDraft(draft);
+            else if (value === "weserv" || value === "photon" || value === "off") saveRelay(value);
+          }}
+        />
+      </div>
+      {(relayDraft !== null || relayMode === "custom") && (
+        <div className="form-field">
+          <label htmlFor="genui-image-relay-template">{T("自定义图片中继地址")}</label>
+          <div className="settings-row settings-row-wrap">
+            <input
+              id="genui-image-relay-template"
+              value={draft}
+              placeholder={T("https://…/{url}")}
+              onChange={(event) => setRelayDraft(event.target.value)}
+            />
+            <button type="button" className="btn btn-secondary btn-sm" disabled={!customRelay.startsWith("https://") || customRelay === settings.relay} onClick={() => saveRelay(customRelay)}>
+              {T("保存")}
+            </button>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -1074,6 +1177,7 @@ function AISection() {
       {notice && <p className={notice.ok ? "ai-test-ok" : "ai-test-fail"}>{notice.text}</p>}
 
       <GenuiSettingsRow />
+      <GenuiImageSettingsRows />
       <MindmapSettingsBlock models={models} />
     </SettingsSection>
   );
@@ -1793,7 +1897,7 @@ function ReaderSection() {
           <SettingsInfo label={T("主题预设")}>{T("与阅读器顶栏「主题」菜单读写同一份设置。")}</SettingsInfo>
         </span>
         <div className="seg-tabs">
-          {(["auto", "paper", "sepia", "dark", "custom"] as const).map((t) => (
+          {(["auto", "paper", "sepia", "forestNight", "dark", "custom"] as const).map((t) => (
             <button
               key={t}
               className={a.theme === t ? "active" : ""}
@@ -1804,7 +1908,7 @@ function ReaderSection() {
                 save({ ...cfg, appearance: next });
               }}
             >
-              {t === "auto" ? T("跟随应用") : t === "paper" ? T("纸白") : t === "sepia" ? T("羊皮") : t === "dark" ? T("暗夜") : T("自定义")}
+              {t === "auto" ? T("跟随应用") : t === "paper" ? T("纸白") : t === "sepia" ? T("雨林日") : t === "forestNight" ? T("雨林夜") : t === "dark" ? T("暗夜") : T("自定义")}
             </button>
           ))}
         </div>
@@ -2473,6 +2577,41 @@ function UpdateSection() {
   );
 }
 
+function GenuiImageCacheRow() {
+  const T = useT();
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<number | "failed" | null>(null);
+  const api = (window as Window & { genuiImageAPI?: { clearCache: () => Promise<{ freed: number }> } }).genuiImageAPI;
+
+  async function clearCache() {
+    if (!api) {
+      setResult("failed");
+      return;
+    }
+    setBusy(true);
+    setResult(null);
+    try {
+      const { freed } = await api.clearCache();
+      setResult(freed);
+    } catch {
+      setResult("failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="settings-row settings-row-wrap">
+      <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void clearCache()}>
+        {T("清除图片缓存")}
+      </button>
+      <span className="form-hint" role="status">
+        {result === "failed" ? T("未能清除图片缓存。") : result !== null ? T("已清除 {n} 张图片缓存。", { n: result }) : null}
+      </span>
+    </div>
+  );
+}
+
 // ---------- 关于（v49.7 / D181）：应用信息 + 开源许可清单 ----------
 // 纯信息节：零设置键；唯一交互＝项目主页外链（D293，不进设置存储、不发请求）。
 // 许可清单为静态数据手工维护，口径＝运行时直接依赖
@@ -2544,7 +2683,7 @@ function AboutSection() {
         </a>
       </div>
       <p className="form-hint">
-        {T("本地优先的桌面渐进阅读学习软件：数据全部保存在本机；核心功能零网络、零账号，仅在显式配置 AI 服务或检查更新时联网。")}
+        {T("本地优先的桌面渐进阅读学习软件：你的数据全部保存在本机，不上传开发者服务器；核心功能离线可用，在线功能（AI 服务、在线配图、在线知识全谱、检查更新）可单独开关，关闭即零请求。")}
       </p>
       <h4>{T("开源许可")}</h4>
       <p className="form-hint">{T("本应用构建于以下开源项目之上，感谢原作者与贡献者。")}</p>
@@ -2563,6 +2702,7 @@ function AboutSection() {
       <p className="form-hint oss-tail">
         {T("清单覆盖运行时直接依赖；各组件的完整许可证文本与版权声明，以其官方发布页为准。")}
       </p>
+      <GenuiImageCacheRow />
     </SettingsSection>
   );
 }
@@ -4143,7 +4283,7 @@ export default function SettingsPanel({
               </div>
             </SettingsSection>
 
-            {/* v49.7（D181）：关于——纯信息节（应用信息 + 开源许可），左栏按钮 15 → 16 */}
+            {/* 关于：应用信息、开源许可和图片缓存操作 */}
             <AboutSection />
           </div>
         </div>

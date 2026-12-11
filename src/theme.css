@@ -1050,6 +1050,29 @@ html[data-wb-open="1"][data-wb-place="right"] .topbar { --tb-split: var(--wb-w);
    用 :not(:disabled) 限定，避免按下态样式压过 disabled 外观。 */
 .btn-secondary:not(:disabled):active { background: var(--grey-2); }
 .btn-outline:not(:disabled):active { background: var(--grey-2); }
+/* 推荐动作的「hover 揭示」档（D374）：常态与描边钮一致，仅悬停/按下显示主题色。
+   与复习页评分钮（D100）同口径：常态无彩色，hover 用 accent 填充、-on 反白。 */
+.btn-accent-reveal:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-on);
+}
+.btn-accent-reveal:not(:disabled):active {
+  background: var(--accent-pressed);
+  border-color: var(--accent-pressed);
+  color: var(--accent-on);
+}
+/* 关闭类动作的红色揭示档（D375）：常态仍是描边钮，仅悬停/按下显示错误色。 */
+.btn-danger-reveal:hover:not(:disabled) {
+  background: var(--error);
+  border-color: var(--error);
+  color: var(--error-on);
+}
+.btn-danger-reveal:not(:disabled):active {
+  background: var(--error-pressed);
+  border-color: var(--error-pressed);
+  color: var(--error-on);
+}
 .btn-danger-outline:not(:disabled):active {
   background: color-mix(in srgb, var(--error) 18%, transparent);
 }
@@ -1866,7 +1889,7 @@ html[data-wb-open="1"][data-wb-place="right"] .topbar { --tb-split: var(--wb-w);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.shelf-table .col-act { width: 136px; text-align: right; } /* 4 枚 28px 图标 + 24px padding */
+.shelf-table .col-act { width: 108px; text-align: right; } /* 3 枚 28px 图标 + 24px padding（语言选择已移入「语言」列） */
 .shelf-table .t-title { font-size: var(--fs-body); font-weight: 500; line-height: 1.4; }
 /* v49.165 / D335：目录表就地改名输入框复用 .cap-input（与封面墙同一外观与行为）。
    图注行是 flex，`flex:1` 让输入框占满名称位；表格里没有 flex 上下文 → 显式补满标题列宽。 */
@@ -1994,7 +2017,18 @@ html[data-wb-open="1"][data-wb-place="right"] .topbar { --tb-split: var(--wb-w);
     animation: fresh-outline var(--dur-enter) var(--ease-enter) calc(var(--dur-view) + 8 * 30ms) backwards;
   }
 }
-.shelf-table .col-act .dd { display: inline-block; }
+.shelf-table .col-act .dd,
+.shelf-table .col-lang .dd { display: inline-block; }
+.shelf-table .lang-pick {
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  line-height: inherit;
+  cursor: pointer;
+  border-radius: var(--radius-control);
+}
+.shelf-table .lang-pick:hover { background: var(--grey-2); border-color: var(--border-strong); color: var(--text-primary); }
 .shelf-table .col-act .act { color: var(--text-secondary); }
 .shelf-table .col-act .act:hover { background: var(--grey-2); color: var(--text-primary); }
 
@@ -5460,6 +5494,19 @@ body.motion-off .review-progress > b { transition: none; }
   cursor: var(--overlay-close-cursor);
   animation: image-focus-fade var(--dur-enter) var(--ease);
 }
+/* D373：从配图查看器接管时纸面必须瞬时到位——只动内容，不再整层淡入（否则会先露出底层界面） */
+.occlusion-editor-layer.occlusion-editor-from-viewer { animation: none; }
+/* 接管首帧：原图按浏览界面的视口矩形占位，直到真实图片完成 FLIP 对齐 */
+.occlusion-editor-handoff-img {
+  position: fixed;
+  z-index: 1;
+  display: block;
+  max-width: none;
+  max-height: none;
+  object-fit: fill;
+  pointer-events: none;
+}
+.image-focus-caption { transition: opacity var(--dur-panel) var(--ease-out-soft); }
 /* R1：主区（工具条+画布）与右栏并排——工具条随主区在流内定位，与右栏无覆盖可能 */
 .occlusion-editor-main {
   position: absolute;
@@ -5488,6 +5535,8 @@ body.motion-off .review-progress > b { transition: none; }
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
+  transition: transform var(--dur-panel) var(--ease-out-soft);
+  will-change: transform;
 }
 /* 用户实测修正（D98）：动作按钮窄幅下文字换行成竖排——一律禁换行、不收缩 */
 .image-focus-actions .btn,
@@ -5549,6 +5598,8 @@ body.motion-off .review-progress > b { transition: none; }
   background: var(--paper);
   box-shadow: var(--shadow-dialog);
   cursor: default;
+  transition: transform var(--dur-panel) var(--ease-out-soft);
+  will-change: transform;
 }
 .occlusion-editor-imgbox > img {
   display: block;
@@ -5682,6 +5733,8 @@ body.motion-off .review-progress > b { transition: none; }
   padding: var(--sp-4);
   cursor: default;
   user-select: text;
+  transition: transform var(--dur-panel) var(--ease-enter), opacity var(--dur-panel) var(--ease-enter);
+  will-change: transform;
 }
 .occlusion-editor-rail-label {
   display: flex;
@@ -5809,6 +5862,10 @@ body.motion-off .review-progress > b { transition: none; }
   .image-focus-stage { transition: none; }
   .occlusion-editor-layer { animation: none; }
   .occlusion-editor-stage { transition: none; }
+  .occlusion-editor-toolbar,
+  .occlusion-editor-imgbox,
+  .occlusion-editor-rail,
+  .image-focus-caption { transition: none; }
   .occlusion-editor-confirm { transition: none; }
   .occlusion-editor-row { transition: none; }
   .occlusion-editor-mask,
@@ -6091,6 +6148,11 @@ body.reader-surface {
 }
 .reader-engine-host .pdf-viewer-container .pdfViewer .page {
   margin: 0 auto 12px auto;
+}
+/* A spread centers within the viewport when it fits, and grows from the left edge when zoomed in. */
+.reader-engine-host .pdf-viewer-container .pdfViewer > .spread {
+  width: max-content;
+  min-width: calc(100% - 7px); /* pdf.js 6.3 的 spread 左右各 3.5px。 */
 }
 
 /* ---------- 文中留痕（v48.24 批3 §4）：阅读器里的只读摘录标记 ---------- */
@@ -6728,6 +6790,10 @@ body.reader-surface {
   position: relative;
   flex: 1 1 auto;
   min-width: 0;
+  /* D379：正文必须自成层叠上下文。pdf.js 给每条注释容器依次写 z-index 0/2/4/…，
+     若正文不隔离，z-index ≥ 8 的注释容器会越过 .reader-atlas-layer 的 z-index 7，
+     在结构全景上留下可 hover / 可点击的链接块。isolation 不改变布局与正文内部排序。 */
+  isolation: isolate;
 }
 /* ---------- 阅读器侧栏三页签（批 4 Task 15 / 规格 §5.3） ---------- */
 /* 页签行：与 Zotero 侧栏同规——三枚页签、当前项 accent 下划线、直角。
@@ -9514,6 +9580,8 @@ button.crumb-root:hover { color: var(--text-primary); text-decoration: underline
   outline: none;
   caret-color: var(--accent);
 }
+/* 题面里的图片（如生成式 UI 配图「制卡」）：限高显示，避免原尺寸撑出字段可视区而看不到 */
+.markdown-editor .ProseMirror img { display: block; max-width: 100%; max-height: 132px; width: auto; height: auto; margin: 2px 0; }
 /* 空文档占位：ProseMirror 空段渲染为 <p><br></p>，仅当整文档只有一个空段时以 ::before 显示 */
 .markdown-editor .ProseMirror[data-placeholder] p:first-child:last-child:has(> br:only-child)::before {
   content: attr(data-placeholder);

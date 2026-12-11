@@ -15,6 +15,7 @@
 export const ALLOWED_EVENTS = [
   "stats/updated",
   "library/changed",
+  "library/cover-changed", // D355: renderer-local PDF cover refresh
   "todo/changed",
   "pomodoro/tick",
   "pomodoro/phaseChange",

@@ -41,6 +41,22 @@
 继续补充完善全谱时：重跑第 4 步（新的或原来的旁路库，扩大 `limit` 或换学科）→ 第 5 步 → 第 6 步 → 第 7–9 步。
 `aliastype` 跳过全谱库里已分好类的别名，`define` 跳过已有定义的节点，所以每次只补缺。
 
+## D369 图片元数据（零 Token）
+
+从本地转储抽取 Commons 文件名、图注、外部标识符及 Wikipedia 首图，写入旁路库。需要并行扫描时使用与 `extract2.py` 相同的 NumPy 依赖。
+
+```text
+python extract_images.py scan <dump.json.bz2> <atlas.sqlite> <images.sqlite> --segments 128 --workers 16 --resume
+python extract_images.py pages <atlas.sqlite> <images.sqlite> --lang zh --page-props zhwiki-latest-page_props.sql.gz --lang en --page-props enwiki-latest-page_props.sql.gz
+python extract_images.py authors <images.sqlite> --limit 100 --batch 50 --sleep 0.5
+python extract_images.py stats <images.sqlite> --top 20
+python extract_images.py merge <atlas.sqlite> <images.sqlite> --out atlas-next.sqlite
+```
+
+`scan --resume` 跳过已提交的段。保持输入文件与 `--segments` 一致，`--workers` 可调整。`--limit-segments` 可限制单次运行的段数。`pages` 逐语言提交，并按 `pp_page` 连接 `wikibase_item` 与 `page_image_free`。
+只有可选的 `authors` 会联网，向 `commons.wikimedia.org` 发送公开文件名。`merge` 默认生成独立副本，确认目标后也可显式用 `--in-place`。
+核心库按保留节点复制四张图片表。格式 2 在线分片新增可选 `img/` 与 `manifest.imgStarts`，见 `shard_format.md`。小夹具测试使用 `node scripts/run-tests.mjs atlas-images`。
+
 ## 中心化增密（v49.155 / D324，设计 docs/design/KG-ATLAS-DELIVERY-ENRICH.md §4，数据源 docs/design/KG-ATLAS-ENRICH-SOURCES.md）
 
 补维基数据缺的「联想型」关系：只写情境层 `r` 边（带 `pred` 与 `edge.source` = `wp-cat` / `wp-seealso` / `cn` / `user-agg`），**绝不写骨架**。

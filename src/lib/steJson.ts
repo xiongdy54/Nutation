@@ -51,7 +51,7 @@ export interface SteViolation {
 }
 
 export const STE_AMBIGUITY_KEYS = ["polysemy", "pronoun-ref", "long-nesting", "hidden-agent", "negation-stack", "undefined-term", "register-mix", "quantity-vague", "idiom-figurative", "missing-condition"];
-export const STE_CAPS = { ambiguities: 2, readings: 2, terms: 3, glossary: 5, components: 2, answer: 5 };
+export const STE_CAPS = { ambiguities: 2, readings: 2, terms: 3, glossary: 5, components: 4, answer: 5 };
 /** D334：英文 STE 层句长上限（描述性写作 25 词） */
 export const STE_EN_LINE = 25;
 
@@ -573,7 +573,8 @@ export function steLint(doc: SteDoc | null, ctx: SteLintContext): SteViolation[]
       return;
     }
     const type = String(c.block.type ?? "") as PresentationKind;
-    if (STE_BLOCKED_KINDS.has(type)) out.push({ path, rule: "blocked", severity: "error", msg: `简明解读不能用「${type}」组件（类比 / 举例 / 拆句照抄会引入比喻、原文没有的信息或复述原句）——删除它` });
+    if (type === "image") out.push({ path, rule: "blocked", severity: "error", msg: "简明解读只使用原文信息，不能加入外部配图——删除 image 组件" });
+    else if (STE_BLOCKED_KINDS.has(type)) out.push({ path, rule: "blocked", severity: "error", msg: `简明解读不能用「${type}」组件（类比 / 举例 / 拆句照抄会引入比喻、原文没有的信息或复述原句）——删除它` });
     else if (v7 && type === "glossary") out.push({ path, rule: "blocked", severity: "error", msg: "术语只写进 glossary 字段，不要再放 glossary 组件——删除它" });
     else {
       const r = parseUIBlock(JSON.stringify(c.block));

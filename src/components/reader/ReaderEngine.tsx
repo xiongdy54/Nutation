@@ -89,9 +89,8 @@ export default function ReaderEngine({
         k.on("markClick", (i) => handlers.current.onMarkClick?.(i));
         k.on("zoomGesture", (i) => handlers.current.onZoomGesture?.(i));
         const j = handlers.current.jump;
-        // 首屏前先落模式/外观（避免先按引擎默认对开排一帧再闪回滚动）
-        // 仅 foliate：PDF 内核的 viewer 在 open 之前尚无文档，沿用原有 onReady 后应用的路径
-        try { if (engine === "foliate") await handlers.current.beforeOpen?.(k); } catch { /* 取设置失败则沿用默认 */ }
+        // 先给内核已保存的模式与外观，再按该几何恢复上次阅读位置。
+        try { await handlers.current.beforeOpen?.(k); } catch { /* 取设置失败则沿用默认 */ }
         if (disposed) return;
         await k.open(source, { location: j ? undefined : (handlers.current.initLocation ?? undefined) });
         if (disposed) return;
