@@ -32,7 +32,7 @@ import { useThrottled } from "./atlas/useThrottled";
 import { ATLAS_T, atlasChain, defaultExpanded, expandFor, normalizeSnapshot, type FlowSnapshot } from "../../lib/flow/atlasLayout";
 import { eventBus } from "../../lib/eventbus";
 import { settingsStore } from "../../lib/settings";
-import { useT } from "../../lib/i18n";
+import { getLocale, useT } from "../../lib/i18n";
 import { ensureFed, flattenToc, resetFeed, subscribeFeed, type TocItem } from "../../lib/mindmapFeed";
 import { track } from "../../lib/behavior/track";
 
@@ -96,7 +96,7 @@ export default function MindmapTab(props: MindmapTabProps) {
   const bootRef = useRef<{ graph: GraphState; mapId: string | null; rootId: string | null; rootNode: V2Node | null; meta: (V2Meta & { isActive?: boolean; schemaVersion?: number }) | null; loading: boolean } | null>(null);
   if (!bootRef.current) {
     const cached = peekLoad(initialMapId ?? { documentId });
-    const lifted = cached ? liftLoad(cached) : null;
+    const lifted = cached ? liftLoad(cached, false, true) : null;
     bootRef.current = lifted
       ? {
           graph: createGraph(lifted.load, String(lifted.load.meta.mapId)),
@@ -121,6 +121,14 @@ export default function MindmapTab(props: MindmapTabProps) {
   const mapIdRef = useRef<string | null>(boot.mapId);
   const rootRef = useRef<{ id: string | null; node: V2Node | null }>({ id: boot.rootId, node: boot.rootNode });
   const bufferRef = useRef<Map<string, import("../../lib/mindmapV2").MindmapDelta[]>>(new Map());
+  const projectionRef = useRef(peekLoad(initialMapId ?? { documentId }));
+  const directoryRef = useRef(false);
+  const directoryFocusRef = useRef<string | null>(null);
+  const [directory, setDirectory] = useState(false);
+  const [hasArgument, setHasArgument] = useState(!!projectionRef.current?.argument);
+  const [argumentBusy, setArgumentBusy] = useState(false);
+  const [relation, setRelation] = useState<import("../../lib/mindmap/v2/types").V2Edge | null>(null);
+  const argumentVisible = hasArgument && !directory;
   const [loading, setLoading] = useState(boot.loading);
   const [preview, setPreview] = useState(false);
   const [unsupported, setUnsupported] = useState(false);
@@ -154,7 +162,7 @@ export default function MindmapTab(props: MindmapTabProps) {
     setDetailOpen(false);
     setExplainFor(null);
   }, []);
-  const [relAll, setRelAll] = useState(false);
+  const [relAll, setRelAll] = useState(!!projectionRef.current?.argument);
   const [zoom, setZoom] = useState(1);
   const [centerSeq, setCenterSeq] = useState(0);
   const [phase, setPhase] = useState<"entering" | "open" | "exiting">("entering");
@@ -278,7 +286,14 @@ export default function MindmapTab(props: MindmapTabProps) {
   const loadMap = useCallback(
     async (arg: string | { documentId: string }) => {
       const r = await mindmapV2Api.load(arg);
-      const lifted = liftLoad(r);
+      const keepDirectory = String(r.meta?.mapId) === mapIdRef.current && directoryRef.current;
+      projectionRef.current = r;
+      directoryRef.current = keepDirectory;
+      setDirectory(keepDirectory);
+      setHasArgument(!!r.argument);
+      setRelAll(!!r.argument && !keepDirectory);
+      setRelation(null);
+      const lifted = liftLoad(r, keepDirectory, true);
       if (!lifted) {
         showPreview();
         return null;
@@ -323,6 +338,14 @@ export default function MindmapTab(props: MindmapTabProps) {
       bufferRef.current.set(d.mapId, list);
       return;
     }
+    if (d.runDone?.argumentReady) { void loadMap(d.mapId); return; }
+    if (d.runDone?.argumentError) {
+      setNotice(T("论述结构未生成（{code}），原图仍可用。", { code: d.runDone.argumentError }));
+      if (d.runDone.kept) void loadMap({ documentId });
+      void refreshVersions();
+      return;
+    }
+    if (projectionRef.current?.argument && !directoryRef.current && projectionRef.current.meta?.mapId === d.mapId) return;
     if (d.kind === "skeleton" && d.nodes && d.nodes.length) {
       const rid = findRootId(d.nodes);
       if (rid) {
@@ -361,7 +384,7 @@ export default function MindmapTab(props: MindmapTabProps) {
     if (d.jobDone && !d.jobDone.ok && !d.jobDone.aborted && d.kind !== "run" && d.jobDone.error) {
       setNotice(T("有一个任务未完成：{msg}", { msg: d.jobDone.error }));
     }
-    setGraph((g) => (g.mapId === d.mapId ? applyDelta(g, liftDelta(d, rootRef.current.id) as Parameters<typeof applyDelta>[1]) : g));
+    setGraph((g) => (g.mapId === d.mapId ? applyDelta(g, liftDelta({ ...d, edges: [] }, rootRef.current.id) as Parameters<typeof applyDelta>[1]) : g));
   };
   const applyIncomingRef = useRef(applyIncoming);
   applyIncomingRef.current = applyIncoming;
@@ -392,7 +415,7 @@ export default function MindmapTab(props: MindmapTabProps) {
         if (FINAL_STAGES.has(info.stage)) {
           void refreshVersions();
           if (info.stage === "failed" && kind === "generate" && !(raw as { kept?: boolean; code?: string }).kept && (raw as { code?: string }).code !== "no_commit") setNotice(T("生成未完成（{code}）。已生成的部分保留，可再次生成续上（已完成部分走缓存）。", { code: p.code || "failed" }));
-          else if (info.stage === "partial") setNotice(T("部分段落未完成，可再次生成或对单个节点深挖补上。"));
+          else if (info.stage === "partial" && !p.code) setNotice(T("部分段落未完成，可再次生成或对单个节点深挖补上。"));
           else if (info.stage === "completed" && kind === "generate") setNotice("");
           if (info.mapId && info.mapId === mapIdRef.current) {
             mindmapV2Api.load(info.mapId).then((r) => r.meta && setMeta(r.meta as V2Meta)).catch(() => {});
@@ -494,7 +517,15 @@ export default function MindmapTab(props: MindmapTabProps) {
     const s = entry.snapshot ? normalizeSnapshot(entry.snapshot, rootReal) : null;
     const toAtlasId = (id: string) => (id === rootReal ? ROOT_ID : id);
     const want = entry.nodeId ? toAtlasId(entry.nodeId) : s?.readingId ?? null;
-    if (want && want !== ROOT_ID && !g0.nodes[want]) return; // 等图 / 增量到达
+    if (want && want !== ROOT_ID && !g0.nodes[want]) {
+      if (!argumentVisible) return;
+      if (projectionRef.current?.nodes.some((n) => n.id === want)) {
+        directoryFocusRef.current = want;
+        directoryRef.current = true;
+        void loadMap(g0.mapId!).catch(() => { directoryRef.current = false; });
+        return;
+      }
+    } // 等图 / 增量到达
     entrySeqRef.current = entry.seq;
     userNavRef.current = false;
     setSnap(s);
@@ -527,11 +558,12 @@ export default function MindmapTab(props: MindmapTabProps) {
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.entry, loading, Object.keys(graph.nodes).length, documentId]);
+  }, [props.entry, loading, graph, documentId, argumentVisible, loadMap]);
 
   // ---------- 导航 / 折叠 ----------
   const navigate = useCallback((id: string) => {
     userNavRef.current = true;
+    setRelation(null);
     setExpanded((prev) => expandFor(graphRef.current, prev, id));
     setFocusId(id);
     setCardOpen(true);
@@ -594,11 +626,11 @@ export default function MindmapTab(props: MindmapTabProps) {
 
   // 自动讲解
   useEffect(() => {
-    if (!explainAuto || !selected || !mapId || preview || explainText || explainBusy[selected.node.id]) return;
+    if (hasArgument || !explainAuto || !selected || !mapId || preview || explainText || explainBusy[selected.node.id]) return;
     if (selected.node.blockStart == null || selected.node.state === "streaming") return;
     void requestExplain(selected.node.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [explainAuto, selectedRealId, mapId]);
+  }, [hasArgument, explainAuto, selectedRealId, mapId]);
 
   // ---------- 操作 ----------
   const realId = (id: string | null): string | null => (id === ROOT_ID ? rootRef.current.id : id);
@@ -606,9 +638,14 @@ export default function MindmapTab(props: MindmapTabProps) {
   const handleGenerate = async () => {
     setNotice("");
     try {
-      const r = await mindmapV2Api.generate({ documentId, title, force: force || undefined });
+      const r = await mindmapV2Api.generate({ documentId, title, force: force || undefined, argumentLanguage: getLocale() });
       setRuns((prev) => ({ ...prev, [r.runId]: prev[r.runId] || { runId: r.runId, kind: "generate", mapId: r.mapId, stage: "running", done: 0, total: 0, label: "" } }));
       if (r.mapId !== mapIdRef.current) {
+        projectionRef.current = null;
+        directoryRef.current = false;
+        setHasArgument(false);
+        setDirectory(false);
+        setRelation(null);
         mapIdRef.current = r.mapId;
         rootRef.current = { id: null, node: null };
         setPreview(false);
@@ -625,6 +662,39 @@ export default function MindmapTab(props: MindmapTabProps) {
     }
   };
 
+  const switchStructure = (next: boolean) => {
+    const source = projectionRef.current;
+    if (next === false && directoryRef.current) directoryFocusRef.current = focusIdRef.current;
+    if (!source?.argument || next === directoryRef.current) return;
+    // 仅本地读图：目录的增量节点可能在打开全景期间已深挖。
+    directoryRef.current = next;
+    void loadMap(String(source.meta!.mapId)).then(() => {
+      const g = graphRef.current;
+      const id = next && directoryFocusRef.current && g.nodes[directoryFocusRef.current] ? directoryFocusRef.current : ROOT_ID;
+      setFocusId(id);
+      setExpanded(defaultExpanded(g, id));
+    }).catch(() => { directoryRef.current = !next; });
+  };
+
+  const rebuildArgument = async () => {
+    const id = mapIdRef.current;
+    if (!id || argumentBusy) return;
+    setArgumentBusy(true);
+    setNotice("");
+    try {
+      const r = await mindmapV2Api.rebuildArgument(id, getLocale());
+      if (mapIdRef.current !== id) return;
+      if (r.ok) {
+        directoryRef.current = false;
+        await loadMap(id);
+        setFocusId(ROOT_ID);
+        setExpanded(new Set([ROOT_ID]));
+      } else if (r.code !== "cancelled") setNotice(T("论述结构未生成（{code}），原图仍可用。", { code: r.code || "failed" }));
+    } catch {
+      setNotice(T("论述结构未生成（{code}），原图仍可用。", { code: "failed" }));
+    } finally { setArgumentBusy(false); }
+  };
+
   const SKIP_NOTE: Record<string, string> = {
     floor: "这个节点已触底，没有更深的结构（可在详情里「仍要尝试深挖」）。",
     cached: "这个节点已经展开过了。",
@@ -634,6 +704,7 @@ export default function MindmapTab(props: MindmapTabProps) {
     no_text: "原文还在读取，稍后再试。",
   };
   const handleDeepen = async (canvasId: string, forceIt = false) => {
+    if (argumentVisible) return;
     const id = realId(canvasId);
     if (!id || !mapId) {
       if (preview) setNotice(T("先生成导图，再深挖单个节点。"));
@@ -667,6 +738,7 @@ export default function MindmapTab(props: MindmapTabProps) {
     }
   };
   const handleCancel = async () => {
+    if (argumentBusy && mapId) await mindmapV2Api.cancel({ mapId });
     for (const r of Object.values(runsRef.current)) if (!FINAL_STAGES.has(r.stage)) await mindmapV2Api.cancel({ runId: r.runId });
     setNotice(T("已请求停止；已完成的部分会保留。"));
   };
@@ -699,7 +771,7 @@ export default function MindmapTab(props: MindmapTabProps) {
   );
 
   const persistView = (g: GraphState) => {
-    if (!preview && g.mapId) void mindmapV2Api.setView(g.mapId, g.view).catch(() => {});
+    if (!preview && !argumentVisible && g.mapId) void mindmapV2Api.setView(g.mapId, g.view).catch(() => {});
   };
   const setPattern = (gid: string, key: PatternKey | null) => {
     const g = setManualPattern(graphRef.current, gid, key);
@@ -841,7 +913,25 @@ export default function MindmapTab(props: MindmapTabProps) {
   const rootTitle = meta?.title || title;
   const cardDelay = props.entry?.snapshot ? ATLAS_T.CARD_DELAY_HANDOFF : ATLAS_T.CARD_DELAY_BUTTON;
 
-  const card = focusId === ROOT_ID || !selected || !cardOpen ? null : (
+  const card = relation?.evidence?.length ? (
+    <section className="atlas-card atlas-relation-card" aria-label={T("关系原文") }>
+      <header><strong>{relName(relation.code)}</strong><button type="button" className="btn btn-outline btn-sm" onClick={() => setRelation(null)}>{T("关闭")}</button></header>
+      {relation.evidence.map((ref, i) => (
+        <div key={`${ref.nodeId}:${ref.block}:${i}`}>
+          <p>{graph.nodes[ref.nodeId]?.title}</p>
+          <blockquote>{ref.quote}</blockquote>
+          {ref.unitAnchor && <button type="button" className="btn btn-outline btn-sm" onClick={async () => {
+            const back = kernel.getCurrentLocation();
+            const head = ref.quote.trim().slice(0, 32);
+            if (!kernel.goToText || !(await kernel.goToText({ unitAnchor: ref.unitAnchor!, head, tail: ref.quote.trim().slice(-32) }).catch(() => false))) {
+              await kernel.goTo({ href: ref.unitAnchor! });
+            }
+            onJumpToText(back);
+          }}>{T("跳到原文")}</button>}
+        </div>
+      ))}
+    </section>
+  ) : focusId === ROOT_ID || !selected || !cardOpen ? null : (
     <AtlasCard
       key={focusId}
       graph={graph}
@@ -855,14 +945,14 @@ export default function MindmapTab(props: MindmapTabProps) {
       onToggleExplain={() => {
         const opening = explainFor !== focusId;
         setExplainFor(opening ? focusId : null);
-        if (opening && selected && !explainText && !explainBusy[selected.node.id] && selected.node.blockStart != null && selected.node.state !== "streaming") {
+        if (opening && !argumentVisible && selected && !explainText && !explainBusy[selected.node.id] && selected.node.blockStart != null && selected.node.state !== "streaming") {
           void requestExplain(selected.node.id);
         }
       }}
       detailOpen={detailOpen}
       onToggleDetail={() => setDetailOpen((v) => !v)}
       learnStatus={learnStatus}
-      canMakeCards={!!onMakeCardsFromNode}
+      canMakeCards={!!onMakeCardsFromNode && selected.node.source !== "synth"}
       expanded={expanded.has(focusId)}
       delay={cardDelay}
       onJump={() => void jumpToText(selected.node)}
@@ -891,6 +981,11 @@ export default function MindmapTab(props: MindmapTabProps) {
         ? createPortal(
             <AtlasToolbar
               graph={graph}
+              hasArgument={hasArgument}
+              directory={directory}
+              onSwitchStructure={switchStructure}
+              argumentBusy={argumentBusy}
+              onRebuildArgument={() => void rebuildArgument()}
               rootTitle={rootTitle}
               preview={preview}
               isV1={isV1}
@@ -915,7 +1010,7 @@ export default function MindmapTab(props: MindmapTabProps) {
               force={force}
               onForce={setForce}
               mapId={mapId}
-              moreCount={moreCount}
+              moreCount={argumentVisible ? 0 : moreCount}
               onGenerate={() => void handleGenerate()}
               onCancel={() => void handleCancel()}
               onExpandAll={() => void handleExpandAll()}
@@ -960,6 +1055,8 @@ export default function MindmapTab(props: MindmapTabProps) {
               onZoom={setZoom}
               centerSeq={centerSeq}
               card={card}
+              relationOpen={!!relation}
+              onRelation={(edge) => { setRelation(edge); setCardOpen(true); }}
               onJump={(id) => {
                 const n = graphRef.current.nodes[id];
                 if (n) void jumpToText(n);

@@ -7956,6 +7956,17 @@ function setMaterialMapNodeExplain(mapId, nodeId, explain) {
   return true;
 }
 
+/** D381：整份经核验的投影一次写入；目录、版本身份及节点计数不变。 */
+function setMaterialMapArgument(mapId, argument) {
+  return withTransaction(() => {
+    const map = getMaterialMap(mapId);
+    if (!map || map.schemaVersion !== 2) return false;
+    db.run("UPDATE material_maps SET structure_json = ?, updated_at = ?, sync_version = sync_version + 1 WHERE id = ?",
+      [JSON.stringify({ ...map.structure, argument }), Date.now(), String(mapId)]);
+    return true;
+  });
+}
+
 /** 写视图态（版式覆盖/折叠；离散动作才写）；版本不存在返回 false。view=null 清空。 */
 function setMaterialMapView(mapId, view) {
   const ex = queryAll("SELECT id FROM material_maps WHERE id = ? AND is_deleted = 0", [String(mapId)]);
@@ -10846,6 +10857,7 @@ module.exports = {
   listMaterialMapEdges,
   setMaterialMapNodeExplain,
   setMaterialMapView,
+  setMaterialMapArgument,
   countMaterialMapCallsSince,
   saveMaterialMapShard,
   getMaterialMapShard,

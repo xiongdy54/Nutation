@@ -11,12 +11,13 @@ export type { Delta, GraphLoad, GraphState, RunMetrics, V2Edge, V2Node, V2NodeSt
 export interface GraphLoadResult extends Omit<GraphLoad, "meta"> {
   meta: GraphLoad["meta"] | null;
   textReady: boolean;
+  argument?: Pick<GraphLoad, "nodes" | "edges"> | null;
 }
 
 /** mindmap:delta 的完整载荷（types.Delta 的超集：引擎扩展字段 removed / runDone / jobDone 细节） */
 export interface MindmapDelta extends Delta {
   removed?: string[];
-  runDone?: { stage: string; deleted?: boolean; kept?: boolean; failedJobs?: number; totalJobs?: number; reason?: string | null; detail?: string | null };
+  runDone?: { stage: string; deleted?: boolean; kept?: boolean; failedJobs?: number; totalJobs?: number; reason?: string | null; detail?: string | null; argumentReady?: boolean; argumentError?: string };
   jobDone?: { ok: boolean; error?: string; finishReason?: string; cached?: boolean; aborted?: boolean; skipped?: string; activated?: boolean };
 }
 
@@ -73,7 +74,8 @@ interface V2Bridge {
   graphLoad: (p: string | { documentId: string } | { mapId: string }) => Promise<GraphLoadResult>;
   graphFeed: (p: GraphFeedParams) => Promise<GraphFeedResult>;
   graphEstimate: (p: { documentId: string }) => Promise<GraphEstimate>;
-  graphGenerate: (p: { documentId: string; title?: string; force?: boolean }) => Promise<GraphRunRef>;
+  graphGenerate: (p: { documentId: string; title?: string; force?: boolean; argumentLanguage?: string }) => Promise<GraphRunRef>;
+  graphRebuildArgument: (p: { mapId: string; language: string }) => Promise<{ ok: boolean; code?: string }>;
   graphExpand: (p: { mapId: string; nodeId: string; trigger: GraphExpandTrigger; force?: boolean }) => Promise<GraphExpandResult>;
   graphExpandAll: (p: { mapId: string }) => Promise<{ runId: string; queued: number }>;
   graphExplain: (p: { mapId: string; nodeId: string }) => Promise<GraphExplainResult>;
@@ -115,7 +117,8 @@ export const mindmapV2Api = {
   },
   feed: (p: GraphFeedParams): Promise<GraphFeedResult> => bridge()?.graphFeed(p) ?? Promise.resolve({ blocksReady: 0, scopesReady: 0 }),
   estimate: (documentId: string): Promise<GraphEstimate> => bridge()?.graphEstimate({ documentId }) ?? NO_BRIDGE(),
-  generate: (p: { documentId: string; title?: string; force?: boolean }): Promise<GraphRunRef> => bridge()?.graphGenerate(p) ?? NO_BRIDGE(),
+  generate: (p: { documentId: string; title?: string; force?: boolean; argumentLanguage?: string }): Promise<GraphRunRef> => bridge()?.graphGenerate(p) ?? NO_BRIDGE(),
+  rebuildArgument: (mapId: string, language: string) => bridge()?.graphRebuildArgument({ mapId, language }) ?? NO_BRIDGE(),
   expand: (p: { mapId: string; nodeId: string; trigger: GraphExpandTrigger; force?: boolean }): Promise<GraphExpandResult> =>
     bridge()?.graphExpand(p) ?? Promise.resolve({ skipped: "disabled" as const }),
   expandAll: (mapId: string): Promise<{ runId: string; queued: number }> => bridge()?.graphExpandAll({ mapId }) ?? NO_BRIDGE(),
@@ -282,15 +285,17 @@ export function liftDelta(d: MindmapDelta, rootId: string | null): MindmapDelta 
 }
 
 /** graphLoad 结果 → 画布可用（根已抬升）；无图返回 null */
-export function liftLoad(load: GraphLoadResult): { load: GraphLoad; rootId: string | null; rootNode: V2Node | null } | null {
+export function liftLoad(load: GraphLoadResult, directory = false, verifiedOnly = false): { load: GraphLoad; rootId: string | null; rootNode: V2Node | null } | null {
   if (!load || !load.meta) return null;
-  const rootId = findRootId(load.nodes);
-  const rootNode = rootId ? load.nodes.find((n) => n.id === rootId) ?? null : null;
+  const nodes = !directory && load.argument ? load.argument.nodes : load.nodes;
+  const edges = !directory && load.argument ? load.argument.edges : verifiedOnly ? [] : load.edges;
+  const rootId = findRootId(nodes);
+  const rootNode = rootId ? nodes.find((n) => n.id === rootId) ?? null : null;
   return {
     load: {
       meta: load.meta,
-      nodes: liftNodes(load.nodes, rootId) ?? [],
-      edges: load.edges.filter((e) => e.from !== rootId && e.to !== rootId),
+      nodes: liftNodes(nodes, rootId) ?? [],
+      edges: edges.filter((e) => e.from !== rootId && e.to !== rootId),
       view: load.view,
       textReady: load.textReady,
     },

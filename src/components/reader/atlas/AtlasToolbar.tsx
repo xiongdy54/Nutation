@@ -36,6 +36,11 @@ export interface AtlasRunInfo {
 
 export interface AtlasToolbarProps {
   graph: GraphState;
+  hasArgument: boolean;
+  directory: boolean;
+  argumentBusy: boolean;
+  onSwitchStructure: (directory: boolean) => void;
+  onRebuildArgument: () => void;
   rootTitle: string;
   preview: boolean;
   isV1: boolean;
@@ -91,13 +96,13 @@ export default function AtlasToolbar(p: AtlasToolbarProps) {
     ? T("当前材料没有可提取的文本结构（无目录且无章节），无法生成导图。")
     : p.feedLine
       ? p.feedLine
-      : p.genRun
+      : p.argumentBusy ? T("正在核验论述结构…") : p.genRun
         ? runLine(p.genRun)
         : p.allRun
           ? runLine(p.allRun)
           : p.notice;
-  const busy = !!(p.genRun || p.allRun);
-  const isNotice = !p.unsupported && !p.feedLine && !p.genRun && !p.allRun && !!p.notice;
+  const busy = !!(p.genRun || p.allRun || p.argumentBusy);
+  const isNotice = !p.unsupported && !p.feedLine && !p.genRun && !p.allRun && !p.argumentBusy && !!p.notice;
   const run = p.genRun ?? p.allRun;
   const progress = run && run.total > 0 ? clamp01(run.done / run.total) : null;
 
@@ -402,6 +407,11 @@ export default function AtlasToolbar(p: AtlasToolbarProps) {
         T("视图"),
         "atlas-menu-sec",
         <>
+          {p.hasArgument && <>
+            <button type="button" className="dd-item" aria-pressed={!p.directory} onClick={() => { setOpenMenu(null); p.onSwitchStructure(false); }}>{T("按论述")}</button>
+            <button type="button" className="dd-item" aria-pressed={p.directory} onClick={() => { setOpenMenu(null); p.onSwitchStructure(true); }}>{T("按目录")}</button>
+          </>}
+          {p.mapId && !p.isV1 && <button type="button" className="dd-item" disabled={!p.feedDone || !p.hasKey || busy} onClick={() => { setOpenMenu(null); p.onRebuildArgument(); }}>{T("重建论述结构")}</button>}
           <label className="mindmap-hint check-inline">
             <input type="checkbox" checked={p.relAll} onChange={(e) => p.onRelAll(e.target.checked)} />
             {T("显示全部关系")}

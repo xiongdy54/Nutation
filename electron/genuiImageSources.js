@@ -45,24 +45,27 @@ function normalizeImageRelay(value) {
   return value;
 }
 
-function commonsImage(file) {
+function commonsImage(file, width) {
   if (typeof file !== "string" || file.length > 255 || /[/\\:#?%\p{Cc}]/u.test(file)) return null;
   const name = file.trim().replace(/ /g, "_");
   const ext = /\.(jpe?g|png|webp|svg|pdf|djvu)$/i.exec(name)?.[1].toLowerCase();
   if (!ext) return null;
   const hash = createHash("md5").update(name).digest("hex");
   const encoded = encodeURIComponent(name);
-  const thumb = ["pdf", "djvu"].includes(ext) ? `page1-330px-${encoded}.jpg` :
-    `330px-${encoded}${ext === "svg" ? ".png" : ""}`;
-  return `https://upload.wikimedia.org/wikipedia/commons/thumb/${hash[0]}/${hash.slice(0, 2)}/${encoded}/${thumb}`;
+  const base = "https://upload.wikimedia.org/wikipedia/commons";
+  const filename = `${hash[0]}/${hash.slice(0, 2)}/${encoded}`;
+  const document = ext === "pdf" || ext === "djvu";
+  if (!width) return document || ext === "svg" ? null : `${base}/${filename}`;
+  const thumb = document ? `page1-${width}px-${encoded}.jpg` : `${width}px-${encoded}${ext === "svg" ? ".png" : ""}`;
+  return `${base}/thumb/${filename}/${thumb}`;
 }
 
 function relayImage(url, relay) {
   if (relay === "off") return null;
-  if (relay === "weserv") return `https://images.weserv.nl/?url=${encodeURIComponent(url)}&w=330&output=webp`;
-  if (relay === "photon") return `https://i0.wp.com/${url.slice("https://".length)}?w=330`;
+  if (relay === "weserv") return `https://images.weserv.nl/?url=${encodeURIComponent(url)}`;
+  if (relay === "photon") return `https://i0.wp.com/${url.slice("https://".length)}`;
   const template = normalizeImageRelay(relay);
-  return template.startsWith("https://") ? template.replace("{url}", encodeURIComponent(url)) : `https://images.weserv.nl/?url=${encodeURIComponent(url)}&w=330&output=webp`;
+  return template.startsWith("https://") ? template.replace("{url}", encodeURIComponent(url)) : relayImage(url, template);
 }
 
 function cleanAuthor(value) {
@@ -82,11 +85,15 @@ async function findCommons(node, input, request, relay) {
   const visited = new Set();
   for (const [tier, rows] of [["atlas", images], ["wp", wp]]) {
     for (const row of rows) {
-      const url = commonsImage(row.file);
-      if (!url || visited.has(url)) continue;
-      visited.add(url);
-      const response = await request.image(url, { wikimedia: true }) || await request.image(relayImage(url, relay), { relay: true });
-      if (response) return { ...response, tier, credit: credit("Wikimedia Commons", `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(row.file)}`, row.author) };
+      for (const width of [undefined, 1280, 330]) {
+        const url = commonsImage(row.file, width);
+        if (!url || visited.has(url)) continue;
+        visited.add(url);
+        const timeoutMs = width ? undefined : 3500;
+        const response = await request.image(url, { wikimedia: true, timeoutMs }) ||
+          await request.image(relayImage(url, relay), { relay: true, timeoutMs });
+        if (response) return { ...response, tier, credit: credit("Wikimedia Commons", `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(row.file)}`, row.author) };
+      }
     }
   }
   return null;

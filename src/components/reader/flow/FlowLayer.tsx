@@ -274,7 +274,6 @@ function BlendGen({ scene, phase, fadeIn, registerShape }: BlendGenProps) {
   return (
     <g ref={ref} className="flow-gen" data-gen={scene.genKey} data-phase={phase}>
       <defs>
-        {/* §15.1：矩形段与颈部共用一条路径，渐变四停点：左端透明 → 接缝前 HL_FADE_W 内起坡 → 接缝 aHL → 节点端 aEnd */}
         {shapesP.filter(({ item: s }) => !s.stub).map(({ item: s }) => {
           const g = shapeGradientStops(s, colors, s.tone);
           return (

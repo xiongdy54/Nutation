@@ -105,7 +105,7 @@ export default function SelectionPanels({
   elapsedSec?: number;
 }) {
   const T = useT();
-  const { aiPanel, manualOpen, manualImage, manualQuote, dictPanel, dockOpen } = sel;
+  const { cardsPanel, explainPanel, manualOpen, manualImage, manualQuote, dictPanel, dockOpen } = sel;
   // D270：放置固定右侧（窗口内推）；独立窗口仍以 "window" 覆写
   const placement: WorkbenchDockPlacement = placementOverride ?? "right";
   // v48.60（D101）：标签词表建议（cards.tags_json ∪ extracts.tag_json 派生；建卡/卡片改动后刷新）
@@ -136,9 +136,9 @@ export default function SelectionPanels({
   // 制卡板块自动切「AI 制卡」页签；解释内容到达→解释板块自动展开在 hook runExplain/runAsk 入口（#3）。
   // 显式点击只改 cardsTab（changeCardsTab）。
   useEffect(() => {
-    if (aiPanel && (aiPanel.kind === "cards" || aiPanel.kind === "occlusion")) setCardsTab("aicards");
+    if (cardsPanel) setCardsTab("aicards");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aiPanel?.kind, aiPanel?.startedAt]);
+  }, [cardsPanel?.kind, cardsPanel?.startedAt]);
   const dockRootRef = useRef<HTMLDivElement | null>(null);
 
   /** 把焦点交给手动表单的第一个可输入字段（点开即可打字，D88 §15 注记延续） */
@@ -207,7 +207,7 @@ export default function SelectionPanels({
 
   // 向顶栏按钮同步状态（静态方块点：AI 在跑 / 无动画）
   const threadBusy = sel.thread.some((x) => x.running);
-  const busy = !!aiPanel?.running || threadBusy;
+  const busy = !!cardsPanel?.running || !!explainPanel?.running || threadBusy;
   const isOpen = sel.dockEverOpened && dockOpen;
   useEffect(() => {
     if (placementOverride === "window") return;
@@ -236,13 +236,13 @@ export default function SelectionPanels({
   };
 
   /** AI 面板元素（explain / cards+occlusion 两页签体共用同一 props；occlusion 归制卡页签） */
-  const aiPanelNode = aiPanel ? (
+  const renderAiPanel = (panel: NonNullable<typeof cardsPanel>) => (
     <AIPanel
-      panel={aiPanel}
+      panel={panel}
       onAccept={(d, idx, edited) => sel.acceptDraft(d, idx, edited)}
       onAcceptOcclusion={(d, idx) => sel.acceptOcclusionDraft(d, idx)}
       onEdit={(idx, patch) => {
-        sel.setAiPanel((p) => {
+        sel.setCardsPanel((p) => {
           if (!p || !p.drafts) return p;
           const next = [...p.drafts];
           next[idx] = { ...next[idx], ...patch };
@@ -251,7 +251,7 @@ export default function SelectionPanels({
       }}
       onSplitReverse={(idx) => {
         // v16（D18）：「转翻转卡」= 拆为两张互为翻转的独立 qa 草稿（各自有独立 FSRS 调度）
-        sel.setAiPanel((p) => {
+        sel.setCardsPanel((p) => {
           if (!p || !p.drafts) return p;
           const d = p.drafts[idx];
           const a: CardDraft = { ...d, cardType: "qa", front: d.front, back: d.back };
@@ -270,30 +270,30 @@ export default function SelectionPanels({
         });
       }}
       onRejectAll={sel.rejectAllDrafts}
-      onExplain={(q) => sel.runExplain(aiPanel.text, q)}
+      onExplain={(q) => sel.runExplain(panel.text, q)}
       onAsk={(q) => void sel.runAsk(q)}
       onMakeCards={() => {
         // v48.104（D149 ④）：从解释面板「就此制卡」/ 制卡面板「重跑」共用本回调——仅解释来源
         // 需要先归档（线程留痕）并把解释板块自动收起到底；制卡面板重跑不动解释板块
-        if (aiPanel.kind === "explain") sel.archiveExplainToThread();
-        sel.runAICards(aiPanel.text, undefined, sel.aiMode, { attachment: aiPanel.attachment });
+        if (panel.kind === "explain") sel.archiveExplainToThread();
+        sel.runAICards(panel.text, undefined, sel.aiMode, { attachment: panel.attachment });
       }}
       onModeChange={(m) => sel.changeAiMode(m)}
       mode={sel.aiMode}
-      onSearchBackground={() => sel.searchAndRetry(aiPanel.text)}
+      onSearchBackground={() => sel.searchAndRetry(panel.text)}
       onFollowUpCards={(item, kpTitle, hint) => sel.runFollowUpCards(item, kpTitle, hint)}
       onExploration={(item, kpTitle, srcKey) => sel.runExploration(item, kpTitle, srcKey)}
       explainMode={sel.explainMode}
       onExplainModeChange={(m) => sel.changeExplainMode(m)}
       // v48.74（D118 §3④）：生成中「停止」→ ai:abort 取消当前请求
-      onStop={() => sel.stopAIRun()}
+      onStop={() => sel.stopAIRun(panel.kind === "explain" ? "explain" : "cards")}
     />
-  ) : null;
+  );
   // 「带入 AI 回答」：最近一条已完成的追问回答 > 当前解释面板的回答
   const latestAnswer = () => {
     const th = [...sel.thread].reverse().find((x) => x.answer && !x.running);
     if (th?.answer) return th.answer;
-    return aiPanel?.kind === "explain" ? aiPanel.answer ?? "" : "";
+    return explainPanel?.answer ?? "";
   };
   // v48.101（D146）：「带入 AI 回答」生成链——无既有回答且正面非空时，按制卡规则直答并流式写入
   // 背面字段（sel.generateManualAnswer 并发门与失败 toast 在 hook；落点＝ManualFormHandle.setBackValue）
@@ -322,7 +322,7 @@ export default function SelectionPanels({
     setCardsTab(t);
   };
   // 解释板块把手显隐（D144 §2.1）：仅有解释内容（解释面板在场或追问线程非空）或已展开时在场
-  const hasExplainContent = aiPanel?.kind === "explain" || sel.thread.length > 0;
+  const hasExplainContent = !!explainPanel || sel.thread.length > 0;
   // D144 §4.3 语义矩阵（悬浮按钮行，按钮双职＝迁移当前方式 + 发送/重跑）：
   // 「有解释语境」＝解释面板在场或线程非空；重跑仅解释面板可承接（changeExplainMode 按
   // kind==="explain" 门控，D91 §5.3 切换即重跑），仅线程在场而无面板时退化为仅置方式。
@@ -544,7 +544,7 @@ export default function SelectionPanels({
     occludeImage: (block, resolved, viewer) => sel.startGenuiOcclusion(block, resolved, viewer),
     makeCardsWithImage: async ({ text, block, resolved, placement }) => {
       const markdown = await sel.genuiImageMarkdown(block, resolved);
-      if (aiPanel?.kind === "explain") sel.archiveExplainToThread();
+      if (explainPanel) sel.archiveExplainToThread();
       void sel.runAICards(text.trim() || block.subject, undefined, "auto", { attachment: { markdown, placement } });
     }
   };
@@ -633,10 +633,10 @@ export default function SelectionPanels({
             }
             aicards={
               <div className="wb-scroll">
-                {aiPanel && (aiPanel.kind === "cards" || aiPanel.kind === "occlusion") ? (
+                {cardsPanel ? (
                   <>
-                    {aiPanel.kind === "occlusion" && <div className="dock-badge mono">图片挖空</div>}
-                    {aiPanelNode}
+                    {cardsPanel.kind === "occlusion" && <div className="dock-badge mono">图片挖空</div>}
+                    {renderAiPanel(cardsPanel)}
                   </>
                 ) : (
                   <div className="dock-empty" data-dock-empty="cards">
@@ -659,7 +659,7 @@ export default function SelectionPanels({
                  追问 chips/就此制卡）+ 追问线程；空态不再渲染 FreeSource——解释入口唯一归口＝
                  底部输入条（§10 退役项，D144 #3） */
               <>
-                {aiPanel?.kind === "explain" ? aiPanelNode : null}
+                {explainPanel ? renderAiPanel(explainPanel) : null}
                 {/* v48.104（D149 ④）：线程行内「制卡」同样跳转 AI 制卡页签——解释板块自动收起到底
                     （内容本就在线程里，无需归档；把手因线程非空仍在场，可再展开） */}
                 <ExplainThread

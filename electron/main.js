@@ -2395,7 +2395,7 @@ ipcMain.handle("mindmap:learningStatus", (_e, documentId, nodeIds) => dbModule.l
 // store 门面＝db.js 导出的同名函数子集（签名同 tests/lib/mindmapMemoryStore.cjs）。
 const MINDMAP_V2_STORE_FNS = [
   "createMaterialMapV2", "commitMaterialMapJob", "listMaterialMapNodes", "listMaterialMapEdges",
-  "setMaterialMapNodeExplain", "setMaterialMapView", "countMaterialMapCallsSince",
+  "setMaterialMapNodeExplain", "setMaterialMapView", "setMaterialMapArgument", "countMaterialMapCallsSince",
   "getMaterialMap", "getActiveMaterialMap", "deleteMaterialMap",
   "saveMaterialMapCall", "listMaterialMapCalls", "getMaterialMapShard", "saveMaterialMapShard",
   "createMaterialMapRun", "updateMaterialMapRun", "getMaterialMapRun", "listMaterialMapRuns"
@@ -2455,6 +2455,7 @@ function afterGraphFeed(r, p) {
 }
 ipcMain.handle("mindmap:graphFeed", (_e, p) => afterGraphFeed(getMindmapEngineV2().graphFeed(p), p));
 ipcMain.handle("mindmap:graphEstimate", (_e, p) => getMindmapEngineV2().graphEstimate(p));
+ipcMain.handle("mindmap:graphRebuildArgument", (_e, p) => getMindmapEngineV2().graphRebuildArgument(p));
 ipcMain.handle("mindmap:graphGenerate", (_e, p) => getMindmapEngineV2().graphGenerate(p));
 ipcMain.handle("mindmap:graphExpand", (_e, p) => getMindmapEngineV2().graphExpand(p));
 ipcMain.handle("mindmap:graphExpandAll", (_e, p) => getMindmapEngineV2().graphExpandAll(p));

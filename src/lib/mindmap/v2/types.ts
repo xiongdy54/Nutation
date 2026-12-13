@@ -15,8 +15,8 @@ export const NODE_TYPES = [
 ] as const;
 export type NodeType = (typeof NODE_TYPES)[number];
 
-/** §8.2 八类关系码；语义统一为「本节点 —码→ 目标」（「据」画成目标 → 本节点）。 */
-export const REL_CODES = ["支", "驳", "据", "推", "因", "比", "例", "答"] as const;
+/** §8.2 / D381 关系码；语义统一为「本节点 —码→ 目标」（「据」画成目标 → 本节点）。 */
+export const REL_CODES = ["支", "驳", "据", "推", "因", "比", "例", "答", "让", "限"] as const;
 export type RelCode = (typeof REL_CODES)[number];
 
 /** §15.3 七版式英文键（解析器已把 `{对照}` 等中文提示映射为英文键）。 */
@@ -25,7 +25,7 @@ export type PatternKey = (typeof PATTERN_KEYS)[number];
 
 /** 持久化状态（streaming 只在内存，由 delta.states 下发）。 */
 export type V2NodeState = "more" | "open" | "floor" | "stub" | "streaming";
-export type V2NodeSource = "toc" | "ai" | "local" | "v1ext";
+export type V2NodeSource = "toc" | "ai" | "local" | "v1ext" | "synth";
 
 export interface V2Node {
   /** 路径式 id（X6）：outline＝作用域 id + 层级号（t3.2.1），expand＝目标 id + 相对层级号 */
@@ -56,7 +56,10 @@ export interface V2Node {
 
 export type V2EdgeOrigin = "text" | string;
 
+export interface ArgumentEvidence { nodeId: string; block: number; quote: string; unitAnchor?: string | null }
+
 export interface V2Edge {
+  evidence?: ArgumentEvidence[];
   /** 关系承载节点（「本节点」） */
   from: string;
   /** 关系目标 */

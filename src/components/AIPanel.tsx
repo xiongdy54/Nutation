@@ -11,7 +11,7 @@ import { isImeComposing } from "../lib/ime";
 import ReadMarkdown from "./editor/ReadMarkdown";
 import { GenUIPanelSurface } from "./genui/GenUIContext";
 import CardSuggestions from "./genui/CardSuggestions";
-import { normalizeComponentFences, placeImages, type ImageGrounding } from "../lib/genui/spec";
+import { normalizeAiFlowDirection, normalizeComponentFences, placeImages, type ImageGrounding } from "../lib/genui/spec";
 import { parseFollowUps, type CardDraft, type CardGenMode, type FollowUpGroup, type OcclusionRegion } from "../lib/cards";
 import { isLikelySameText, parseSteMarkers, stripSteMarkers, type ExplainModePref } from "../lib/explainRouter";
 import Dropdown from "./Dropdown";
@@ -153,6 +153,7 @@ export function AnswerBlock({ answer, ground, groundSource, imageCandidates, don
   const ref = useRef<HTMLDivElement | null>(null);
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const rendered = placeImages(normalizeAiFlowDirection(normalizeComponentFences(stripSteMarkers(answer))));
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
   const copy = async () => {
     const ok = await copyText(answerPlainText(ref.current, stripSteMarkers(answer).trim()));
@@ -167,7 +168,7 @@ export function AnswerBlock({ answer, ground, groundSource, imageCandidates, don
         {/* v48.74（D118 §3①）：渲染前剥离 <!--ste:…--> 机器标记——react-markdown@10 会把未挂 rehype-raw 的
             HTML 注释以转义文本渲染出来；answer 数据层原样保留（parseSteMarkers / 相似性判定不受影响） */}
         <GenUIPanelSurface ground={ground} groundSource={groundSource} imageCandidates={imageCandidates}>
-          <ReadMarkdown text={placeImages(normalizeComponentFences(stripSteMarkers(answer)))} />
+          <ReadMarkdown text={rendered} />
         </GenUIPanelSurface>
       </div>
       {done && (
@@ -615,7 +616,10 @@ export default function AIPanel({
           走宿主既有关闭链含批次 reject。本组件只渲染 .ai-panel-body（全部钩子零改动）。 */}
 
       <div className="ai-panel-body">
-        <blockquote className="ai-quote">{panel.text}</blockquote>
+        <details className="ai-quote-fold">
+          <summary>{T("原文")}</summary>
+          <blockquote className="ai-quote">{panel.text}</blockquote>
+        </details>
 
         {/* D123：单行进度（计时自算，不再依赖宿主传入的 elapsedSec——摘录页曾硬编码 0）；
             v48.74（D118 §3④）：生成中可手动停止 */}

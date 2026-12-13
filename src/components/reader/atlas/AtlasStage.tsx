@@ -6,7 +6,7 @@ import { isTextEntryTarget } from "../../../lib/keyTarget";
 import { useT } from "../../../lib/i18n";
 import { motionPreference } from "../../../lib/mindmap/v2/animate";
 import { ancestors } from "../../../lib/mindmap/v2/graph";
-import type { GraphState } from "../../../lib/mindmap/v2/types";
+import type { GraphState, V2Edge } from "../../../lib/mindmap/v2/types";
 import { ROOT_ID } from "../../../lib/mindmap/v2/types";
 import type { FlowColors } from "../../../lib/flow/types";
 import { PATTERN_LABEL, shapePath } from "../../../lib/flow/layout";
@@ -38,6 +38,8 @@ export interface AtlasStageProps {
   zoom: number; onZoom: (k: number) => void;
   centerSeq: number;
   card: ReactNode;                   // <AtlasCard/>；焦点为 ROOT 时 null
+  relationOpen?: boolean;
+  onRelation?: (edge: V2Edge) => void;
   onJump: (id: string) => void;      // 双击
   onExit: () => void;
   onExited: () => void;
@@ -1124,8 +1126,11 @@ export default function AtlasStage(props: AtlasStageProps) {
             ))}
           </g>
           <g className="atlas-edges">
-            {paths.map((ed, i) => (
-              <path
+            {paths.map((ed, i) => {
+              const { from, to, code } = ed.e;
+              const find = (a: string, b: string) => (g.outEdges[a] || []).find((edge) => edge.to === b && edge.code === code && edge.evidence?.length);
+              const relation = code && from && to && (find(from, to) || ((code === "据" || code === "比") && find(to, from)));
+              return <path
                 key={ed.e.id}
                 className="atlas-edge"
                 data-edge={ed.e.id}
@@ -1134,14 +1139,17 @@ export default function AtlasStage(props: AtlasStageProps) {
                 d={ed.d}
                 fill="none"
                 stroke={ed.useGrad ? `url(#als-${i})` : ed.e.color}
+                onPointerDown={relation ? (event) => event.stopPropagation() : undefined}
+                onClick={relation ? (event) => { event.stopPropagation(); props.onRelation?.(relation); } : undefined}
+                data-evidence={relation ? "1" : undefined}
                 strokeWidth={ed.e.kind === "fan" && ed.tone > 0 ? 2 : ed.e.w}
                 strokeDasharray={ed.e.dash || undefined}
                 markerEnd={ed.e.end ? `url(#mke-${i})` : undefined}
                 markerStart={ed.e.start ? `url(#mks-${i})` : undefined}
                 opacity={ed.opacity}
                 style={{ d: `path("${ed.d}")`, transitionDelay: `${ed.delay}ms` } as unknown as CSSProperties}
-              />
-            ))}
+              >{relation ? <title>{relation.evidence?.map((ref) => ref.quote).join("\n\n")}</title> : null}</path>;
+            })}
           </g>
           <g className="atlas-strands">
             {strands.map((s) => {
@@ -1180,7 +1188,7 @@ export default function AtlasStage(props: AtlasStageProps) {
         </div>
       </div>
       <div className="atlas-overlay">
-        {props.card && focusIn !== ROOT_ID ? (
+        {props.relationOpen ? <div className="atlas-relation-slot">{props.card}</div> : props.card && focusIn !== ROOT_ID ? (
           <div className="atlas-card-slot" ref={cardSlotRef}>
             {props.card}
           </div>

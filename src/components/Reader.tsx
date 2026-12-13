@@ -151,6 +151,7 @@ interface Props {
   onProgress?: (ratio: number, lastText: string, extra?: { cfi?: string; fraction?: number; pageIndex?: number }) => void;
   /** D297：应用明暗（theme.mode 解析后的值，不含阅读器的临时覆盖）——阅读主题「自动」跟随它 */
   appTone?: "light" | "dark";
+  appSkinId: string;
   /** D297：阅读主题的明暗档与应用明暗不一致时，阅读期间把窗口明暗档临时对齐阅读主题（null＝不覆盖）。
    *  只是视图态：不写应用明暗设置，卸载时复位 null。 */
   onToneOverride?: (tone: "light" | "dark" | null) => void;
@@ -424,6 +425,7 @@ export default function Reader({
   onBack,
   onProgress,
   appTone = "light",
+  appSkinId,
   onToneOverride,
   openMindmapInitially,
   onMindmapOpened,
@@ -585,7 +587,8 @@ export default function Reader({
   });
   const {
     aiPanel,
-    setAiPanel,
+    cardsPanel,
+    explainPanel,
     manualOpen,
     manualImage,
     manualQuote,
@@ -1101,10 +1104,12 @@ export default function Reader({
     persistReaderSettings(next);
     void kernelRef.current?.setMode(mode);
   };
-  /** D297：阅读主题「自动」跟随应用明暗——所有外观解析都带上当前应用明暗（ref：useCallback([]) 闭包也读得到最新值） */
-  const appToneRef = useRef(appTone);
-  appToneRef.current = appTone;
-  const resolveAppearanceT = (s: ReaderSettings | null) => resolveAppearance(s, appToneRef.current);
+  const appRainforest = appSkinId === "claude";
+  const appAppearanceRef = useRef({ tone: appTone, rainforest: appRainforest });
+  appAppearanceRef.current.tone = appTone;
+  appAppearanceRef.current.rainforest = appRainforest;
+  const resolveAppearanceT = (s: ReaderSettings | null) =>
+    resolveAppearance(s, appAppearanceRef.current.tone, appAppearanceRef.current.rainforest);
   const changeReaderTheme = (theme: ReaderAppearance["theme"]) => {
     track("reader.appearance", { libraryItemId: itemId, props: { key: "theme" } });
     // paper 带 themeExplicit：区分「用户主动选纸白」与旧版默认值（后者迁移为 auto，见 normalizeReaderSettings）
@@ -1219,13 +1224,13 @@ export default function Reader({
     saveCustomTheme(themeNameDraft);
   };
 
-  // D297：阅读主题「自动」跟随应用明暗——应用明暗变化（含跟随系统）时，已打开的书即时重解析并重绘
+  // D297 / D386：应用明暗（含跟随系统）或皮肤变化时，已打开的书在「自动」主题下即时重绘
   useEffect(() => {
     if (!engineMode) return;
     if (readerSettingsRef.current.appearance.theme !== "auto") return;
     kernelRef.current?.applyAppearance(resolveAppearanceT(readerSettingsRef.current));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engineMode, appTone]);
+  }, [engineMode, appTone, appRainforest]);
 
   // D297：窗口明暗档覆盖——解析后的阅读主题明暗 ≠ 应用明暗时，阅读期间把窗口档对齐阅读主题
   // （控件 / 高亮 / 强调色取对应档，与 D242 派生的表面 Token 同调）；一致时不覆盖（null）。
@@ -1253,7 +1258,7 @@ export default function Reader({
     el.style.setProperty("--reader-bg", a.bgColor ?? "transparent");
     el.style.setProperty("--reader-fg", a.fgColor ?? "inherit");
     el.style.background = a.bgColor ?? "transparent";
-  }, [engineMode, readerSettings, appTone]);
+  }, [engineMode, readerSettings, appTone, appRainforest]);
 
   // D242：整个阅读界面随阅读主题同步——此前 --reader-bg/--reader-fg 只挂在滚动容器上，滚动容器之外
   // （阅读页外框、顶栏、学习坞、浮层、按钮）仍取应用主题的纸白/灰阶 Token：暗夜下残留大片白、
@@ -1269,7 +1274,7 @@ export default function Reader({
     for (const [token, source] of READER_SURFACE_TOKENS) body.style.setProperty(token, `var(--reader-surface-${source})`);
     body.classList.add("reader-surface");
     body.dataset.readerTheme = a.theme;
-  }, [engineMode, readerSettings, appTone]);
+  }, [engineMode, readerSettings, appTone, appRainforest]);
   useLayoutEffect(() => {
     if (!engineMode) return;
     return () => {
@@ -1986,14 +1991,15 @@ export default function Reader({
 
   // AI 运行中每秒跳一次已等待秒数——让用户确信程序没有卡死（含补充制卡/询问 AI 期间）
   const [nowTick, setNowTick] = useState(Date.now());
-  const anyFollowUp = (aiPanel?.followUpBusy?.length ?? 0) > 0;
-  const anyExploration = (aiPanel?.explorations ?? []).some((e) => e.running);
+  const anyFollowUp = (cardsPanel?.followUpBusy?.length ?? 0) > 0;
+  const anyExploration = (cardsPanel?.explorations ?? []).some((e) => e.running);
+  const activeAiRunStartedAt = cardsPanel?.running ? cardsPanel.startedAt : explainPanel?.running ? explainPanel.startedAt : undefined;
   useEffect(() => {
-    if (!aiPanel?.running && !anyFollowUp && !anyExploration) return;
+    if (!cardsPanel?.running && !explainPanel?.running && !anyFollowUp && !anyExploration) return;
     const t = window.setInterval(() => setNowTick(Date.now()), 1000);
     return () => window.clearInterval(t);
-  }, [aiPanel?.running, anyFollowUp, anyExploration]);
-  const elapsedSec = aiPanel?.running && aiPanel.startedAt ? Math.max(0, Math.round((nowTick - aiPanel.startedAt) / 1000)) : 0;
+  }, [cardsPanel?.running, explainPanel?.running, anyFollowUp, anyExploration]);
+  const elapsedSec = activeAiRunStartedAt ? Math.max(0, Math.round((nowTick - activeAiRunStartedAt) / 1000)) : 0;
 
   // 恢复上次阅读位置
   useEffect(() => {
@@ -2582,7 +2588,11 @@ export default function Reader({
                   />
                 </div>
                 <div className="reader-engine-col" ref={engineColRef}>
-              <div className="reader-engine-controls" data-atlas={atlasOpen ? "1" : undefined}>
+              <div
+                className="reader-engine-controls"
+                data-atlas={atlasOpen ? "1" : undefined}
+                data-menu-open={toolMenu ?? undefined}
+              >
                 <div className="reader-engine-controls-group reader-engine-controls-right">
                   {/* v48.44（D84）：翻页钮移到「更多」左侧。
                       v49.99（D265）：左侧选区动作组退役，组间分隔线随之删除（右列控件贴右缘）。 */}

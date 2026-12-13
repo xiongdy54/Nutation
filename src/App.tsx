@@ -848,6 +848,7 @@ export default function App() {
         sourceAuthor={view.doc.author ?? undefined}
         onBack={view.jumpAnchor ? () => changeView((view.returnTo === "graph" ? { name: "graph", focusKpId: view.returnKpId } : { name: view.returnTo ?? "review" }) as View) : backToShelf}
         appTone={theme}
+        appSkinId={skinId}
         onToneOverride={setReaderTone}
         // 跳转进入（jumpAnchor 存在）时不传 onProgress：Reader 的滚动/卸载保存全部失效，
         // 阅读进度与阅读字数保持上次真实阅读的值（v19 现场查看语义）

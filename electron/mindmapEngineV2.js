@@ -76,7 +76,8 @@ const P = require("./mindmapV2Prompts.js");
 const { createScheduler, PRIORITY } = require("./mindmapScheduler.js");
 
 const SCOPE = Object.freeze({ outline: "material-map-outline", expand: "material-map-expand", explain: "material-map-explain" });
-const MAX_TOKENS = Object.freeze({ outline: 3000, expand: 1500, explain: 1200 });
+// D382：框架一次要写整段结构，推理模型的思考与正文共用额度 → 基础额度留足（上限仍由 ai.js 的思考额度约束）。
+const MAX_TOKENS = Object.freeze({ outline: 6000, expand: 3000, explain: 1500 });
 const TEMPERATURE = 0.3;
 const DELTA_MS = 100;
 const MAX_SESSIONS = 3;
@@ -118,7 +119,7 @@ function toV2Node(r) {
   };
 }
 function toV2Edge(e) {
-  return { from: e.fromId, to: e.toId, code: e.code, origin: e.origin || "text", jobId: e.jobId == null ? null : e.jobId };
+  return { from: e.fromId, to: e.toId, code: e.code, origin: e.origin || "text", jobId: e.jobId == null ? null : e.jobId, ...(e.evidence ? { evidence: e.evidence } : {}) };
 }
 
 function codeErr(code, msg) {
@@ -415,7 +416,8 @@ function createMindmapEngineV2(deps) {
   }
   function metaOf(map) {
     const st = map.schemaVersion === 2 && map.structure && typeof map.structure === "object" ? map.structure : {};
-    return Object.assign({}, st, {
+    const { argument, ...meta } = st;
+    return Object.assign({}, meta, {
       schemaVersion: map.schemaVersion, mapId: map.id, documentId: map.documentId,
       title: map.title || st.title || "", model: st.model || map.model || "", isActive: !!map.isActive,
       generating: !!genByMap(map.id),
@@ -442,7 +444,13 @@ function createMindmapEngineV2(deps) {
       const n = toV2Node(r);
       return live.has(String(n.id)) ? Object.assign({}, n, { state: "streaming" }) : n;
     });
-    return { meta: metaOf(g.map), nodes, edges: g.edges.map(toV2Edge), view: g.map.view || null, textReady };
+    return { meta: metaOf(g.map), nodes, edges: g.edges.map(toV2Edge), view: g.map.view || null, textReady, argument: argumentView(g.map, S) };
+  }
+
+  function argumentView(map, S) {
+    const arg = map.structure?.argument;
+    return arg && (!S?.complete || arg.revision === S.revisionHash)
+      ? { nodes: arg.nodes.map(toV2Node), edges: arg.edges.map(toV2Edge) } : null;
   }
 
   // ---------- 增量广播批次 ----------
@@ -720,7 +728,7 @@ function createMindmapEngineV2(deps) {
       released: new Set(), total: 0, pending: 0, done: 0, ok: 0, failed: 0, cancelledJobs: 0, calls: 0,
       cancelled: false, finished: false,
       diag: { errors: new Map(), commitFail: 0, emptyReplies: 0, truncated: 0, lines: 0, dropped: 0, byReason: {}, reasoning: 0 },
-      deferActivate: !!o.deferActivate, hasAi: false,
+      deferActivate: !!o.deferActivate, hasAi: false, argumentLanguage: o.argumentLanguage,
     };
     gens.set(G.runId, G);
     return G;
@@ -778,6 +786,19 @@ function createMindmapEngineV2(deps) {
   function genMaybeFinish(G) {
     if (G.finished || G.pending > 0) return;
     if (!G.cancelled && !G.S.complete) return;
+    if (!G.cancelled && !G.failed && !G.cancelledJobs && G.hasAi && G.argumentLanguage && !G.argumentQueued) {
+      G.argumentQueued = true;
+      G.pending++;
+      const task = enqueueArgument(G.mapId, G.S, G.argumentLanguage, G.runId);
+      const finish = (error) => {
+        G.pending--;
+        G.calls += task.calls;
+        if (error && !G.cancelled) G.argumentError = error.code || "analysis_failed";
+        genMaybeFinish(G);
+      };
+      task.promise.then(() => finish(), finish);
+      return;
+    }
     finalizeGen(G);
   }
   function finalizeGen(G) {
@@ -786,8 +807,9 @@ function createMindmapEngineV2(deps) {
     let stage, code = null;
     if (G.cancelled) stage = "cancelled";
     else if (G.failed > 0 && G.ok === 0) stage = "failed";
-    else if (G.failed > 0 || G.cancelledJobs > 0) stage = "partial";
+    else if (G.failed > 0 || G.cancelledJobs > 0 || G.argumentError) stage = "partial";
     else stage = "completed";
+    if (G.argumentError) code = G.argumentError;
     let deleted = false, kept = false;
     if (!G.activated && G.deferActivate && G.hasAi) {
       // D329：重新生成——整轮全部成功才顶替旧图；有失败段则保留为未激活版本（「版本」里可查看 / 切换），旧图不动
@@ -838,7 +860,7 @@ function createMindmapEngineV2(deps) {
       mapId: deleted ? null : G.mapId, published: G.activated && !deleted, label: genLabel(G), code: code || undefined,
       reason: reason || undefined, detail: detail || undefined, kept: kept || undefined, failedJobs: G.failed, totalJobs: G.total,
     });
-    emitDelta({ documentId: G.documentId, mapId: G.mapId, jobId: null, kind: "run", runDone: { stage, deleted, kept, failedJobs: G.failed, totalJobs: G.total, reason, detail }, metrics: snap || undefined });
+    emitDelta({ documentId: G.documentId, mapId: G.mapId, jobId: null, kind: "run", runDone: { stage, deleted, kept, failedJobs: G.failed, totalJobs: G.total, reason, detail, argumentError: G.argumentError, argumentReady: G.argumentQueued && !G.argumentError && !G.cancelled }, metrics: snap || undefined });
   }
 
   async function graphGenerate(p) {
@@ -862,11 +884,11 @@ function createMindmapEngineV2(deps) {
       modelConfigHash: V.modelConfigHash({ model: ai.model, reasoningEffort: ai.reasoningEffort, maxTokens: MAX_TOKENS.outline }),
       promptVersion: pv.outline,
     });
-    const run = store.createMaterialMapRun({ documentId: docId, granularity: "v2", input: { engine: "v2", kind: "generate", mapId } });
+    const run = store.createMaterialMapRun({ documentId: docId, granularity: "v2", input: { engine: "v2", kind: "generate", mapId, argumentLanguage: argumentLocale(o.argumentLanguage) } });
     store.updateMaterialMapRun(run.id, { status: "running", stage: "running", provider: ai.provider, model: ai.model, promptVersion: pv.outline });
     consent.add(mapId);
     metricsByMap.set(mapId, newMetrics(ai.model));
-    const G = newGen({ runId: run.id, mapId, S, noCache: !!o.force, activated: false, skeletonFinal: S.complete, deferActivate: !!prevActive });
+    const G = newGen({ runId: run.id, mapId, S, noCache: !!o.force, activated: false, skeletonFinal: S.complete, deferActivate: !!prevActive, argumentLanguage: argumentLocale(o.argumentLanguage) });
     emitDelta({ documentId: docId, mapId, jobId: null, kind: "skeleton", nodes: skeleton.map(toV2Node) });
     genProgress(G);
     genRelease(G, S.scopes);
@@ -902,7 +924,7 @@ function createMindmapEngineV2(deps) {
     const G = newGen({
       // D329：续跑一个未激活的「保留版本」时同样延后激活——补齐全部分片才顶替当前激活版本
       runId, mapId: map.id, S, activated: !!map.isActive, deferActivate: !map.isActive,
-      filter: (sc) => !done.has(sc.scopeId), skeletonFinal: false,
+      filter: (sc) => !done.has(sc.scopeId), skeletonFinal: false, argumentLanguage: argumentLocale(input.argumentLanguage),
     });
     G.hasAi = rows.some((r) => r.source === "ai");
     if (S.complete) { G.skeletonFinal = true; refreshSkeleton(map.id, S); }
@@ -910,6 +932,80 @@ function createMindmapEngineV2(deps) {
     genRelease(G, S.scopes);
     queueMicrotask(() => genMaybeFinish(G));
     return { queued: G.pending };
+  }
+
+  // D381：论述层独立快照，不改目录树及原节点身份。
+  function argumentLocale(v) {
+    return ["zh-CN", "zh-TW", "en", "ja"].includes(v) ? v : null;
+  }
+  function enqueueArgument(mapId, S, language, runId) {
+    const task = { calls: 0 };
+    const r = scheduler.enqueue({
+      key: `argument:${mapId}`, priority: PRIORITY.OUTLINE,
+      meta: { kind: "argument", mapId, documentId: S.documentId, runId },
+      run: async (signal, ctl) => {
+        const map = store.getMaterialMap(mapId);
+        const assertSource = () => {
+          if (signal.aborted) throw codeErr("cancelled", "cancelled");
+          if (!map || !S.complete || sessions.get(S.documentId) !== S || (map.sourceRevisionHash && map.sourceRevisionHash !== S.revisionHash)) {
+            throw codeErr("argument_source_changed", "Original text is not current");
+          }
+        };
+        assertSource();
+        const nodes = store.listMaterialMapNodes(mapId);
+        const done = outlinedScopeIds(nodes);
+        if (!done.size || S.scopes.some((s) => !s.floor && !done.has(s.scopeId))) throw codeErr("argument_outline_incomplete", "Outline is incomplete");
+        const ai = await aiInfo();
+        const M = metricsFor(mapId, ai.model);
+        const chat = async (messages) => {
+          assertSource();
+          let raw = "", response, error;
+          const start = now();
+          task.calls++; M.calls++;
+          try {
+            response = await chatStream({ messages, temperature: TEMPERATURE, abortSignal: signal, model: ai.model || undefined,
+              maxTokens: 8192, retry: { maxAttempts: Math.max(1, ai.settings.retryMax), onRetry: (x) => { if (x?.code === "rate_limit") ctl.reportRateLimit(); } } },
+            (x) => { if (typeof x?.delta === "string") raw += x.delta; });
+            assertSource();
+            if (!raw.trim() || response?.finishReason === "length") throw codeErr("argument_truncated", "Incomplete AI response");
+            return raw;
+          } catch (e) { error = e; throw e; }
+          finally {
+            const usage = response?.usage || {};
+            const promptTokens = numOrNull(usage.prompt_tokens ?? usage.input_tokens);
+            const completionTokens = numOrNull(usage.completion_tokens ?? usage.output_tokens);
+            M.promptTokens += promptTokens || 0; M.completionTokens += completionTokens || 0;
+            try { store.saveMaterialMapCall({ runId, documentId: S.documentId, runKind: "argument", model: ai.model,
+              chars: messages.reduce((n, m) => n + m.content.length, 0), wallMs: now() - start,
+              promptTokens, completionTokens, outcome: !error ? "completed" : signal.aborted ? "cancelled" : error.streamStarted ? "unknown_outcome" : "failed",
+              errorCode: error?.code, finishReason: response?.finishReason }); } catch { /* 账本失败不改图 */ }
+          }
+        };
+        const { buildArgumentGraph } = require("./mindmapArgument.js");
+        const graph = await buildArgumentGraph({ nodes, blocks: S.blocks, text: S.linear.text, language, chat, title: map.title || S.title });
+        assertSource();
+        for (const edge of graph.edges) for (const ref of edge.evidence || []) {
+          const block = S.blocks[ref.block - 1];
+          ref.unitAnchor = block ? S.units[block.unit] : null;
+        }
+        if (!store.setMaterialMapArgument(mapId, { revision: S.revisionHash, language, ...graph })) throw codeErr("map_missing", "Map not found");
+      },
+    });
+    return Object.assign(task, { promise: r.promise });
+  }
+
+  async function graphRebuildArgument(p) {
+    const id = String(p?.mapId || "");
+    const map = store.getMaterialMap(id);
+    const S = map && sessions.get(String(map.documentId));
+    if (!map || map.schemaVersion !== 2 || !S?.complete) return { ok: false, code: "no_text" };
+    if (genByMap(id) || scheduler.entries().some((e) => e.meta?.mapId === id)) return { ok: false, code: "busy" };
+    touch(S);
+    const runId = interactiveRunOf(id, S.documentId);
+    try {
+      await enqueueArgument(id, S, argumentLocale(p.language) || "zh-CN", runId).promise;
+      return { ok: true };
+    } catch (error) { return { ok: false, code: error?.code || "analysis_failed" }; }
   }
 
   // ---------- expand ----------
@@ -1340,16 +1436,24 @@ function createMindmapEngineV2(deps) {
     return metricsSnap(M);
   }
 
+  function sourceRow(g, id) {
+    const arg = g.map.structure?.argument;
+    if (id.startsWith("arg:") && g.S?.complete && arg?.revision === g.S.revisionHash) return arg.nodes.find((r) => r.nodeId === id);
+    return g.byId.get(id);
+  }
+
   function graphNodeText(p) {
     const o = p || {};
     const g = loadGraph(String(o.mapId));
-    const row = g && g.byId.get(String(o.nodeId));
+    const row = g && sourceRow(g, String(o.nodeId));
     const none = { text: null, unitAnchor: null };
     if (!row || !g.S) return none;
     const S = g.S;
     const blocks = blocksFor(g);
     if (row.blockStart != null && row.blockEnd != null && blocks && blocks.length && blocks[blocks.length - 1].no >= row.blockEnd) {
-      const b0 = blocks[row.blockStart - 1], b1 = blocks[row.blockEnd - 1];
+      const ranges = row.blockRanges || [[row.blockStart, row.blockEnd]];
+      const [lo, hi] = ranges[0];
+      const b0 = blocks[lo - 1], b1 = blocks[hi - 1];
       if (b0 && b1) return { text: S.linear.text.slice(b0.start, b1.end), unitAnchor: S.units[b0.unit] == null ? null : S.units[b0.unit] };
     }
     if (S.complete && Array.isArray(row.spans) && row.spans.length) {
@@ -1433,20 +1537,23 @@ function createMindmapEngineV2(deps) {
     if (!blocks || !blocks.length) return { anchors: out };
     const ids = Array.isArray(o.nodeIds) ? o.nodeIds.slice(0, 64).map(String) : [];
     for (const id of ids) {
-      const row = g.byId.get(id);
+      const row = sourceRow(g, id);
       if (!row || row.blockStart == null || row.blockEnd == null) continue;
       const lo = Math.max(1, row.blockStart), hi = Math.min(blocks.length, row.blockEnd);
       if (lo > hi) continue;
       // 按单元切段：一节点可能跨章（单元），每个单元给一对首尾探针
       const segs = [];
       let cur = null;
-      for (let no = lo; no <= hi; no++) {
-        const b = blocks[no - 1];
-        if (!b) continue;
-        if (!cur || cur.unit !== b.unit) {
-          cur = { unit: b.unit, first: b, last: b };
-          segs.push(cur);
-        } else cur.last = b;
+      for (const [first, last] of row.blockRanges || [[lo, hi]]) {
+        cur = null;
+        for (let no = first; no <= last; no++) {
+          const b = blocks[no - 1];
+          if (!b) continue;
+          if (!cur || cur.unit !== b.unit) {
+            cur = { unit: b.unit, first: b, last: b };
+            segs.push(cur);
+          } else cur.last = b;
+        }
       }
       const list = [];
       for (const sg of segs) {
@@ -1580,7 +1687,7 @@ function createMindmapEngineV2(deps) {
   }
 
   return {
-    graphLoad, graphFeed, graphEstimate, graphGenerate, graphExpand, graphExpandAll, graphExplain, graphCancel,
+    graphLoad, graphFeed, graphEstimate, graphGenerate, graphRebuildArgument, graphExpand, graphExpandAll, graphExplain, graphCancel,
     graphResume, graphSetView, graphMetrics, graphNodeText, graphLocate, graphEnsureMap, graphNodeAnchors, unitBlocks, sessionUnits,
     readMindmapSettings, idle, scheduler,
     // 审计 #22 回归用只读诊断：在登记（未终态）的任务记录数——终态即回收，故反复跑不应单调增长

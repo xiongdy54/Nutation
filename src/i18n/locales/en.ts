@@ -2,6 +2,13 @@
 // 维护纪律：键必须与源码 t("…") 字面量逐字一致——scripts/i18n-check.mjs + tests/i18n.test.cjs 闸门把关。
 // 复数：值可为 { one, other }，按参数 n 取档。
 export const en: Record<string, string | { one: string; other: string }> = {
+  "按论述": "By argument",
+  "按目录": "By table of contents",
+  "重建论述结构": "Rebuild argument map",
+  "正在核验论述结构…": "Checking argument structure…",
+  "论述结构未生成（{code}），原图仍可用。": "The argument map could not be built ({code}). The previous map is still available.",
+  "关系原文": "Source evidence",
+  "限定": "Qualifies",
   // —— 启动 / 外壳（App.tsx）——
   "渐进阅读 · 正在启动…": "Incremental Reading · starting…",
   "设置读取超时（IPC 无响应），已使用默认设置继续启动。":

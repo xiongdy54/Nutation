@@ -171,6 +171,7 @@ function createGenuiImage({ userData, version, fetch, getSettings, atlasResolve 
     const entry = { at: now(), used: now(), searchEnabled: searchEnabled() };
     if (found) {
       entry.file = `${hashOf(found.bytes)}.${found.ext}`;
+      if (found.tier === "atlas" || found.tier === "wp") entry.originalFirst = true;
       Object.assign(entry, { credit: found.credit, tier: found.tier, bytes: found.bytes.length, w: found.width, h: found.height });
       fs.mkdirSync(root, { recursive: true });
       const file = path.join(root, entry.file);
@@ -203,10 +204,10 @@ function createGenuiImage({ userData, version, fetch, getSettings, atlasResolve 
         const requestUrl = target.href;
         const operation = slot.tail.then(async () => {
           if (slot.until > now() || (extra.wikimedia && directUntil > now())) return null;
-          if (slot.next > now()) await delay(slot.next - now(), undefined, { signal: budget });
+          if (slot.next > now()) await delay(slot.next - now(), undefined, { signal: budget }).catch(() => {});
           if (budget.aborted || !enabled() || (isSearch && !searchEnabled())) return null;
           slot.next = now() + hostInterval;
-          const timeout = AbortSignal.timeout(6000);
+          const timeout = AbortSignal.timeout(extra.timeoutMs ?? 6000);
           const signal = AbortSignal.any([budget, timeout]);
           let response;
           try {
@@ -275,11 +276,13 @@ function createGenuiImage({ userData, version, fetch, getSettings, atlasResolve 
       if (!node || node.unique === false || !/^Q[1-9]\d*$/.test(node.qid || "") || budget.aborted || !enabled()) return NONE;
       const key = `v1|${normalized.kind}|${norm(normalized.subject)}|${node.qid}|${normalized.view || ""}|${normalized.lang}`;
       const entry = loadIndex().get(key);
+      let legacyCommons;
       if (entry && now() - entry.at < (entry.file ? 30 : 7) * DAY) {
         if (!entry.file && entry.searchEnabled === searchEnabled()) return NONE;
         if (IMAGE_FILE.test(entry.file || "") && (entry.tier !== "search" || searchEnabled()) && fs.existsSync(path.join(root, entry.file))) {
           entry.used = now();
-          return result(entry);
+          if (input.cacheOnly || entry.originalFirst || (entry.tier !== "atlas" && entry.tier !== "wp")) return result(entry);
+          legacyCommons = entry;
         }
       }
       if (input.cacheOnly) return NONE;
@@ -288,6 +291,7 @@ function createGenuiImage({ userData, version, fetch, getSettings, atlasResolve 
         const relay = relaySetting();
         const requests = requestApi(budget, false);
         let found = await sources.findCommons(node, normalized, requests, relay);
+        if (legacyCommons && epoch === generation && enabled() && (!found || budget.aborted)) return result(legacyCommons);
         if (!found) {
           const external = await sources.findExternal(node, normalized.kind, requests);
           if (external) found = { ...external, tier: "ext" };

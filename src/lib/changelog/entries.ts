@@ -10,6 +10,117 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.17",
+    date: "2026-12-13",
+    items: [
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复 AI 制卡与 AI 解释会互相覆盖的问题：同时使用或并行生成时，两边已生成的内容都会保留；停止或重跑其中一项，也不会中断或清空另一项。",
+          en: "Fixed AI card generation and AI explanations overwriting each other: when used together or generated in parallel, both results are kept, and stopping or rerunning one no longer interrupts or clears the other."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "结构全景默认按作者实际的论述结构组织，不再照搬目录：一个论述单元可以横跨好几章，也可以是原文中相隔很远的部分，篇幅不再被均匀切开。",
+          en: "The structure atlas now follows the author's actual line of argument instead of the table of contents: one argumentative unit can span several chapters or distant parts of the text, and length is no longer split evenly."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "只要两段原文之间确实存在论证、反驳、让步、限定等关系，无论它们属于哪一章、相隔多远，都会在结构全景里连出来；点一下连线，就能看到两端引用的原文并跳到原处。",
+          en: "Wherever two passages genuinely stand in a relation such as support, rebuttal, concession or qualification, the atlas draws it no matter which chapter they belong to or how far apart they are; click a link to see the quoted original text and jump to it."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "关系新增「让步」和「限定」：前者表示承认对方某一点成立，后者表示修正或收窄先前的说法。",
+          en: "Two new relation types: Concedes (granting that a point on the other side holds) and Qualifies (revising or narrowing an earlier claim)."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "右上角「视图」新增「按论述 / 按目录」切换，默认按论述；切回目录只读本地数据，不产生任何 AI 调用。目录仍然用来按章节查找内容。",
+          en: "The View menu now offers By argument and By table of contents, defaulting to By argument; switching back to the table of contents reads local data only and makes no AI calls."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "新生成的导图会在结构完成后自动整理一次论述与关系；已有导图不会被自动改写，需要时在「视图」里点「重建论述结构」。",
+          en: "Newly generated maps are organized by argument and checked for relations once their structure is complete; existing maps are never rewritten automatically — use Rebuild argument map in the View menu when you want it."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "为了让关系可靠：连线引用的原文必须能在书中逐字找到，方向、作者立场或引文对不上的关系不会显示。整理未完成或遇到网络问题时，原图保持不变并说明原因。",
+          en: "To keep relations trustworthy, every link cites original text that must be found verbatim in the book; links whose direction, author's stance or quotation do not check out are not shown. If the analysis is interrupted or the network fails, the previous map stays and the reason is explained."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复导图生成有时失败并提示「模型把输出额度都用在了思考上」：现在框架、深挖和讲解的额度更宽裕，会思考的模型在「思考模式：自动」下也会预留思考额度，真的被思考吃光时直接以最大额度重试一次。",
+          en: "Fixed map generation occasionally failing with \"the model spent its whole output budget on thinking\": budgets for framework, deepening and explanation are now more generous, thinking models get room for reasoning even in Automatic thinking mode, and a reply still starved by reasoning is retried once at the maximum budget."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复开启随文结构时，阅读工具栏的「更多」「阅读设置」菜单被结构内容盖住、菜单项点不动的问题；现在菜单始终完整显示在最上层。",
+          en: "Fixed the More and Reading settings menus in the reader toolbar being covered by the inline structure panel and becoming unclickable when it was on; the menus now stay fully on top."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "AI 解释中来自 Wikimedia Commons 的配图现在优先加载原始分辨率；原图过大或暂时取不到时，自动退到次一级高清版本，不再一律显示 330 像素的小缩略图。之前缓存过的配图会在下次查看时尝试换成更清晰的版本；已经插入卡片的图片保持不变。",
+          en: "Images from Wikimedia Commons in AI explanations now load at their original resolution first. If the original is too large or unavailable, the app falls back to the next-highest resolution instead of always showing a 330-pixel thumbnail. Previously cached images are upgraded the next time they are viewed; images already inserted into cards stay unchanged."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复了阅读主题没有正确跟随应用的问题。",
+          en: "Fixed the reader theme not following the app correctly."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "AI 解释中的流程图改为从上到下排列，不再横向挤成一排；在较窄的解释面板里，节点文字会保持清晰可读。",
+          en: "Flowcharts in AI explanations now run top to bottom instead of being squeezed into one horizontal row, so node labels stay readable in the narrow explanation panel."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "自测组件头部不再同时显示「自测」和「易混点自测」两个标题；现在只保留一个与其它组件样式一致的「自测」标签。",
+          en: "Self-check blocks no longer show both a “Self-check” label and a separate title; only one label remains, styled like the type labels on other components."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "AI 解释和 AI 制卡顶部的原文引用改为默认折叠：保留「原文」一行，点击即可展开。",
+          en: "The source quote at the top of AI explanations and AI card panels is now collapsed by default: a single “Source” row remains, and clicking it expands the quote."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "「切换到通用解读」提示右侧的按钮在窄面板中保持单行，不再把文字折成两行。",
+          en: "The button in the “Switch to general explanation” suggestion now stays on one line in narrow panels instead of wrapping."
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.16",
     date: "2026-12-12",
     items: [

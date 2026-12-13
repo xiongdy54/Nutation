@@ -29,7 +29,7 @@ const EXAMPLES: Record<PresentationKind, string> = {
   steps: '{"type":"steps","title":"〈流程名称〉","steps":[{"title":"〈第一步要点〉","detail":"〈一句补充〉"},{"title":"〈第二步要点〉"}]}',
   timeline: '{"type":"timeline","title":"〈主题〉","events":[{"time":"〈时间〉","title":"〈事件〉","detail":"〈一句补充〉"},{"time":"〈时间〉","title":"〈事件〉"}]}',
   tree: '{"type":"tree","title":"〈体系名称〉","root":{"label":"〈总类〉","children":[{"label":"〈子类〉","note":"〈一句说明〉","children":[{"label":"〈细项〉"}]},{"label":"〈子类〉"}]}}',
-  quiz: '{"type":"quiz","title":"易混点自测","question":"〈题干〉","options":["〈常见误解〉","〈正确说法〉"],"answer":1,"explain":"〈为什么前者错、后者对〉"}',
+  quiz: '{"type":"quiz","question":"〈题干〉","options":["〈常见误解〉","〈正确说法〉"],"answer":1,"explain":"〈为什么前者错、后者对〉"}',
   pronounce: '{"type":"pronounce","items":[{"text":"〈材料里出现的外语词〉","lang":"〈BCP-47 语言码〉","ipa":"〈国际音标〉","meaning":"〈一句释义〉"}]}',
   glossary: '{"type":"glossary","terms":[{"term":"〈材料里出现的术语〉","def":"〈一句白话释义〉","alias":"〈外文名，可省〉"}]}',
   analogy: '{"type":"analogy","source":"〈熟悉的事物〉","target":"〈要理解的概念〉","pairs":[{"from":"〈熟悉事物的部分〉","to":"〈概念的对应部分〉"}],"limit":"〈类比不成立之处〉"}',
@@ -38,7 +38,7 @@ const EXAMPLES: Record<PresentationKind, string> = {
   breakdown: '{"type":"breakdown","sentence":"〈原句照抄〉","parts":[{"role":"主干","text":"〈谁做了什么〉"},{"role":"条件","text":"〈在什么条件下〉","note":"〈一句白话〉"}]}',
   html: '{"type":"html","title":"〈演示标题〉","height":320,"html":"<div>…</div><script>…</script>"}',
   image: '{"type":"image","subject":"〈根据上下文确定的对象的完整标准名称〉","kind":"〈类别〉","alias":"〈该对象的另一语言完整名称〉"}',
-  flow: "flowchart LR\n  A[〈原因〉] --> B[〈机制〉]\n  B --> C[〈结果〉]"
+  flow: "flowchart TD\n  A[〈原因〉] --> B[〈机制〉]\n  B --> C[〈结果〉]"
 };
 
 /** 触发条件（目录与优先段共用）——写成「看到什么就用」，而不是「什么材料适合」 */
@@ -56,7 +56,7 @@ const WHEN: Record<PresentationKind, string> = {
   timeline: "涉及按时间发展的事件（≥3 个时间点）时，用时间线",
   tree: "在讲分类、组成或层级体系时，用层级组件（至多 3 层，每层≤8 项，标签≤12字）",
   quiz: "涉及常见误解或易混概念时，在讲解之后附一道单选自测（2–5 个选项，answer 为正确选项下标，从 0 起）",
-  flow: "在讲因果链、机制或状态转换时，画一张 mermaid 流程图（节点≤12，节点文字≤10字）",
+  flow: "在讲因果链、机制或状态转换时，画一张 mermaid 流程图（节点≤12，节点文字≤10字）；必须用 flowchart TD 从上到下排列，不要用 LR 横向排列——AI 解释面板横向空间有限，横向会把文字压得看不清",
   html: "只有静态组件都表达不了的交互演示才用 html；必须自包含、不引用任何外部资源",
   image: "根据上下文能判断出材料讲的主题、或其中某个关键内容是一个**确定的具体对象**（人物、地点、建筑、作品、物种、化学物质、天体、器物、事件等）时，就给它配图——不要求原文用的是全名或无歧义的写法，由你结合上下文确定它到底指什么"
 };

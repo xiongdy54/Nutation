@@ -263,7 +263,9 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   adapterRef.current = adapter;
   const A = () => adapterRef.current;
 
-  const [aiPanel, setAiPanel] = useState<AiPanelState | null>(null);
+  const [cardsPanel, setCardsPanel] = useState<AiPanelState | null>(null);
+  const [explainPanel, setExplainPanel] = useState<AiPanelState | null>(null);
+  const aiPanel = (cardsPanel?.running ? cardsPanel : null) ?? (explainPanel?.running ? explainPanel : null) ?? cardsPanel ?? explainPanel;
   const [manualOpen, setManualOpen] = useState(false);
   /** D123：手动表单重置序号（保存/关闭后自增，作为 ManualCardForm 的 key 清空表单；制卡台里表单常驻不再随 manualOpen 卸载） */
   const [manualSeq, setManualSeq] = useState(0);
@@ -314,7 +316,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   // aiRunSeq：轮次序号，只有最新一轮的流回调/终态可写面板（主进程 thinkAcc 单调，「已思考」起伏
   // 只能来自僵尸流与新流串台覆盖同一 panel；ai:chat 此前无 abort 通道，旧流在用户放弃后仍存活）。
   // aiCancelRef：当前轮的一次性取消闭包（ai:abort）；新轮开始先取消旧流；stopAIRun 供「停止」按钮。
-  const aiRunSeq = useRef(0);
+  const aiRunSeq = useRef({ cards: 0, explain: 0 });
   /** D121 §2.2/§2.3：选区语境包（章节路径 + 前后文）——在 clearSelection 之前由 actAICards 采集，
    *  runAICards / 联网重试 / 补充制卡按 text 命中复用（选区清掉后无法再从宿主重新取） */
   const aiCtxRef = useRef<{ text: string; owner?: string; sectionPath: string[]; surrounding: { before: string; after: string } | null } | null>(null);
@@ -356,21 +358,24 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       surrounding: cap.surrounding
     };
   }
-  const aiCancelRef = useRef<(() => void) | null>(null);
-  function beginAIRun(): number {
-    aiRunSeq.current += 1;
-    aiCancelRef.current?.();
-    aiCancelRef.current = null;
-    return aiRunSeq.current;
+  const aiCancelRef = useRef<{ cards: (() => void) | null; explain: (() => void) | null }>({ cards: null, explain: null });
+  function beginAIRun(kind: "cards" | "explain"): number {
+    aiRunSeq.current[kind] += 1;
+    aiCancelRef.current[kind]?.();
+    aiCancelRef.current[kind] = null;
+    return aiRunSeq.current[kind];
   }
-  function registerAICancel(seq: number) {
+  function registerAICancel(kind: "cards" | "explain", seq: number) {
     return (cancel: () => void) => {
-      if (seq === aiRunSeq.current) aiCancelRef.current = cancel;
+      if (seq === aiRunSeq.current[kind]) aiCancelRef.current[kind] = cancel;
     };
   }
-  function stopAIRun() {
-    aiCancelRef.current?.();
-    aiCancelRef.current = null;
+  function stopAIRun(kind?: "cards" | "explain") {
+    const kinds: Array<"cards" | "explain"> = kind ? [kind] : ["cards", "explain"];
+    for (const runKind of kinds) {
+      aiCancelRef.current[runKind]?.();
+      aiCancelRef.current[runKind] = null;
+    }
   }
   const [dictPanel, setDictPanel] = useState<DictPanelState | null>(null);
   const [dictReading, setDictReading] = useState<ReadingContext | null>(null);
@@ -429,18 +434,15 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   // 无新内容（完成态 startedAt=undefined、同 kind 流式增量）不打扰用户当前所在页签。
   // 页签派生（AI 制卡内容→aicards）在 SelectionPanels 的 cardsTab effect；解释内容到达→
   // 解释板块自动展开在 runExplain / runAsk 入口（§4.3，下）。
-  const prevKindRef = useRef<AiPanelState["kind"] | null>(null);
-  const prevStartRef = useRef<number | null>(null);
+  const prevRunRef = useRef({ cards: null as number | null, explain: null as number | null });
   useEffect(() => {
-    const kind = aiPanel?.kind ?? null;
-    const startedAt = typeof aiPanel?.startedAt === "number" ? aiPanel.startedAt : null;
-    const kindChanged = kind !== prevKindRef.current;
-    const newRun = startedAt !== null && startedAt !== prevStartRef.current;
-    prevKindRef.current = kind;
-    prevStartRef.current = startedAt;
-    if (!kind || (!kindChanged && !newRun)) return;
-    commitDockOpen(true);
-  }, [aiPanel?.kind, aiPanel?.startedAt]);
+    const cardsStartedAt = typeof cardsPanel?.startedAt === "number" ? cardsPanel.startedAt : null;
+    const explainStartedAt = typeof explainPanel?.startedAt === "number" ? explainPanel.startedAt : null;
+    const newRun = (cardsStartedAt !== null && cardsStartedAt !== prevRunRef.current.cards) ||
+      (explainStartedAt !== null && explainStartedAt !== prevRunRef.current.explain);
+    prevRunRef.current = { cards: cardsStartedAt, explain: explainStartedAt };
+    if (newRun) commitDockOpen(true);
+  }, [cardsPanel?.startedAt, explainPanel?.startedAt]);
 
   /** v25：选区提交前把整图落盘（assets 表）——卡片 occlusion_json 需要稳定的 assetPath */
   async function ensureImageAsset(dataUrl: string): Promise<string | null> {
@@ -661,7 +663,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       const label = T("[图片选区] {text}", { text: focused.alt || T("正文图片") });
       A().focus.close();
       wakeDock();
-      setAiPanel({
+      setCardsPanel({
         kind: "occlusion",
         text: label,
         image: { dataUrl: focused.dataUrl, assetPath },
@@ -681,10 +683,10 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
           presetRegion: { rect: payload.bbox, shape: payload.shape },
           contextText: focused.contextText
         },
-        (chars) => setAiPanel((p) => (p && p.kind === "occlusion" ? { ...p, progress: chars } : p)),
-        (thinkChars) => setAiPanel((p) => (p && p.kind === "occlusion" ? { ...p, thinking: thinkChars } : p))
+        (chars) => setCardsPanel((p) => (p && p.kind === "occlusion" ? { ...p, progress: chars } : p)),
+        (thinkChars) => setCardsPanel((p) => (p && p.kind === "occlusion" ? { ...p, thinking: thinkChars } : p))
       );
-      setAiPanel({
+      setCardsPanel({
         kind: "occlusion",
         text: label,
         image: { dataUrl: focused.dataUrl, assetPath },
@@ -700,7 +702,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setAiPanel({
+      setCardsPanel({
         kind: "occlusion",
         text: T("[图片选区] {text}", { text: focused.alt || T("正文图片") }),
         image: undefined,
@@ -884,8 +886,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       ? detectMaterialType(text)
       : MATERIAL_ROUTES[resolved === "card-formula" ? "formula" : resolved === "card-seq" ? "sequence" : resolved === "card-enum" ? "enumeration" : resolved === "card-literature" ? "literature" : "concept"];
     // v48.74（D118 §3③）：新一轮开始——取消旧流；此后仅本轮 seq 的回调可写面板
-    const seq = beginAIRun();
-    setAiPanel({
+    const seq = beginAIRun("cards");
+    setCardsPanel({
       kind: "cards",
       text,
       running: true,
@@ -903,13 +905,13 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     try {
       if (mode === "auto") {
         let routeAborted = false;
-        const reg = registerAICancel(seq);
+        const reg = registerAICancel("cards", seq);
         const routed = await routeMaterialType(text, (cancel) => reg(() => { routeAborted = true; cancel(); }));
-        if (seq !== aiRunSeq.current) return;
+        if (seq !== aiRunSeq.current.cards) return;
         if (routeAborted) throw new Error(T("已取消"));
         shownRoute = routed.route;
         resolved = routed.route.scope;
-        setAiPanel((p) => (p && p.kind === "cards" ? { ...p, routeLabel: shownRoute.label, routeForm: shownRoute.defaultForm } : p));
+        setCardsPanel((p) => (p && p.kind === "cards" ? { ...p, routeLabel: shownRoute.label, routeForm: shownRoute.defaultForm } : p));
       }
       // D121 §2：语境包——作者/章节路径/前后文/相关已有卡（相关卡纯本地检索，失败静默）
       const cap = aiCtxRef.current && aiCtxRef.current.text === text ? aiCtxRef.current : null;
@@ -931,17 +933,17 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         },
         resolved,
         (chars) => {
-          if (seq !== aiRunSeq.current) return;
-          setAiPanel((p) => (p && p.kind === "cards" ? { ...p, progress: chars } : p));
+          if (seq !== aiRunSeq.current.cards) return;
+          setCardsPanel((p) => (p && p.kind === "cards" ? { ...p, progress: chars } : p));
         },
         (thinkChars) => {
-          if (seq !== aiRunSeq.current) return;
-          setAiPanel((p) => (p && p.kind === "cards" ? { ...p, thinking: thinkChars } : p));
+          if (seq !== aiRunSeq.current.cards) return;
+          setCardsPanel((p) => (p && p.kind === "cards" ? { ...p, thinking: thinkChars } : p));
         },
-        registerAICancel(seq)
+        registerAICancel("cards", seq)
       );
-      if (seq !== aiRunSeq.current) return;
-      setAiPanel({
+      if (seq !== aiRunSeq.current.cards) return;
+      setCardsPanel({
         kind: "cards",
         text,
         running: false,
@@ -966,9 +968,9 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         explorations: []
       });
     } catch (err) {
-      if (seq !== aiRunSeq.current) return;
+      if (seq !== aiRunSeq.current.cards) return;
       const msg = err instanceof Error ? err.message : String(err);
-      setAiPanel({
+      setCardsPanel({
         kind: "cards",
         text,
         running: false,
@@ -1000,8 +1002,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     const picked = await window.assetsAPI?.pickOcclusionImage(ownerKey);
     if (!picked) return;
     // v48.74（D118 §3③）：新一轮开始——取消旧流；此后仅本轮 seq 的回调可写面板
-    const seq = beginAIRun();
-    setAiPanel({
+    const seq = beginAIRun("cards");
+    setCardsPanel({
       kind: "occlusion",
       text: `[图片] ${picked.filename}`,
       image: { dataUrl: picked.dataUrl, assetPath: picked.assetPath },
@@ -1015,17 +1017,17 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         { dataUrl: picked.dataUrl, assetPath: picked.assetPath },
         { title: A().labels.sourceTitle, section: A().labels.section },
         (chars) => {
-          if (seq !== aiRunSeq.current) return;
-          setAiPanel((p) => (p && p.kind === "occlusion" ? { ...p, progress: chars } : p));
+          if (seq !== aiRunSeq.current.cards) return;
+          setCardsPanel((p) => (p && p.kind === "occlusion" ? { ...p, progress: chars } : p));
         },
         (thinkChars) => {
-          if (seq !== aiRunSeq.current) return;
-          setAiPanel((p) => (p && p.kind === "occlusion" ? { ...p, thinking: thinkChars } : p));
+          if (seq !== aiRunSeq.current.cards) return;
+          setCardsPanel((p) => (p && p.kind === "occlusion" ? { ...p, thinking: thinkChars } : p));
         },
-        registerAICancel(seq)
+        registerAICancel("cards", seq)
       );
-      if (seq !== aiRunSeq.current) return;
-      setAiPanel({
+      if (seq !== aiRunSeq.current.cards) return;
+      setCardsPanel({
         kind: "occlusion",
         text: T("[图片] {name}", { name: picked.filename }),
         image: { dataUrl: picked.dataUrl, assetPath: picked.assetPath },
@@ -1040,9 +1042,9 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         batchId
       });
     } catch (err) {
-      if (seq !== aiRunSeq.current) return;
+      if (seq !== aiRunSeq.current.cards) return;
       const msg = err instanceof Error ? err.message : String(err);
-      setAiPanel({
+      setCardsPanel({
         kind: "occlusion",
         text: T("[图片] {name}", { name: picked.filename }),
         image: undefined,
@@ -1057,7 +1059,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   }
 
   async function acceptOcclusionDraft(d: CardDraft, draftIndex: number) {
-    if (!d.occlusion || (aiPanel?.accepted?.has(draftIndex) ?? true)) return;
+    if (!d.occlusion || (cardsPanel?.accepted?.has(draftIndex) ?? true)) return;
     const ord = d.ord ?? d.occlusion.ord ?? 0;
     const card = {
       noteText: d.front || T("图中遮挡区域对应的是什么？"),
@@ -1107,7 +1109,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     const created = await cardsApi.create(card);
     // D276（审计 #56）：lint 问题一次批量写（原逐条 addIssue = N 次 checkpoint）；载荷与顺序原样
     await cardsApi.addIssues(issues.map((issue) => ({ cardId: created.id, ...issue, source: "lint" })));
-    setAiPanel((p) =>
+    setCardsPanel((p) =>
       p && p.drafts ? { ...p, accepted: new Set([...(p.accepted ?? []), draftIndex]) } : p
     );
     eventBus.emit("cards/changed");
@@ -1116,19 +1118,19 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
 
   // ---------- 联网补充事件背景后重试制卡 ----------
   async function searchAndRetry(text: string) {
-    setAiPanel((p) => (p && p.kind === "cards" ? { ...p, searching: true } : p));
+    setCardsPanel((p) => (p && p.kind === "cards" ? { ...p, searching: true } : p));
     try {
       const results = await (await import("./ai")).aiGateway.websearch(text.slice(0, 120));
       const webContext = results
         .map((r, i) => `[${i + 1}] ${r.title}\n${r.snippet}`)
         .join("\n\n");
       if (!webContext) {
-        setAiPanel((p) => (p && p.kind === "cards" ? { ...p, searching: false, error: T("未检索到相关背景，建议手动补充来源后再制卡。") } : p));
+        setCardsPanel((p) => (p && p.kind === "cards" ? { ...p, searching: false, error: T("未检索到相关背景，建议手动补充来源后再制卡。") } : p));
         return;
       }
-      await runAICards(text, webContext, "auto", { attachment: aiPanel?.attachment });
+      await runAICards(text, webContext, "auto", { attachment: cardsPanel?.attachment });
     } catch (err) {
-      setAiPanel((p) =>
+      setCardsPanel((p) =>
         p && p.kind === "cards"
           ? { ...p, searching: false, error: err instanceof Error ? err.message : String(err) }
           : p
@@ -1140,17 +1142,17 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   const explorationSeqRef = useRef(0);
 
   function patchExploration(explId: number, patch: Partial<NonNullable<AiPanelState["explorations"]>[number]>) {
-    setAiPanel((p) =>
+    setCardsPanel((p) =>
       p ? { ...p, explorations: (p.explorations ?? []).map((e) => (e.id === explId ? { ...e, ...patch } : e)) } : p
     );
   }
 
   // 询问 AI 相关内容：解释追加在面板最下方，解释末尾带「直接制卡」
   async function runExploration(item: string, kpTitle: string, srcKey?: string) {
-    if (!aiPanel) return;
+    if (!cardsPanel) return;
     const explId = ++explorationSeqRef.current;
     const question = `就这段文字中的知识点「${kpTitle}」，请解释与「${item}」直接相关的具体内容：若是原因/例子/联系类方向，给出可直接用于制卡的实质内容；若是某个出处、概念或典故，请解释它本身并说明与本段文字的联系。`;
-    setAiPanel((p) =>
+    setCardsPanel((p) =>
       p
         ? {
             ...p,
@@ -1162,12 +1164,12 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         : p
     );
     try {
-      const images = await pickImageCandidates(aiPanel.text, "");
+      const images = await pickImageCandidates(cardsPanel.text, "");
       patchExploration(explId, { imageCandidates: [...images] });
       const answer = await cardGenerator.explain(
-        aiPanel.text,
+        cardsPanel.text,
         // v49.135（D302）：复用制卡时采集的语境（来源 + 前后文）
-        explainContextFor(aiPanel.text, "cards"),
+        explainContextFor(cardsPanel.text, "cards"),
         question,
         (acc) => patchExploration(explId, { answer: acc }),
         (thinkChars) => patchExploration(explId, { thinking: thinkChars }),
@@ -1198,7 +1200,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     if (!q) return;
     const id = ++askSeqRef.current;
     // 材料语境：当前面板的选文（图片挖空占位不算）；无面板＝纯自由对话
-    const ctxText = aiPanel && !aiPanel.text.startsWith("[图片]") ? aiPanel.text : "";
+    const contextPanel = explainPanel ?? cardsPanel;
+    const ctxText = contextPanel && !contextPanel.text.startsWith("[图片]") ? contextPanel.text : "";
     // 承接上文：最近两轮已完成问答（各截 500 字），避免追问脱离前文
     const hist = threadRef.current
       .filter((x) => x.answer && !x.running)
@@ -1251,20 +1254,16 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   //（原文为问、解读全文为答），随后解释板块自动收起到底；跳转 AI 制卡页签后把手仍在场、
   // 解释内容可再展开（修复「就此制卡后解释面板消失且无法再打开」）。无线程内容可归档时也收起。
   function archiveExplainToThread() {
-    if (aiPanel?.kind === "explain" && aiPanel.answer && !aiPanel.running) {
-      const entry = { id: ++askSeqRef.current, q: aiPanel.text, answer: aiPanel.answer, running: false, groundSource: aiPanel.groundSource, imageCandidates: aiPanel.imageCandidates };
-      setThread((t) => [...t, entry]);
-    }
     setExplainOpen(false);
   }
 
   // 直接制卡：以原选文为材料 +「本次制卡重点」指令 + 已有卡清单（防重复），
   // 生成 1-3 张补充卡追加到卡片清单末尾；contextRef 沿用同一次选区锚点（跳转原文同一位置）
   async function runFollowUpCards(item: string, kpTitle: string, hint?: string) {
-    const panel = aiPanel;
+    const panel = cardsPanel;
     if (!panel || !panel.drafts) return;
     if ((panel.followUpBusy ?? []).includes(item)) return;
-    setAiPanel((p) =>
+    setCardsPanel((p) =>
       p
         ? {
             ...p,
@@ -1302,7 +1301,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         },
         "card-generation"
       );
-      setAiPanel((p) => {
+      setCardsPanel((p) => {
         if (!p || !p.drafts) return p;
         const start = p.drafts.length;
         const supplemental = new Set(p.supplemental ?? []);
@@ -1318,7 +1317,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       showToast(T("补充卡已生成，请确认后接受"));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setAiPanel((p) =>
+      setCardsPanel((p) =>
         p
           ? {
               ...p,
@@ -1332,7 +1331,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   }
 
   async function acceptDraft(draft: CardDraft, draftIndex: number, edited?: Partial<CardDraft>) {
-    if (aiPanel?.accepted?.has(draftIndex)) return; // 防重复入队
+    if (cardsPanel?.accepted?.has(draftIndex)) return; // 防重复入队
     const d = { ...draft, ...edited };
     // v48.60（D101 §1.4④）：批注标签继承——草稿无标签时并入来源摘录的批注标签（用户事后可改）；
     // v48.63（D107）：标签总开关关闭时不继承（AI 卡不带标签落库）
@@ -1344,18 +1343,18 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     // v34（M12）：sourceText 参与短材料锚点键的长度门控——同一句短材料的多角度卡同日只放行一张
     // v41（K2-A，D38）：genBatchId 落库 → 簇键 batch:<id>:<kp>，接受后后台顺带 AI 抽取归一
     const expandedCount = expandClozeDraft(d).length;
-    const mmNodeId = aiPanel?.mindmapNodeId;
+    const mmNodeId = cardsPanel?.mindmapNodeId;
     await createAcceptedCard(d, {
       sourceTitle: A().labels.sourceTitle,
       sourceAuthor: A().labels.sourceAuthor,
       contextRef: mmNodeId ? { ...(A().contextRef() || {}), mindmapNodeId: mmNodeId } : A().contextRef(),
-      sourceText: aiPanel?.text ?? null,
-      genBatchId: aiPanel?.batchId ?? null,
+      sourceText: cardsPanel?.text ?? null,
+      genBatchId: cardsPanel?.batchId ?? null,
       // v48（M15，D41-⑥）：同一导图节点产出的多卡同日只放行一张（M12 同源延后语义）
       siblingKey: mmNodeId ? `act:mindmap-${mmNodeId}` : undefined,
-      attachment: aiPanel?.attachment
+      attachment: cardsPanel?.attachment
     });
-    setAiPanel((p) =>
+    setCardsPanel((p) =>
       p && p.drafts
         ? { ...p, accepted: new Set([...(p.accepted ?? []), draftIndex]) }
         : p
@@ -1383,8 +1382,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       recordDecisionOverride("card-intent", autoCardsAskRef.current, { wants_cards: false });
       autoCardsAskRef.current = null;
     }
-    if (aiPanel?.batchId) await cardsApi.setBatchStatus(aiPanel.batchId, "rejected");
-    setAiPanel(null);
+    if (cardsPanel?.batchId) await cardsApi.setBatchStatus(cardsPanel.batchId, "rejected");
+    setCardsPanel(null);
   }
 
   // ---------- AI 解释（Phase 12；v48.51/D91 解读方式三态 + 本地路由） ----------
@@ -1421,12 +1420,12 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     const pref: ExplainModePref = modeOverride ?? explainModeRef.current;
     const ste = pref === "auto" ? routeExplainMode(text) === "ste" : pref === "ste";
     // v48.74（D118 §3③）：新一轮开始——取消旧流；此后仅本轮 seq 的回调/终态可写面板
-    const seq = beginAIRun();
+    const seq = beginAIRun("explain");
     setThread([]); // D123：新一轮解释＝新语境，旧追问线程退场
     // D299 第三轮：简明解读同样带组件（初衷是帮助理解）；判断过程不在界面展示（留痕在 decision_log）
     const plan = await pickPresentation(text, question ?? "", ste);
-    if (seq !== aiRunSeq.current) return;
-    setAiPanel({
+    if (seq !== aiRunSeq.current.explain) return;
+    setExplainPanel({
       kind: "explain",
       text,
       explainMode: pref,
@@ -1444,22 +1443,22 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         explainContextFor(text),
         question,
         (acc) => {
-          if (seq !== aiRunSeq.current) return;
-          setAiPanel((p) => (p && p.kind === "explain" ? { ...p, answer: acc, running: true } : p));
+          if (seq !== aiRunSeq.current.explain) return;
+          setExplainPanel((p) => (p && p.kind === "explain" ? { ...p, answer: acc, running: true } : p));
         },
         (thinkChars) => {
-          if (seq !== aiRunSeq.current) return;
-          setAiPanel((p) => (p && p.kind === "explain" ? { ...p, thinking: thinkChars } : p));
+          if (seq !== aiRunSeq.current.explain) return;
+          setExplainPanel((p) => (p && p.kind === "explain" ? { ...p, thinking: thinkChars } : p));
         },
         ste ? { mode: "ste", matLang: bookLangRef.current || "", presentation: plan } : { presentation: plan },
-        registerAICancel(seq)
+        registerAICancel("explain", seq)
       );
-      if (seq !== aiRunSeq.current) return;
-      setAiPanel((p) => p && p.kind === "explain" ? { ...p, answer, running: false, startedAt: undefined, thinking: undefined } : p);
+      if (seq !== aiRunSeq.current.explain) return;
+      setExplainPanel((p) => p && p.kind === "explain" ? { ...p, answer, running: false, startedAt: undefined, thinking: undefined } : p);
     } catch (err) {
-      if (seq !== aiRunSeq.current) return;
+      if (seq !== aiRunSeq.current.explain) return;
       const msg = err instanceof Error ? err.message : String(err);
-      setAiPanel({
+      setExplainPanel({
         kind: "explain",
         text,
         explainMode: pref,
@@ -1481,7 +1480,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   function changeExplainMode(m: ExplainModePref) {
     setExplainMode(m);
     explainModeRef.current = m;
-    const p = aiPanel;
+    const p = explainPanel;
     if (p && p.kind === "explain") void runExplain(p.text, null, m);
   }
 
@@ -1857,7 +1856,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     setAiMode(m);
     // D299 改判回填：AI 制卡页手动改材料类型＝对 material-type 判断的纠正（指纹对回同一份材料；只回填日志）
     const corrected = MODE_TO_MATERIAL[m];
-    if (corrected && aiPanel?.kind === "cards" && aiPanel.text) recordDecisionOverride("material-type", aiPanel.text, { material_type: corrected });
+    if (corrected && cardsPanel?.kind === "cards" && cardsPanel.text) recordDecisionOverride("material-type", cardsPanel.text, { material_type: corrected });
     if (materialKey) {
       void import("./settings").then(async ({ settingsStore }) => {
         const map = await settingsStore.get<Record<string, CardGenMode>>("app", "materialTypes", {});
@@ -1879,7 +1878,9 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   return {
     // 面板与浮层状态（宿主渲染用）
     aiPanel,
-    setAiPanel,
+    cardsPanel,
+    explainPanel,
+    setCardsPanel,
     manualOpen,
     manualImage,
     manualQuote,

@@ -51,6 +51,8 @@ export const REL_STYLE: Readonly<Record<RelCode, RelStyle>> = {
   因: { name: "导致", dash: "", end: "arrow", start: null, width: 1.75 },
   比: { name: "对比", dash: "", end: "dot", start: "dot", width: 1 },
   例: { name: "例示", dash: "1.5 3", end: "open", start: null, width: 1.25 },
+  让: { name: "让步", dash: "4 3", end: "open", start: null, width: 1.25 },
+  限: { name: "限定", dash: "7 3", end: "bar", start: null, width: 1.25 },
   答: { name: "回答", dash: "8 3 2 3", end: "arrow", start: null, width: 1.25 },
 };
 

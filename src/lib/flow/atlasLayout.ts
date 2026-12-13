@@ -505,7 +505,8 @@ function layoutArgument(gi: GroupIn): ABlock {
       const y0 = S.y - 2, y1 = B.y + B.h + 3, dy = y0 - y1;
       const color = blocks[i].glyphs[0].color, colorB = upId === gi.id ? H.color : blocks[idx.get(upId)!].glyphs[0].color;
       const ed = relEdge(`arg:${kids[i]}>${upId}`, kids[i], upId, u.code, [x0, y0, x0, y0 - dy * 0.45, x1, y1 + dy * 0.45, x1, y1], color, colorB, u.implicit ? 0.55 : 1);
-      if (u.code === "驳") { ed.color = o.colors.counter; ed.colorB = o.colors.counter; }
+      if (u.implicit) { ed.kind = "fan"; ed.code = null; ed.end = null; ed.start = null; }
+      else if (u.code === "驳") { ed.color = o.colors.counter; ed.colorB = o.colors.counter; }
       out.edges.push(ed);
       if (!u.implicit) out.consumed.push(u.code === "据" ? ekey(upId, kids[i], "据") : ekey(kids[i], upId, u.code));
     });
@@ -899,7 +900,7 @@ export function crossStrands(g: GraphState, sc: AtlasScene, o: { hot: ReadonlySe
     if (seen.has(key) || sc.consumed.has(key) || e.from === e.to) continue;
     const strong = o.hot.has(e.from) || o.hot.has(e.to);
     if (!strong && !o.all) continue;
-    const A = rep(e.from), B = rep(e.to);
+    const A = rep(e.code === "据" ? e.to : e.from), B = rep(e.code === "据" ? e.from : e.to);
     if (!A || !B || A === B) continue;
     seen.add(key);
     const ax = A.x + A.w / 2, ay = A.y + A.h / 2, bx = B.x + B.w / 2, by = B.y + B.h / 2;
@@ -912,13 +913,13 @@ export function crossStrands(g: GraphState, sc: AtlasScene, o: { hot: ReadonlySe
     const c1 = horiz ? [p0[0] + sx * k, p0[1]] : [p0[0], p0[1] + sy * k];
     const c2 = horiz ? [p3[0] - sx * k, p3[1]] : [p3[0], p3[1] - sy * k];
     const st = REL_STYLE[e.code];
-    const viaRep = A.nodeId !== e.from || B.nodeId !== e.to;
+    const viaRep = A.nodeId !== (e.code === "据" ? e.to : e.from) || B.nodeId !== (e.code === "据" ? e.from : e.to);
     const mid = { x: 0.125 * p0[0] + 0.375 * c1[0] + 0.375 * c2[0] + 0.125 * p3[0], y: 0.125 * p0[1] + 0.375 * c1[1] + 0.375 * c2[1] + 0.125 * p3[1] };
     out.push({ id: `x:${key}`, from: e.from, to: e.to, code: e.code, p: [...p0, ...c1, ...c2, ...p3],
       color: strong ? o.colors.accent : A.color, colorB: strong ? o.colors.accent : B.color,
       w: st.width + 0.25, dash: viaRep ? "3 4" : st.dash, end: st.end as AEdge["end"], start: st.start as AEdge["start"], strong, viaRep, mid });
   }
-  return out.slice(0, o.all ? 400 : 60);
+  return o.all ? out : out.slice(0, 60);
 }
 
 // ---------------------------------------------------------------- §4.10 空间导航

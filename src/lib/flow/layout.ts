@@ -1153,7 +1153,7 @@ export function geometryAt(geo: ReaderStructureGeometry, offs: Record<number, { 
   return { ...geo, boxes };
 }
 
-/** §15.1：一条流带的渐变停点——矩形段全透明，只在接缝前 HL_FADE_W 内起坡，接缝处 = aHL，节点端 = aEnd */
+/** §15.1 / D385：矩形段从透明缓起，两段共用接缝斜率，节点端收在 aEnd。 */
 export function shapeGradientStops(
   s: Pick<FlowShape, "L" | "xs" | "x1">,
   colors: FlowColors,
@@ -1162,15 +1162,36 @@ export function shapeGradientStops(
   const hasNeck = s.x1 > s.xs + 0.5;
   const x1 = s.L;
   const x2 = hasNeck ? s.x1 : s.xs;
-  const D = Math.max(1, x2 - x1);
-  const at = (x: number) => Math.round(Math.min(1, Math.max(0, (x - x1) / D)) * 1000) / 1000;
   const fadeAt = Math.min(s.xs, Math.max(x1, s.xs - FLOW.HL_FADE_W));
-  const stops = [
-    { offset: 0, opacity: 0 },
-    { offset: at(fadeAt), opacity: 0 },
-    { offset: at(s.xs), opacity: colors.aHL[tone] },
-  ];
-  if (hasNeck) stops.push({ offset: 1, opacity: colors.aEnd[tone] });
+  const stops = [{ offset: 0, opacity: 0 }];
+  if (x2 <= x1) return { x1, x2, stops };
+
+  const at = (x: number) => (x - x1) / (x2 - x1);
+  const highlight = colors.aHL[tone];
+  const end = colors.aEnd[tone];
+  const rectSlope = s.xs > fadeAt ? highlight / (s.xs - fadeAt) : 0;
+  const neckSlope = hasNeck ? (end - highlight) / (s.x1 - s.xs) : rectSlope;
+  const seamSlope = Math.min(rectSlope, neckSlope);
+  const samples = 6;
+  const appendCurve = (startX: number, endX: number, startAlpha: number, endAlpha: number, startSlope: number, endSlope: number) => {
+    const width = endX - startX;
+    if (width <= 0) return;
+    for (let step = 1; step < samples; step++) {
+      const progress = step / samples;
+      const remaining = 1 - progress;
+      const opacity = startAlpha + (endAlpha - startAlpha) * progress ** 2 * (3 - 2 * progress)
+        + width * progress * remaining * (remaining * startSlope - progress * endSlope);
+      stops.push({ offset: at(startX + width * progress), opacity });
+    }
+    stops.push({ offset: at(endX), opacity: endAlpha });
+  };
+  if (fadeAt > x1) stops.push({ offset: at(fadeAt), opacity: 0 });
+  if (s.xs > fadeAt) {
+    appendCurve(fadeAt, s.xs, 0, highlight, 0, seamSlope);
+    if (hasNeck) appendCurve(s.xs, x2, highlight, end, seamSlope, neckSlope);
+  } else {
+    appendCurve(x1, x2, 0, end, 0, end / (x2 - x1));
+  }
   return { x1, x2, stops };
 }
 

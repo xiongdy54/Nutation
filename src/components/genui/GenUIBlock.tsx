@@ -117,6 +117,8 @@ export default function GenUIBlock({ source }: { source: string }) {
   if (!block) return null;
   if (block.type === "image") return <ImageView block={block} label={T(KIND_LABEL.image)} />;
   const md = blockToMarkdown(block);
+  const kindLabel = T(KIND_LABEL[block.type]);
+  const title = block.type === "quiz" ? undefined : block.title;
   const flash = (k: "rich" | "md") => {
     setCopied(k);
     if (timer.current) clearTimeout(timer.current);
@@ -125,17 +127,17 @@ export default function GenUIBlock({ source }: { source: string }) {
 
   return (
     <figure className={`nui nui--${block.type}${full ? "" : " nui-compact"}`} data-nui-type={block.type}>
-      {(full || block.title) && (
+      {(full || title || block.type === "quiz") && (
         <figcaption className="nui-head">
-          {full && <span className="nui-kind mono">{T(KIND_LABEL[block.type])}</span>}
-          {block.title && <span className="nui-title">{block.title}</span>}
+          {(full || block.type === "quiz") && <span className="nui-kind mono">{kindLabel}</span>}
+          {title && <span className="nui-title">{title}</span>}
         </figcaption>
       )}
       <div className="nui-body">
         <BlockView block={block} />
       </div>
       {full && (
-        <div className="nui-toolbar" role="toolbar" aria-label={T(KIND_LABEL[block.type])}>
+        <div className="nui-toolbar" role="toolbar" aria-label={kindLabel}>
           <button type="button" className="nui-tool" onClick={() => void copyBlock(block, renderFormulaHtml(block)).then((ok) => ok && flash("rich"))}>
             {copied === "rich" ? T("已复制") : T("复制")}
           </button>

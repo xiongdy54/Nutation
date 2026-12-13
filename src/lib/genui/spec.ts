@@ -547,6 +547,29 @@ export function normalizeComponentFences(markdown: string): string {
   return out.join("\n");
 }
 
+/** AI 回答里的 mermaid 流程图统一竖向（v49.215 / D387）：解释面板横向空间有限，
+ *  横向流程图会被等比缩放到文字无法辨认。提示词已要求 flowchart TD；这里兜住模型仍输出
+ *  LR / RL（含已有回答与流式中途）的情况。只改 mermaid 围栏内顶层的 flowchart / graph 方向，
+ *  不碰 nui 组件、普通代码块与卡片 / 日记等非 AI 展示面。 */
+export function normalizeAiFlowDirection(markdown: string): string {
+  let inMermaid = false;
+  return String(markdown ?? "")
+    .split("\n")
+    .map((line) => {
+      if (!inMermaid) {
+        if (/^\s*```\s*mermaid\s*$/i.test(line)) inMermaid = true;
+        return line;
+      }
+      if (/^\s*```\s*$/.test(line)) {
+        inMermaid = false;
+        return line;
+      }
+      const m = /^(\s*)(flowchart|graph)(\s+)(LR|RL)(\b.*)$/i.exec(line);
+      return m ? `${m[1]}${m[2]}${m[3]}TD${m[5]}` : line;
+    })
+    .join("\n");
+}
+
 // ---------- 配图落位（确定性兜底） ----------
 // 提示词只要求「插在它所说明的段落之后」，弱模型经常做不到（实机：肖像总落在回答最底部）。
 // 这里在渲染前做一次确定性重排，不依赖模型自觉：每张配图移到「讲它的那段」之前（分别解释多个概念时各配各的位置），

@@ -606,6 +606,7 @@ contextBridge.exposeInMainWorld("mindmapAPI", {
   graphLoad: (p) => ipcRenderer.invoke("mindmap:graphLoad", p),
   graphFeed: (p) => ipcRenderer.invoke("mindmap:graphFeed", p),
   graphEstimate: (p) => ipcRenderer.invoke("mindmap:graphEstimate", p),
+  graphRebuildArgument: (p) => ipcRenderer.invoke("mindmap:graphRebuildArgument", p),
   graphGenerate: (p) => ipcRenderer.invoke("mindmap:graphGenerate", p),
   graphExpand: (p) => ipcRenderer.invoke("mindmap:graphExpand", p),
   graphExpandAll: (p) => ipcRenderer.invoke("mindmap:graphExpandAll", p),

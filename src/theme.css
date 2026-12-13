@@ -4269,6 +4269,7 @@ html[data-wb-anim] .reader-engine-viewport {
   color: var(--text-secondary);
   margin-bottom: var(--sp-2);
 }
+.ai-suggest .btn { flex: none; white-space: nowrap; }
 
 /* ---------- M7 词典（v32）：单词弹窗 + 下载目录行 ---------- */
 /* --fs-title 在 :root 中不存在（阶梯只有 -l/-s），原写法静默失效并继承 14px；
@@ -6362,6 +6363,11 @@ body.reader-surface {
   --reader-border: color-mix(in srgb, var(--reader-fg, #1a1a1a) 28%, transparent);
 }
 .reader-side-rail:not(.is-closed) + .reader-engine-col .reader-engine-controls { padding-left: calc(var(--sp-2) + var(--reader-atlas-btn-w, 0px)); }
+/* D383：工具行弹层须压过随文结构（.flow-layer z-index 24）。.reader-engine-controls 的 z-index 6
+   自成层叠上下文，把内部 .dd-menu 的 --z-dropdown(100) 困在 6 —— 结构流条目（24、pointer-events:auto）
+   会盖住「更多 / 阅读设置」菜单并吞掉点击。菜单打开期间整行抬到 24 之上，关闭即回落；
+   仍低于侧栏轨（230），不改变 D346 的「工具行压在轨之下」契约。 */
+.reader-engine-controls[data-menu-open] { z-index: 25; }
 /* v49.176 / D346：padding-left 不再过渡——工具行控件右对齐（margin-left:auto），左让位变化肉眼不可见；
    逐帧过渡只会在阅读引擎重新分页的同一帧里抢主线程。让位视觉由正文列整体 transform 平移承担。 */
 .reader-engine-controls-group {
@@ -9801,10 +9807,15 @@ button.crumb-root:hover { color: var(--text-primary); text-decoration: underline
 .extract-face-body details { margin: 0 0 0.7em; border: var(--bw-hairline) solid var(--border-subtle); padding: var(--sp-2) var(--sp-3); }
 .extract-face-body summary { cursor: pointer; font-weight: 600; color: var(--text-primary); }
 .extract-face-body details[open] > summary { margin-bottom: var(--sp-2); }
-/* v49.164 / D334：简明解读的英文 STE 层（默认折叠；同摘录折叠块的 hairline 框） */
-.ai-answer details { margin: 0 0 0.7em; border: var(--bw-hairline) solid var(--border-subtle); padding: var(--sp-2) var(--sp-3); }
-.ai-answer summary { cursor: pointer; font-size: var(--fs-secondary); color: var(--text-secondary); }
-.ai-answer details[open] > summary { margin-bottom: var(--sp-2); }
+/* v49.164 / D334：简明解读的英文 STE 层（默认折叠；同摘录折叠块的 hairline 框）
+   v49.218 / D390：AI 解释与制卡的原文引用块复用同一折叠样式 */
+.ai-answer details,
+.ai-quote-fold { margin: 0 0 0.7em; border: var(--bw-hairline) solid var(--border-subtle); padding: var(--sp-2) var(--sp-3); }
+.ai-answer summary,
+.ai-quote-fold > summary { cursor: pointer; font-size: var(--fs-secondary); color: var(--text-secondary); }
+.ai-answer details[open] > summary,
+.ai-quote-fold[open] > summary { margin-bottom: var(--sp-2); }
+.ai-quote-fold .ai-quote { margin: 0; padding: 0; }
 /* 编辑态的 html 块（折叠模板等）：以源码块呈现——诚实可见、可再编辑（commonmark html atom） */
 .extract-face-body .ProseMirror span[data-type="html"] {
   display: block;
@@ -11695,6 +11706,11 @@ button.atlas-term-name:hover, button.atlas-term-name:focus-visible { color: var(
 .atlas-world[data-lod="1"] .ag-meta, .atlas-world[data-lod="1"] .ag-time { display: none; }
 /* 树枝：细线 + 圆头；通向焦点的那一枝加重（宽度由 TSX 写 2px） */
 .atlas-edge[data-kind="fan"] { stroke-linecap: round; }
+.atlas-edge[data-evidence="1"] { pointer-events: stroke; cursor: pointer; }
+.atlas-relation-slot { position: absolute; inset-inline-end: var(--sp-3); inset-block-start: var(--sp-3); width: min(360px, calc(100% - 2 * var(--sp-3))); pointer-events: auto; }
+.atlas-relation-card { width: 100%; user-select: text; animation: none; }
+.atlas-relation-card header { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.atlas-relation-card blockquote { margin: var(--sp-2) 0; padding-inline-start: var(--sp-2); border-inline-start: var(--bw-hairline) solid var(--border-subtle); }
 
 /* 节点卡 */
 .atlas-overlay { position: absolute; inset: 0; pointer-events: none; }

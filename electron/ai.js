@@ -180,6 +180,16 @@ const EFFORTS = ["low", "high", "max"]; // 界面「低 / 中 / 强」；沿用 
 const EFFORT_OPENAI = { low: "low", high: "medium", max: "high" };
 const EFFORT_BUDGET = { low: 2048, high: 8192, max: 24576 }; // 开启思考时额外给的输出额度
 const THINK_BUDGET_CAP = 32000;
+// 本地运行时上下文普遍小（4k–16k），加额到 32000 会被服务端 400 拒收。
+const LOCAL_BUDGET_CAP = 16384;
+// D382：默认识别「会思考的模型」——auto 模式也给它预留思考额度，否则思考会把正文额度吃光。
+const REASONING_MODEL_RE = /(^|[\/_-])(o[1-9](-|$)|r1|qwq|reasoner|thinking|gpt-5|glm-5\.[2-9]|deepseek-(v[3-9]|r)|qwen3)/i;
+function likelyReasoning(model) {
+  return REASONING_MODEL_RE.test(String(model || ""));
+}
+function budgetCapFor(model, baseUrl) {
+  return thinkingFamily(model, baseUrl) === "ollama" ? LOCAL_BUDGET_CAP : THINK_BUDGET_CAP;
+}
 const stripThinking = new Set(); // `${host}|${model}`：已证实不认思考参数
 function thinkingFamily(model, baseUrl) {
   const m = String(model || "").toLowerCase();
@@ -606,7 +616,9 @@ function chatStream({ messages, temperature, abortSignal, retry, model, maxToken
       const starved = meta && meta.contentChars === 0 && meta.thinkingChars > 0;
       if (!starved || budgetRetried || !(typeof budget === "number" && budget > 0) || (abortSignal && abortSignal.aborted)) return meta;
       budgetRetried = true;
-      budget = Math.min(THINK_BUDGET_CAP, Math.max(budget * 4, budget + 8000));
+      // D382：一次到位给到上限——上一次思考已经把额度吃光，按 4 倍渐进还要再失败一两轮。
+      // chatStream 层拿不到完整配置：按模型名判本地运行时；本地/自建的思考模型仍按通用上限。
+      budget = budgetCapFor(model, "");
       if (onRetry) {
         try { onRetry({ attempt, nextAttempt: attempt, delayMs: 0, code: "thinking_budget" }); } catch { /* 忽略 */ }
       }
@@ -680,9 +692,10 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
     }
   }
   if (typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens > 0) {
-    // D331：开启思考时额外给思考预算，避免思考吃光正文额度
-    const extraBudget = thinkMode === "on" ? EFFORT_BUDGET[EFFORTS.includes(cfg.reasoningEffort) ? cfg.reasoningEffort : "low"] : 0;
-    bodyObj.max_tokens = Math.min(THINK_BUDGET_CAP, Math.floor(maxTokens) + extraBudget);
+    // D331/D382：思考预算——开启思考时总会给；auto 给会思考的模型（名字可辨时）。
+    const effortBudget = EFFORT_BUDGET[EFFORTS.includes(cfg.reasoningEffort) ? cfg.reasoningEffort : "low"];
+    const extraBudget = thinkMode === "on" || (thinkMode === "auto" && likelyReasoning(useModel)) ? effortBudget : 0;
+    bodyObj.max_tokens = Math.min(budgetCapFor(useModel, cfg.baseUrl), Math.floor(maxTokens) + extraBudget);
   }
   const body = JSON.stringify(bodyObj);
   const headers = { "Content-Type": "application/json" };
