@@ -32,11 +32,15 @@ Most other features are designed to **help you understand the material**. Making
 
 ```mermaid
 flowchart LR
-    A["Reading material<br/>EPUB / PDF / Word / TXT / MD"] --> B["Optional comprehension tools<br/>Inline structure · Overview · Incremental reading · AI explanation"]
-    A --> C["Make cards while reading<br/>Q&A · Cloze · Image occlusion · Vocabulary, etc."]
+    A["Reading material<br/>EPUB / PDF / Word / TXT / MD"]
+    B["Optional comprehension tools<br/>Inline structure · Overview · Incremental reading · AI explanation"]
+    C["Make cards while reading<br/>Q&A · Cloze · Image occlusion · Vocabulary, etc."]
+    D["Spaced review<br/>FSRS 6.0 scheduling"]
+    A --> B
+    A --> C
     B --> C
-    C --> D["Spaced review<br/>FSRS 6.0 scheduling"]
-    D -.->|"Jump back to the source during review"| A
+    C --> D
+    D -. Jump back to the source during review .-> A
 ```
 
 ---
