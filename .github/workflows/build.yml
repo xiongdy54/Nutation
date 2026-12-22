@@ -31,6 +31,9 @@ jobs:
           node-version: 22
       - name: Check tag matches package.json version
         run: node scripts/check-tag-version.mjs
+      - name: Validate release notes from app changelog
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/render-release-notes.mjs "$GITHUB_REF_NAME" > /dev/null
 
   build:
     name: packages (${{ matrix.os }})
@@ -176,6 +179,11 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Render release notes from app changelog
+        run: node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/render-release-notes.mjs "$GITHUB_REF_NAME" > release-notes.md
       - uses: actions/download-artifact@v4
         with:
           pattern: packages-*
@@ -192,6 +200,7 @@ jobs:
           case "$TAG" in *-*) PRERELEASE="--prerelease" ;; esac
 
           if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file release-notes.md
             # 重跑已有 Release：先清掉旧版遗留的通用安装包（D274 起不再发布）。
             gh release view "$TAG" --json assets --jq '.assets[].name' | while read -r name; do
               case "$name" in
@@ -200,7 +209,7 @@ jobs:
             done
           else
             # 先建草稿：上传中途失败时 Release 不会公开，客户端也看不到半套资产。
-            gh release create "$TAG" --draft --title "$TAG" --generate-notes $PRERELEASE
+            gh release create "$TAG" --draft --title "$TAG" --notes-file release-notes.md $PRERELEASE
           fi
 
           # 安装包 / blockmap 先传，latest*.yml 最后传：避免客户端先看到指向缺失资产的更新。
