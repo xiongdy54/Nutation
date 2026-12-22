@@ -10,6 +10,173 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.18",
+    date: "2026-12-22",
+    items: [
+      {
+        kind: "new",
+        text: {
+          zh: "单词和短句的发音现在可以直接嵌在卡片、摘录和笔记正文里：文字旁会出现一个带喇叭图标的播放按钮，点一下即可朗读，候选卡上就能先试听。接受卡片或保存内容后，发音会自动保存为本地音频，离线复习、清理缓存后依然可以播放；词典候选卡、AI 制卡和 AI 解释都已统一支持。",
+          en: "Pronunciation for words and short phrases can now sit directly inside card, extract and note text: a speaker button appears beside the text and plays it with one click, so you can preview it right on candidate cards. When a card is accepted or content is saved, the pronunciation is stored as local audio and still plays offline or after clearing caches. Dictionary candidate cards, AI card generation and AI explanations all use the same inline button."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "所有长期保存内容的编辑处都能插入图片和音频：在编辑器工具栏可以选择本地图片或音频文件，也可以朗读选中的文字直接生成发音按钮；支持粘贴或拖入图片、音频文件，粘贴的图片会自动保存到本地。填空题和批注也提供同样的插入、粘贴与试听预览。为避免破坏内容，填空题不允许把图片或发音按钮选作挖空范围。",
+          en: "Every editor for content you keep now supports inserting images and audio: use the editor toolbar to choose a local image or audio file, or turn selected text into a playable pronunciation button; you can also paste or drop image and audio files, and pasted images are saved locally. Cloze fields and annotations offer the same insertion, pasting and preview. To keep content intact, cloze deletion cannot be applied to an image or a pronunciation button."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "导出到 Anki 时，卡片中的发音音频会一并导出到 media 文件夹，并在 Anki 中作为声音播放；尚未保存为本地音频的发音会转为文字并写入跳过说明，方便核对。",
+          en: "When exporting to Anki, pronunciation audio attached to cards is copied into the media folder and plays as sound in Anki; pronunciations not yet stored locally are exported as text and listed in the warnings for review."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复删除书籍后，卡片里引用的图片或音频在备份恢复后丢失的问题：被现有卡片、摘录、批注或日记引用的媒体，即使原书已删除，也会随备份保留并能在恢复后继续显示和播放。在线词典的真人发音也改为先保存到本地再播放，不再依赖网络地址，清理缓存或断网后复习仍可正常使用。",
+          en: "Fixed images and audio referenced by cards going missing after deleting a book and restoring from backup: media referenced by existing cards, extracts, annotations or journal entries is now kept in backups and still displays and plays after restore, even when the source book has been deleted. Recorded dictionary audio is now saved locally before playback instead of streaming from a remote address, so review keeps working after clearing caches or going offline."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复部分词典查词结果不显示发音按钮、无法播放发音的问题。现在只要词典的“发音”字段已开启，单词和词组旁都会显示朗读按钮；有真人音频时优先播放，没有时则自动使用发音设置中的语音服务，并在服务不可用时回退到系统语音。",
+          en: "Fixed some dictionary lookup results missing the pronunciation button and audio playback. When the dictionary’s Audio field is enabled, words and phrases now always show a pronunciation button: recorded audio plays when available; otherwise the app uses the speech service configured in Pronunciation settings and falls back to system speech when that service is unavailable."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "发音设置新增「自定义接口」，可接入两类服务：OpenAI 兼容的同步 TTS 服务，以及通过“提交任务 → 轮询状态 → 读取音频”工作的 HTTP 异步任务 TTS 服务。设置页只提供通用配置：由你自行填写服务地址、可选的模型与音色，并提供符合目标服务的任务协议；保存后若协议声明了音色列表接口，即可加载音色、筛选选择或继续手工填写。访问令牌由系统密钥库加密保存，合成失败时自动回退系统语音。软件不会下载模型或启动外部程序，也不内置特定服务预设；接入哪种服务、文字发送到何处以及服务是否离线，由你配置的服务地址和任务协议决定。",
+          en: "Pronunciation settings now include Custom interfaces for two kinds of services: OpenAI-compatible synchronous TTS services and HTTP asynchronous task TTS services that submit a job, poll its status and then retrieve the audio. The settings page provides a generic configuration: enter the service URL, optional model and voice, and the task protocol used by the target service. Once saved, if the protocol declares a voice-list endpoint, you can load voices, filter and select them, or continue entering a voice manually. Access tokens are encrypted in the system keychain, and synthesis failures automatically fall back to system speech. The app does not download models or launch external programs or include named service presets. Which service is used, where text is sent and whether the service runs offline are determined by the service URL and task protocol you configure."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "词典查词后的制卡流程改为可直接预览、编辑和逐张接受的候选卡：释义下方会直接展示四种卡片内容（中→外、外→中、听音、原句挖空），不再需要先勾选卡型再一键批量制卡。每张卡都可先查看题面与答案，当场修改后单独接受并加入复习队列；词典查词面板会保持打开，便于继续处理。词典查词面板也做了紧凑化调整：移除顶部重复的待查词，并将语言选项收为词条拼写右侧的下拉选单。释义与候选卡之间新增了分隔线，便于区分词典释义和制卡区域。候选卡上多余的质检提示也已隐藏。",
+          en: "The dictionary lookup card workflow now shows four candidate card forms—Chinese-to-foreign, foreign-to-Chinese, listening and sentence cloze—directly below the definition. You can inspect each card’s question and answer, edit it in place, and accept it individually into the review queue without first selecting card types and generating a batch. The dictionary lookup panel stays open so you can continue with the remaining cards. The dictionary lookup panel is also more compact. The repeated word at the top has been removed, and language options now sit in a dropdown beside the word. A divider now separates definitions from candidate cards, making the two areas easier to tell apart. Redundant quality-check badges are also hidden on candidate cards."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "发音与朗读现已支持 AI 解释、AI 制卡和词典：可朗读整句、单词、拖选片段或多段组合，并按语言记住默认口音与语速。除离线可用的系统语音外，还可使用 Gemini、Azure、OpenAI / 兼容服务、Google Cloud、ElevenLabs、豆包 Seed TTS 3.0、阿里云百炼 Qwen TTS 和阶跃星辰 StepAudio 3；云端失败时会自动回退系统语音。",
+          en: "Pronunciation and read-aloud now work in AI explanations, AI card generation and dictionary lookups: play a sentence, a word, a selected passage or a combined set of passages, with the default accent and speed remembered for each language. In addition to offline system speech, you can use Gemini, Azure, OpenAI / compatible services, Google Cloud, ElevenLabs, Doubao Seed TTS 3.0, Alibaba Cloud Qwen TTS and StepFun StepAudio 3; cloud failures automatically fall back to system speech."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "发音设置按「国际 / 国内」整理服务，音色留空时会按语言、口音和性别自动选择。每个服务都提供对应的 API Key 获取入口。",
+          en: "Speech settings group international and China services and choose a voice by language, accent and gender when left blank. Every service includes a link to its API key page."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "制卡可以附带发音：AI 制卡会把同一段朗读音频附到每张接受卡片的背面，手动制卡则加到题面。音频固化后随书籍资产一起备份，清理临时缓存不会删除卡片上的发音，离线复习也能播放。",
+          en: "Cards can now carry pronunciation audio: AI card generation attaches the same clip to the back of every accepted card, while manual cards add it to the front. Pinned audio is backed up with book assets, survives cache clearing, and plays offline during review."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "软件更新现在同时支持 GitHub 和 CNB 两个来源。新增 CNB 是为了让无法访问 GitHub 的用户也能顺利获取更新：每次检查会先选出最新的正式版本，再从当前可用的来源中自动选择更快的线路。一个来源暂时无法访问时，另一个来源仍可独立完成检查和下载。",
+          en: "App updates now support both GitHub and CNB. CNB gives users who cannot access GitHub another way to receive updates: each check chooses the newest stable release first, then automatically selects the faster available source. If one source is temporarily unavailable, the other can still complete both checks and downloads."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "发音按钮现在可以复制，也可以修改按钮上的文字：在朗读选区弹出的工具条中点「复制」，就能把这段发音作为按钮粘贴到卡片、摘录、日记等编辑处（云端语音不可用时，较短的文本会生成可离线朗读的按钮）；编辑时右键发音按钮可修改文字或复制，卡片、摘录等读态中右键或长按按钮也可复制。修改文字只改变按钮上显示的内容，不影响实际朗读和重新生成发音所用的原文；把含发音按钮的纯文本粘贴到编辑器时，按钮会自动还原为可点击的发音按钮，其余文字按原样保留。",
+          en: "Pronunciation buttons can now be copied and given custom text: click Copy in the toolbar that appears when text is selected for read-aloud to paste the pronunciation as a button into cards, extracts, journal entries and other editors (when cloud speech is unavailable, short text produces a button that can be read offline); while editing, right-click a pronunciation button to change its text or copy it, and in read-only cards and extracts, right-click or long-press a button to copy it. Changing the text only changes what the button displays; it does not affect what is actually spoken or the source used to regenerate pronunciation. Pasting plain text containing a pronunciation button into an editor restores the button as clickable while keeping all other text as-is."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复填空题中已有发音按钮显示为一长串地址代码的问题：手动制卡的填空题以及复习、浏览卡面编辑填空题时，发音按钮现在直接显示为可点击的播放按钮，本机图片直接显示为图片，语音块也显示为播放按钮，不再出现单独的预览框。填空题原文保持逐字不变，编辑不会改写挖空语法、反斜杠、空行、列表符号或链接，远程图片保持原文且不会在编辑时加载；输入后立即失焦或按 Esc 也不会丢失最后一次输入。",
+          en: "Fixed existing pronunciation buttons appearing as long address code in cloze fields: in the manual card form and when editing cloze cards in review or the card browser, pronunciation buttons now appear directly as clickable play buttons, local images appear inline, and speech blocks appear as play buttons, with no separate preview box. Cloze source text is kept verbatim: editing no longer rewrites cloze syntax, backslashes, blank lines, list markers or links, remote images remain as text and are not loaded while editing, and blurring or pressing Esc right after typing no longer loses the last input."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "卡片和摘录的各类列表与摘要（队列、相似卡片提示、辨析候选、难点处理、删除确认等）不再露出音频地址或图片路径：发音按钮显示为「🔊 文字」，本机图片显示为「🖼 说明」。摘录详情以及图片遮挡卡的题面、答案也改为正常排版显示，加粗、列表、链接等格式可以正确呈现，其中的发音按钮可以直接点击播放。",
+          en: "Card and extract lists and summaries (queues, similar-card hints, disambiguation candidates, leech handling, delete confirmations and more) no longer expose audio addresses or image paths: pronunciation buttons show as \"🔊 text\" and local images as \"🖼 description\". Extract details and the question and answer text of image-occlusion cards now render with normal formatting—bold, lists and links display properly, and pronunciation buttons inside them can be clicked to play."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复发音按钮的几个细节问题：按钮文字含有方括号时也能正确识别、显示和复制；在批注预览、填空题编辑等位置操作发音按钮的改文字或复制浮层时，不再误触发保存或退出编辑；正文中按钮文字与同一行文字的垂直对齐也已修正。",
+          en: "Fixed several pronunciation-button details: labels containing square brackets are now recognized, displayed and copied correctly; using a pronunciation button's rename or copy popover inside annotation previews, cloze editing and similar places no longer triggers an unintended save or exit; and inline button text is now vertically aligned with the text on the same line."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复复习自动发音与卡片上已保存的发音不一致的问题：开启自动发音后，卡片里已经保存了该单词的发音时，会直接播放这段已保存的音频，不再按当前选择的音色重新朗读，切换音色后旧卡片仍保持原来的声音；只有卡片没有保存发音或音频文件缺失时，才按当前音色即时朗读。切换音色后，同一次运行期间新制作的卡片也会使用新音色，不再复用旧音色生成的音频。",
+          en: "Fixed review auto-speak not matching the pronunciation saved on the card: with auto-speak on, if a card already has a saved pronunciation clip for the word, that clip now plays instead of being re-synthesized with the currently selected voice, so older cards keep their original sound after you switch voices; only cards with no saved pronunciation, or whose audio file is missing, are synthesized on the fly with the current voice. After switching voices, cards created in the same session now use the new voice instead of reusing audio synthesized with the previous voice."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复同一单词生成的多张卡片（中→外、外→中、听音、原句挖空）在开启「同源卡延后」后仍连续出现的问题。现在，同一个单词的卡片无论在词典查词还是独立制卡台中制作，都会按单词归为同源组，同一学习日只放行其中一张；同一段摘录中的不同单词不再互相占用名额，同一单词在别处再次制卡时也仍归为同组。此前未走完学习步而遗留的卡片现在也计入延后名额：当天已经评过的卡片照常出现，不打断当前学习步；组内会优先放行到期复习卡和遗留的学习卡，新卡往后排。此修复对已有卡片立即生效，无需重新制卡或修改设置。",
+          en: "Fixed cards made for the same word (Chinese-to-foreign, foreign-to-Chinese, listening and sentence cloze) still appearing back to back even with Sibling burying turned on. Cards for the same word now count as siblings wherever they were created, whether from a dictionary lookup or the standalone card workbench, so only one form of a word is shown per study day; different words from the same excerpt no longer take up each other's slot, and making another card for the same word elsewhere keeps it in the same group. Unfinished learning-step cards left over from previous days now also count toward the daily limit: cards already reviewed today still appear so the current learning step is not interrupted, and overdue review cards and leftover learning cards are shown before new cards. The fix applies immediately to existing cards—no need to recreate cards or change settings."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "选中外语句子（不是单词或很短的词组）使用 AI 解释时，回答中会加入「语句拆解」：把原句拆成值得学的词语、搭配和句型，逐项列出读音、词性、在本句中的意思等信息；句型还会给出接续方式和变形过程，需要时标出容易用错的地方。每个条目旁都有发音按钮，点击即可朗读。点击上方原句里对应的片段可以定位到该项说明；只保留能在原句中定位到的条目，原句也必须来自你选中的文字或追问，AI 自己补写的句子或条目不会显示；生成过程中已写完的条目会先显示。一次选中多句时，优先只拆最值得学的 1–2 句；追问里问到结构或语法时同样会给出。",
+          en: "When you select a foreign-language sentence (not a single word or a very short phrase) for AI explanation, the answer now includes a Sentence analysis block: the sentence is broken down into useful words, collocations and patterns, listing each item's reading, part of speech and meaning in this sentence where available; patterns also show how they connect and inflect, with a note on common mistakes when relevant. Every item has a pronunciation button that plays it aloud. Click a segment of the original sentence to jump to its explanation; only items that can be located in the sentence are kept, and the sentence must come from your selection or follow-up question, so sentences or items invented by AI are not shown; completed items appear while the rest is still being generated. When several sentences are selected, it prioritizes analyzing only the one or two most useful; it is also produced when a follow-up asks about structure or grammar."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "语句拆解中的每一项都可以直接生成为候选卡，不需要再次调用 AI：词语生成中→外、外→中、听音和原句挖空四张卡（原句没有剩余文字可作线索时不出挖空卡），搭配生成中→外、外→中与原句挖空，句型生成看句型说意思、看意思说句型、原句挖空，有接续说明时再加一张接续卡。可以单项制卡，也可以勾选多项一起制卡，候选会追加到制卡候选列表，由你逐张确认后加入复习队列。词语的释义只采用它在本句中的意思，读音优先取本地词典；查不到同词形的词典条目时，AI 给出的读音会标注「未经词典核对」，日语中词典读音与 AI 读音不一致时也会提示核对。易错提醒和细讲中的说明文字不会进入基础卡。同一词语、搭配或句型的卡片会归为同源组，配合「同源卡延后」按学习日错开出现。",
+          en: "Every item in Sentence analysis can be turned into candidate cards locally without calling AI again: words produce Chinese-to-foreign, foreign-to-Chinese, listening and sentence-cloze cards (the cloze card is omitted when no clue remains in the sentence); collocations produce Chinese-to-foreign, foreign-to-Chinese and sentence-cloze cards; patterns produce pattern-to-meaning, meaning-to-pattern and sentence-cloze cards, plus a connection card when a connection rule is given. You can make cards for one item or select several items at once; candidates are appended to the card draft list for you to review and accept into the review queue one by one. Word meanings use only the sense in this sentence, and readings prefer the local dictionary; when no dictionary entry with the same word form is found, an AI-provided reading is marked as not checked against a dictionary, and for Japanese a reading that differs from the dictionary is also flagged for review. Mistake notes and explanatory text in details never enter base cards. Cards for the same word, collocation or pattern are grouped as siblings so Sibling burying can space them across study days."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "语句拆解中的每一项都可以按需「细讲」：点开后才请求 AI，列出换个说法、容易混淆、这里为什么用它和使用场合；没有可靠内容的栏目不会显示，结果在本次会话内缓存，再次展开不重复请求。每个替换说法旁都有发音按钮，有读音时一并显示；原句说法与换用后的简短对照齐全且确有不同时，会用「原句说法 / 换用后」两栏呈现。可以点「继续追问」把该条目和原句带到追问框，也可以把有明确差别的说法直接做成辨析卡——一张卡只考一个差别，说明文字不会进入卡面；辨析卡也会与同一词语、搭配或句型的其他卡片归为同源组。",
+          en: "Each item in Sentence analysis can be explained in detail on demand: click Details to request AI for other ways to say it, easily confused expressions, why it is used here and when to use it; sections without reliable content are hidden, and results are cached for the session so reopening does not request again. Each alternative has a pronunciation button and shows its reading when available; when the short notes for the original and the replacement are both present and differ, they appear as an In the sentence / If replaced comparison. Use Ask more to carry the item and sentence into the follow-up box, or make contrast cards from expressions with a clear difference—each card tests one difference, and explanatory notes never enter the card; contrast cards are also grouped as siblings with other cards for the same word, collocation or pattern."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "在 AI 解释的回答里选中一段外语（不超过 200 字），选区工具条上方会多出一行：左侧是发音按钮，点一下即可朗读；右侧显示读音、所选文字或「查读音」入口。读音先查本地词典（查到原形时会一并标出）；查不到时，日语中含汉字的文字、中文以及其它语言的单词和短词组可以点「查读音」再请 AI 给出，结果在本次会话内缓存，不会自动请求 AI。纯汉字的词不会仅凭字形判断：会结合所在位置的语言标注、是否出现在原文里以及是否在引号内来判断是否为外语，中文说明文字一般不会出现这一行。",
+          en: "Select a foreign-language passage (up to 200 characters) in an AI explanation and an extra row appears above the selection toolbar: a pronunciation button on the left plays it aloud, and the right side shows the reading, the selected text or a Get reading entry. The reading is looked up in the local dictionary first (with the base form shown when matched); if not found, Japanese text containing kanji, Chinese, and single words or short phrases in other languages offer Get reading to ask AI, with results cached for the session and no automatic AI request. Pure Han-character words are not judged by script alone: they are identified as foreign or native using the language tag at that position, whether they appear in the source sentence and whether they are inside quotation marks, so Chinese explanation text generally does not show this row."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "外语句子在「自动」解释模式下现在使用普通解释，以便生成语句拆解；手动选择「简明解读」时行为不变，也不会生成语句拆解。原有的「句子拆解」仍保留给母语长句，要求生成语句拆解时不再同时要求「句子拆解」。",
+          en: "Foreign-language sentences now use the standard explanation in Automatic mode so sentence analysis can be generated; choosing Concise interpretation manually works as before and does not produce sentence analysis. The existing Sentence breakdown component remains for long passages in your native language, and when sentence analysis is requested, Sentence breakdown is no longer requested alongside it."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复 AI 解释中的发音按钮有时显示为一长串地址源码的问题：模型把空格直接写进朗读地址时，现在会自动修正为可用的发音按钮；提示词也要求地址中的空格改用 %20 书写。",
+          en: "Fixed pronunciation buttons in AI explanations sometimes showing as a long stretch of raw address code: when a model writes spaces directly into a read-aloud address, it is now corrected into a working pronunciation button; the prompt also asks for spaces in addresses to be written as %20."
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.17",
     date: "2026-12-13",
     items: [

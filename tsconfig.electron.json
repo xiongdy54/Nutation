@@ -79,6 +79,8 @@
     "electron/syncTables.js",
     "electron/syncTriggers.js",
     "electron/tray.js",
+    "electron/ttsCore.js",
+    "electron/ttsService.js",
     "electron/updater.js",
     "electron/userData.js",
     "electron/workbenchWindow.js"

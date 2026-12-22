@@ -53,6 +53,8 @@ import { applyAccent } from "./lib/accentVar";
 // v49.8（D182）：多语言 i18n——loadLocale 启动装载（D237：资源按需装载）/ useT 渲染订阅 / t 自然键翻译
 import { loadLocale, useT, t } from "./lib/i18n";
 import { useFlash } from "./lib/useFlash";
+import { onMediaFailures } from "./lib/media/materialize";
+import { onToast } from "./lib/toast";
 import { dayLabel } from "./lib/shelf";
 import { useThemePlugin } from "./lib/themePlugins";
 import {
@@ -171,6 +173,15 @@ export default function App() {
   // v49.125（D291 §12 D5）：本批唯一一处 App 级新增 UI——粘贴保存成功的短时提示宿主
   // （复用 .reader-toast；useFlash 单计时器 1800ms，后一条覆盖前一条）。粘贴窗关窗后提示仍在。
   const [appToast, showFlash] = useFlash();
+  // v49.237 / D409：媒体固化失败必须可见（§7.6）——卡片 / 摘录 / 日记 / 批注照常落库，toast 明示
+  useEffect(
+    () =>
+      onMediaFailures((fails) => {
+        if (fails.length) showFlash(t("有 {n} 项媒体未能保存为本地资产，已保留文字", { n: fails.length }));
+      }),
+    [showFlash]
+  );
+  useEffect(() => onToast(showFlash), [showFlash]);
   // v49.173 / D343：更新日志——提示进右下角通知栈，面板叠在设置模态之上
   const changelog = useChangelog();
   // C-37：theme = 解析后的落窗档（恒 "light"|"dark"，与 SkinHost 的 ColorMode 同型）；

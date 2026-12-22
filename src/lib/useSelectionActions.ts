@@ -1,7 +1,9 @@
+import { pinClip } from "./tts/client";
 // 选区五动作的唯一编排面（批 4 Task 7，R30）：摘录页与阅读器共用同一份实现。
 // 本文件**不含任何 DOM 结构**——菜单/面板由宿主渲染，这里只管状态与动作。
 // 抽出前这些实现在 Reader.tsx 内（闭包耦合内核/滚动容器/锚点）；抽出方式＝把它们真正
 // 依赖的宿主能力收敛成 adapter（见 SelectionActionsAdapter），逐条替换调用，行为零改动。
+import { rubyReading } from "./reader/furiganaText";
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import {
   cardGenerator,
@@ -9,6 +11,7 @@ import {
   cardsApi,
   parseCloze,
   createAcceptedCard,
+  applyCardAttachment,
   buildSourceRef,
   detectMaterialType,
   expandClozeDraft,
@@ -27,7 +30,7 @@ import {
 } from "./cards";
 import type { ImageResolveResult } from "./genui/imageAPI";
 import { paragraphContext } from "./selectionContext";
-import { VOCAB_KIND_LABEL, buildVocabDrafts, isVocabSelection, type DictionaryEntry, type ReadingContext, type VocabKind } from "./dict";
+import { buildVocabCardDrafts, isVocabSelection, type DictionaryEntry, type ReadingContext, type VocabDraft } from "./dict";
 import { buildReadingContext, loadDictSettings, lookupWord } from "./dictClient";
 import { libraryApi } from "./library";
 import { normalizeShape, shapeBBox, type OcclusionRect, type OcclusionShape, type OcclusionViewerHandoff } from "./occlusion";
@@ -47,7 +50,9 @@ import { learnerApi, learnerSettings } from "./learner";
 import { routeExplainMode, type ExplainModePref } from "./explainRouter";
 import type { ExtractSpan } from "./readingWorkflow";
 import { decide, recordDecisionOverride, CARD_INTENT_SPEC, PRESENTATION_SPEC, presentationKinds, yes } from "./decisions";
-import { flattenNuiFences, imageBlockToMarkdown, type ImageBlock } from "./genui/spec";
+import { flattenNuiFences, imageBlockToMarkdown, type ImageBlock, type ParseBlock, type ParseItem } from "./genui/spec";
+import { plainLangName, shouldParse, type ParseDetail } from "./genui/parseDetail";
+import { isForeignSpeakable } from "./tts/accents";
 import type { PresentationPlan } from "./genui/prompt";
 import type { ImageCandidate } from "./genui/spec";
 import "./genui/imageAPI";
@@ -72,6 +77,8 @@ export interface SelectionActionsAdapter {
   selectionText: () => string | null;
   /** 多段选择的原始采集物（单段宿主可返回 undefined） */
   selectionSpans: () => ExtractSpan[] | undefined;
+  /** 选区含注音时的 ruby 形式（<ruby>汉字<rt>读音</rt></ruby>）；无注音返回 null / 不提供 */
+  selectionRuby?: () => string | null;
   /** 多段累计的偏移区间（v48.38 / D78，摘录页）：落库时 ≥2 段才写入 contextRef.parentRange（单段路径逐字节不变）；须在 clearSelection 前取 */
   selectionRanges?: () => Array<{ start: number; end: number }> | null;
   /** 制卡用的 contextRef（含锚点覆盖与引擎 locator 降级），动作执行时求值 */
@@ -188,6 +195,10 @@ export interface AiPanelState {
   blockReasons?: string[];
   batchId?: string;
   attachment?: CardImageAttachment;
+  /** v49.241 / D414：朗读台「词典四卡」本地模板候选（隐藏材料类型选择 / 重跑与预览 lint） */
+  localVocab?: boolean;
+  /** v49.250 / D423：本地候选的来源说明（缺省＝词典四卡） */
+  localTitle?: string;
   running: boolean;
   progress?: number;
   thinking?: number;
@@ -240,6 +251,16 @@ export interface AskThreadItem {
   startedAt?: number;
   thinking?: number;
   error?: string;
+}
+
+/** 母语（学习者设置；读取失败按中文） */
+async function readNativeLangs(): Promise<string[]> {
+  try {
+    const langs = (await learnerSettings.read()).effectiveNativeLangs;
+    return langs.length ? langs : ["zh"];
+  } catch {
+    return ["zh"];
+  }
 }
 
 export type SelectionActions = ReturnType<typeof useSelectionActions>;
@@ -876,7 +897,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   // v48（M15，D41-⑥）：opts.focus = 导图结构摘要（注入既有【本次制卡重点】槽，≤1200 字）；
   // opts.mindmapNodeId = 来源导图节点（卡片 context_ref 溯源 + act:mindmap-<nodeId> 同源兄弟键）。
   // 提示词与规则完全沿用既有管线（材料类型路由/确认面板/CardLint/S1/KP 归一），不另起炉灶。
-  async function runAICards(rawText: string, webContext?: string, mode: CardGenMode = "auto", opts?: { focus?: string; mindmapNodeId?: string; attachment?: CardImageAttachment }) {
+  async function runAICards(rawText: string, webContext?: string, mode: CardGenMode = "auto", opts?: { focus?: string; mindmapNodeId?: string; attachment?: CardImageAttachment; attachmentPending?: Promise<CardImageAttachment | null> }) {
     // D299：材料里的 ```nui 组件 JSON 先展平为 Markdown（表格/公式/列表），不把组件源码喂给制卡模型
     const text = flattenNuiFences(rawText);
     autoCardsAskRef.current = null; // 新一轮制卡默认非「追问自动触发」（runAsk 调用后再标记）
@@ -943,6 +964,9 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         registerAICancel("cards", seq)
       );
       if (seq !== aiRunSeq.current.cards) return;
+      // v49.242 / D415：附件（如朗读原声）与 AI 生成并行准备，此处才等待；失败则不带附件
+      const attachment = opts?.attachment ?? (opts?.attachmentPending ? (await opts.attachmentPending.catch(() => null)) ?? undefined : undefined);
+      if (seq !== aiRunSeq.current.cards) return;
       setCardsPanel({
         kind: "cards",
         text,
@@ -950,7 +974,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         progress: undefined,
         startedAt: undefined,
         thinking: undefined,
-        drafts: result.cards,
+        drafts: result.cards.map((c) => applyCardAttachment(c, attachment)),
         accepted: new Set<number>(),
         blockReasons: result.blockReasons,
         batchId,
@@ -960,7 +984,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         routeForm: shownRoute.defaultForm,
         kps: result.knowledgePoints,
         mindmapNodeId: opts?.mindmapNodeId,
-        attachment: opts?.attachment,
+        attachment,
         supplemental: new Set<number>(),
         followUpBusy: [],
         followUpStarted: {},
@@ -1350,9 +1374,10 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       contextRef: mmNodeId ? { ...(A().contextRef() || {}), mindmapNodeId: mmNodeId } : A().contextRef(),
       sourceText: cardsPanel?.text ?? null,
       genBatchId: cardsPanel?.batchId ?? null,
+      // v49.241 / D414：机械词典四卡草稿携带的词典快照随卡落库（听音按钮 / 自动发音等既有分流）
+      dictJson: d.dictJson ?? undefined,
       // v48（M15，D41-⑥）：同一导图节点产出的多卡同日只放行一张（M12 同源延后语义）
-      siblingKey: mmNodeId ? `act:mindmap-${mmNodeId}` : undefined,
-      attachment: cardsPanel?.attachment
+      siblingKey: mmNodeId ? `act:mindmap-${mmNodeId}` : d.siblingKey
     });
     setCardsPanel((p) =>
       p && p.drafts
@@ -1408,20 +1433,24 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
 
   async function pickPresentation(text: string, question: string, ste = false): Promise<PresentationPlan> {
     const images = ste ? [] : await pickImageCandidates(text, question);
+    // v49.250 / D423：外语句子必出「语句拆解」（简明解读不出）
+    const parse = !ste && shouldParse(text, question, await readNativeLangs());
+    const outLang = parse ? plainLangName((await import("./steProfiles")).steOutputLangName()) : undefined;
     try {
       const res = await decide(PRESENTATION_SPEC, { text: text.slice(0, 4000), fields: { question } }, { localOnly: true });
-      return { kinds: presentationKinds(res.answers, text, question, ste), catalog: true, images: [...images], imagesOn: !!images.enabled };
+      return { kinds: presentationKinds(res.answers, text, question, ste), catalog: true, images: [...images], imagesOn: !!images.enabled, parse, outLang };
     } catch {
-      return { kinds: [], catalog: true, images: [...images], imagesOn: !!images.enabled };
+      return { kinds: [], catalog: true, images: [...images], imagesOn: !!images.enabled, parse, outLang };
     }
   }
 
   async function runExplain(text: string, question: string | null, modeOverride?: ExplainModePref) {
     const pref: ExplainModePref = modeOverride ?? explainModeRef.current;
-    const ste = pref === "auto" ? routeExplainMode(text) === "ste" : pref === "ste";
     // v48.74（D118 §3③）：新一轮开始——取消旧流；此后仅本轮 seq 的回调/终态可写面板
     const seq = beginAIRun("explain");
     setThread([]); // D123：新一轮解释＝新语境，旧追问线程退场
+    // v49.250 / D423：「自动」下外语材料走普通解释（简明解读没有语句拆解）；手动选定的方式不变
+    const ste = pref === "auto" ? routeExplainMode(text) === "ste" && !isForeignSpeakable(text, await readNativeLangs()) : pref === "ste";
     // D299 第三轮：简明解读同样带组件（初衷是帮助理解）；判断过程不在界面展示（留痕在 decision_log）
     const plan = await pickPresentation(text, question ?? "", ste);
     if (seq !== aiRunSeq.current.explain) return;
@@ -1674,7 +1703,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     const text = A().selectionText();
     if (text) {
       A().rememberAnchor(text);
-      setManualQuote(text);
+      // 带注音的选区：卡面预填 ruby 形式（复习时渲染为汉字上方的读音）
+      setManualQuote(A().selectionRuby?.() || text);
     } else {
       setManualQuote(null);
     }
@@ -1721,15 +1751,19 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
 
   // ---------- M7 查词（v32，D31）：选中单词 → DictPanel（原文即显→Loading→填充/错误），在线绝不阻塞 ----------
   /** 原句上下文：markdown 全文定位选中词前后各 ~120 字（引擎书无 markdown 时用锚点文本兜底） */
+  const lookupReadingRef = useRef<{ text: string; reading: string | null } | null>(null);
   function sentenceContext(raw: string): string {
     const body = String(A().bodyText ?? "");
     const idx = body ? body.indexOf(raw) : -1;
     if (idx >= 0) return body.slice(Math.max(0, idx - 120), idx + raw.length + 120);
     return A().anchorText() || raw;
   }
-  async function runLookup(forceLocal = false, rawOverride?: string) {
+  async function runLookup(forceLocal = false, rawOverride?: string, readingArg?: string | null) {
     const raw = (rawOverride ?? A().selectionText() ?? "").trim();
     if (!raw || dictBusy) return;
+    // 重试 / 切语言 / 改用本地仍沿用同一选区的注音读音
+    if (readingArg !== undefined) lookupReadingRef.current = { text: raw, reading: readingArg };
+    const knownReading = lookupReadingRef.current?.text === raw ? lookupReadingRef.current.reading : null;
     if (!rawOverride && !isVocabSelection(raw)) {
       showToast(T("所选过长，已走 AI 制卡更合适"));
       return;
@@ -1751,6 +1785,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       languageHint: dictManualLangRef.current ?? undefined,
       bookLanguage: bookLangRef.current || undefined,
       sentence: reading.sentence,
+      ...(knownReading ? { reading: knownReading } : {}),
     };
     try {
       const settings = await loadDictSettings();
@@ -1801,40 +1836,136 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   function actLookupWord() {
     const t = A().selectionText();
     if (!t) return;
+    // 注音读音：选区自带振り仮名 / ruby 时按读音兜底查词（furigana.ts）
+    const ruby = A().selectionRuby?.() ?? null;
+    const known = ruby ? rubyReading(ruby) : null;
     A().rememberAnchor(t);
     A().clearSelection();
     setDictManualLangBoth(null); // v38（D35）：新选词重置手动语言
-    void runLookup(false, t);
+    void runLookup(false, t, known);
   }
-  // 一键制卡：勾选的快照卡（D18 独立卡）经 createAcceptedCard 入库（lint+S1 同 AI 链路）。
+  // v49.227 / D399：词典候选卡逐张接受；仍是 D18 独立快照卡，经 createAcceptedCard 入库（lint+S1 同 AI 链路）。
   // dictJson 随插入一次写入——cards:update 是全行 UPDATE，建卡后 partial update 曾把内容列清空（空白卡根因）。
-  // 每张卡各自带 kind（听音/挖空等按钮入位由 CardFace 按它分流）；kinds=本次勾选清单（记忆用信息留存）。
-  async function acceptVocabCards(entry: DictionaryEntry, ctx: ReadingContext, kinds: VocabKind[]) {
-    const drafts = buildVocabDrafts(entry, ctx, kinds);
-    let n = 0;
-    for (const v of drafts) {
-      const dictJson = { providerId: entry.source, word: entry.word, normalizedWord: entry.normalizedWord, language: entry.language, audio: entry.audio ?? null, kind: v.kind, kinds, snapshotAt: Date.now() };
-      const d: CardDraft = {
-        cardType: v.cardType,
-        contextPrefix: v.contextPrefix,
-        domain: ["8"],
-        front: v.front,
-        back: v.back,
-        cloze: v.cloze ?? null,
-        example: v.example,
-        sourceRef: A().labels.sourceTitle ? { title: A().labels.sourceTitle } : { title: T("词典:{source}", { source: entry.source }) },
-        prioritySuggestion: 50,
-        ruleNotes: ["R2", "R14", "R16"],
-        warnings: [],
-      };
-      // v34（M12，§4.16）：单词四卡（D31 快照制）来自同一次查词 → 同锚点键互为同源，同日只放行一张；
-      // sourceText=查词原词（恒 ≤ 阈值 → 必建键），同一词在同一位置重复制卡也会归入同组
-      await createAcceptedCard(d, { sourceTitle: A().labels.sourceTitle ?? entry.source, sourceAuthor: A().labels.sourceAuthor, contextRef: A().contextRef(), dictJson, sourceText: ctx.selectedText || entry.word });
-      n += 1;
-    }
+  // 每张卡各自带 kind（听音/挖空等按钮入位由 CardFace 按它分流）；kinds=本次接受的一张形式。
+  async function acceptVocabCard(entry: DictionaryEntry, ctx: ReadingContext, v: VocabDraft) {
+    const dictJson = { providerId: entry.source, word: entry.word, normalizedWord: entry.normalizedWord, language: entry.language, audio: entry.audio ?? null, kind: v.kind, kinds: [v.kind], snapshotAt: Date.now() };
+    const d: CardDraft = {
+      cardType: v.cardType,
+      contextPrefix: v.contextPrefix,
+      domain: ["8"],
+      front: v.front,
+      back: v.back,
+      cloze: v.cloze ?? null,
+      example: v.example,
+      sourceRef: A().labels.sourceTitle ? { title: A().labels.sourceTitle } : { title: T("词典:{source}", { source: entry.source }) },
+      prioritySuggestion: 50,
+      ruleNotes: ["R2", "R14", "R16"],
+      warnings: [],
+    };
+    // v34（M12，§4.16）：同一词的四卡（D31 快照制）来自同一次查词 → 同锚点键互为同源，同日只放行一张；
+    // sourceText=查词原词（恒 ≤ 阈值 → 必建键），同一词在同一位置重复制卡也会归入同组
+    await createAcceptedCard(d, { sourceTitle: A().labels.sourceTitle ?? entry.source, sourceAuthor: A().labels.sourceAuthor, contextRef: A().contextRef(), dictJson, sourceText: ctx.selectedText || entry.word });
     eventBus.emit("cards/changed");
-    setDictPanel(null);
-    showToast(T("已创建 {n} 张单词卡（{kinds}）", { n, kinds: drafts.map((v) => T(VOCAB_KIND_LABEL[v.kind])).join("/") }));
+    showToast(T("已接受，进 FSRS 队列"));
+  }
+
+  // v49.241 / D414：朗读台选区「词典四卡」——本地词典优先（零网络即时），未收录回落既有查词设置（仍不经 AI）；
+  // 复用词典四种卡型模板，作为候选草稿写入 cardsPanel（制卡台「AI 制卡」页签的既有候选列表）。
+  async function makeVocabCards(rawText: string, opts?: { contextText?: string; language?: string }) {
+    const raw = String(rawText ?? "").normalize("NFKC").trim();
+    if (!raw) return;
+    if (!isVocabSelection(raw)) throw new Error(T("仅支持单个单词或短语（最多 3 个词、30 字以内）"));
+    const loc = A().lookupLocator();
+    const reading = buildReadingContext({
+      selectedText: raw,
+      contextText: opts?.contextText ?? "",
+      documentId: A().sourceContext().documentId ?? null,
+      cfi: loc.cfi ?? null,
+      pageIndex: loc.pageIndex ?? null,
+      anchorText: A().anchorText() ?? raw.slice(0, 60)
+    });
+    const langOpts = { languageHint: opts?.language || undefined, sentence: reading.sentence };
+    let entry: DictionaryEntry;
+    try {
+      const { buildManager } = await import("./dictClient");
+      entry = (await buildManager("local").lookup(raw, langOpts)).entry;
+    } catch {
+      entry = (await lookupWord(raw, langOpts)).entry;
+    }
+    const sourceTitle = A().labels.sourceTitle || T("词典:{source}", { source: entry.source });
+    const drafts = buildVocabCardDrafts(entry, reading, { sourceTitle });
+    setCardsPanel({
+      kind: "cards",
+      text: raw,
+      running: false,
+      drafts,
+      accepted: new Set<number>(),
+      blockReasons: [],
+      kps: [],
+      localVocab: true,
+      startedAt: Date.now()
+    });
+  }
+
+  /** v49.250 / D423：写入本地候选。同一原句的候选逐次追加（不冲掉还没接受的），题面相同的不重复 */
+  function pushLocalDrafts(text: string, localTitle: string, drafts: CardDraft[]) {
+    setCardsPanel((p) => {
+      const same = p?.kind === "cards" && p.localTitle === localTitle && p.text === text && !p.running;
+      const prev = same ? p.drafts ?? [] : [];
+      const known = new Set(prev.map((d) => `${d.cardType}|${d.front}`));
+      return {
+        kind: "cards",
+        text,
+        running: false,
+        drafts: [...prev, ...drafts.filter((d) => !known.has(`${d.cardType}|${d.front}`))],
+        accepted: same ? p.accepted ?? new Set<number>() : new Set<number>(),
+        blockReasons: [],
+        kps: [],
+        localVocab: true,
+        localTitle,
+        startedAt: Date.now()
+      };
+    });
+  }
+
+  /** v49.250 / D423：语句拆解 → 固定卡型候选（不经 AI）。词语的读音先查本地词典，查不到不阻塞 */
+  async function makeParseCards(block: ParseBlock, items: ParseItem[]) {
+    if (!items.length) return;
+    const { buildParseDrafts, lookupForms } = await import("./genui/parseCards");
+    const dict = new Map<string, DictionaryEntry>();
+    const forms = lookupForms(block, items);
+    if (forms.length) {
+      const { buildManager } = await import("./dictClient");
+      await Promise.all(
+        forms.map(async (form) => {
+          try {
+            dict.set(form, (await buildManager("local").lookup(form, { languageHint: block.lang, sentence: block.sentence })).entry);
+          } catch {
+            /* 未收录 / 未装词典：用拆解给出的读音，并在候选卡上提示未核对 */
+          }
+        })
+      );
+    }
+    pushLocalDrafts(block.sentence, T("语句拆解 · 本地生成（无需 AI）"), buildParseDrafts(block, items, { sourceTitle: A().labels.sourceTitle, dict }));
+  }
+
+  async function makeContrastCards(block: ParseBlock, item: ParseItem, detail: ParseDetail) {
+    const { buildContrastDrafts } = await import("./genui/parseCards");
+    pushLocalDrafts(block.sentence, T("语句拆解 · 本地生成（无需 AI）"), buildContrastDrafts(block, item, detail, { sourceTitle: A().labels.sourceTitle }));
+  }
+
+  /** v49.250 / D423：细讲一个条目（按需请求；结果由 ParseView 缓存） */
+  async function explainPart(block: ParseBlock, item: ParseItem): Promise<ParseDetail> {
+    const [{ detailMessages, parseDetailAnswer }, { aiGateway }, { steOutputLangName }] = await Promise.all([import("./genui/parseDetail"), import("./ai"), import("./steProfiles")]);
+    try {
+      const answer = await aiGateway.chat(detailMessages(block, item, steOutputLangName()), undefined, 0.2, undefined, undefined, "explain");
+      const detail = parseDetailAnswer(answer, item);
+      if (!detail) throw new Error(T("没有得到可用的细讲内容，请重试"));
+      return detail;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(msg.includes("API Key") ? T("AI 服务尚未配置：请先在 设置 → AI 服务 中选择服务、粘贴 API Key 并保存。") : msg);
+    }
   }
 
   // 制卡模式的按书记忆（settings.app.materialTypes）——与面板同源，宿主只读对齐
@@ -1937,7 +2068,11 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     searchAndRetry,
     runFollowUpCards,
     runExploration,
-    acceptVocabCards,
+    acceptVocabCard,
+    makeVocabCards,
+    makeParseCards,
+    makeContrastCards,
+    explainPart,
     runLookup,
     setDictManualLangBoth,
     changeAiMode,
@@ -2014,6 +2149,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       });
     },
     genuiImageMarkdown,
+    saveSpeechClip: (src: string) => pinClip(src, A().ownerKey() || "workbench-assets"),
     closeManual
   };
 }

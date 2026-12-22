@@ -15,13 +15,19 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import rehypeKatex from "rehype-katex";
 import { extractSanitizeSchema, remarkMark, remarkSoftBreaks } from "../../lib/editor/markdownOffsetMap";
+import { isAudioHref, isBookassetAsset, NUIIMG_RE } from "../../lib/media/audioToken";
+import AudioChip from "../media/AudioChip";
 import MermaidDiagram from "./MermaidDiagram";
 import GenUIBlock from "../genui/GenUIBlock";
 
 const READ_REMARK_PLUGINS = [remarkGfm, remarkMath, remarkMark, remarkSoftBreaks];
 const READ_REHYPE_PLUGINS: PluggableList = [rehypeRaw, [rehypeSanitize, extractSanitizeSchema], rehypeKatex];
-const readUrlTransform: UrlTransform = (url, key, node) =>
-  node.tagName === "img" && key === "src" && url.startsWith("bookasset://") ? url : defaultUrlTransform(url);
+/** D409：放行 img[src] 的 bookasset:// / nuiimg://g/（草稿期），a[href] 的 bookasset:// 音频 / nuispeak: / nuitts://c/ */
+const readUrlTransform: UrlTransform = (url, key, node) => {
+  if (node.tagName === "img" && key === "src" && (isBookassetAsset(url) || NUIIMG_RE.test(url))) return url;
+  if (node.tagName === "a" && key === "href" && isAudioHref(url)) return url;
+  return defaultUrlTransform(url);
+};
 
 /** D223：```mermaid 围栏 → pele 图表。围栏经 sanitize 后是 <pre><code class="language-mermaid">；
  * code 覆写渲染 MermaidDiagram，pre 覆写在 mermaid 时拆壳（避免 <pre><div> 嵌套破坏排版），
@@ -64,6 +70,11 @@ const MD_COMPONENTS: Components = {
     if (isMermaidLang(className)) return <MermaidDiagram code={mermaidSource(node, children)} />;
     if (isNuiLang(className)) return <GenUIBlock source={mermaidSource(node, children)} />;
     return <code className={className}>{children}</code>;
+  },
+  /** D409：音频令牌链接渲染为播放按钮（其余链接原样 <a>） */
+  a({ href, title, children }) {
+    if (href && isAudioHref(href)) return <AudioChip href={href} title={title ?? undefined} label={reactText(children)} />;
+    return <a href={href} title={title}>{children}</a>;
   },
   pre({ children }) {
     // 拆壳条件：除首尾空白文本外只有一个 mermaid 代码元素（原始 HTML 的 <pre>\n<code …>…</code>\n</pre> 也算）

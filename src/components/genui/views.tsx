@@ -3,7 +3,7 @@
 // 等宽小标签、强调色只用于数据与当前态；颜色 / 间距 / 字号 / 动效一律取主题 Token（样式在 genui.css）。
 // 新增组件：spec.ts 加类型+校验+blockToMarkdown → clipboard.ts 加 blockToHtml → 这里加视图 → GenUIBlock 分支 →
 // prompt.ts 加示例与适用场景 → decisions/specs.ts 加选项与本地规则（见设计稿 §4）。
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import katex from "katex";
 import DOMPurify from "dompurify";
@@ -20,18 +20,22 @@ import {
   type GlossaryBlock,
   type HtmlBlock,
   type ImageBlock,
-  type PronounceBlock,
   type QuizBlock,
   type ScaleBlock,
+  type SpeechBlock,
   type StepsBlock,
   type TimelineBlock,
   type TreeBlock,
   type TreeNode
 } from "../../lib/genui/spec";
-import { speakForeign } from "../../lib/genui/speak";
+import { playSrc, speak, stop as stopSpeech, usePlayerMeta } from "../../lib/tts/client";
 import type { ImageResolveInput, ImageResolveResult } from "../../lib/genui/imageAPI";
 import ImageLightbox, { type ImageLightboxHandle } from "../ImageLightbox";
-import { IconVolume } from "../icons";
+import { IconStopSquare, IconVolume } from "../icons";
+import { useAudioHref } from "../media/AudioChip";
+import { RegenGlyph, useRegenerate } from "../media/useRegenerate";
+import { isBookassetAudio } from "../../lib/media/audioToken";
+import { regenerateAudio } from "../../lib/media/regenerate";
 import { useGenUIActions } from "./GenUIContext";
 
 const KATEX_PURIFY = { USE_PROFILES: { html: true, svg: true, mathMl: true } };
@@ -296,41 +300,52 @@ export function QuizView({ block }: { block: QuizBlock }) {
   );
 }
 
-// ---------- 第三轮组件（D299 实机反馈）：发音 / 术语 / 类比 / 量级 / 例子 / 句子拆解 ----------
+// ---------- 第三轮组件（D299 实机反馈；v49.240 / D413 起「发音 pronounce」已退役，仅保留其余组件） ----------
 
-/** 发音：点击朗读（系统 TTS）；音标始终显示（D300：不显示汉字谐音）。本机没有该语言语音时提示「近似」 */
-export function PronounceView({ block }: { block: PronounceBlock }) {
-  const T = useT();
-  const [approx, setApprox] = useState<Record<number, boolean>>({});
+/** 朗读块（D392）：卡面上的发音——优先播放制卡时固化的音频（离线可用），没有则现场合成。
+ *  右键 / 长按喇叭＝重新生成（固化音频会写回该块的 src，见 lib/media/regenerate）。 */
+export function SpeechView({ block }: { block: SpeechBlock }) {
+  const uid = useId();
   return (
-    <ul className="nui-pron">
+    <ul className="nui-speech">
       {block.items.map((it, i) => (
-        <li key={i} className="nui-pron-item">
-          <button
-            type="button"
-            className="nui-pron-btn"
-            title={T("朗读")}
-            aria-label={`${T("朗读")} ${it.text}`}
-            onClick={() => {
-              const r = speakForeign(it.text, it.lang);
-              setApprox((m) => ({ ...m, [i]: r === "approx" }));
-            }}
-          >
-            <IconVolume size={16} />
-          </button>
-          <div className="nui-pron-main">
-            <div className="nui-pron-head">
-              <span className="nui-pron-word" lang={it.lang}>
-                {it.text}
-              </span>
-              {it.ipa && <span className="nui-pron-ipa">/{it.ipa}/</span>}
-            </div>
-            {it.meaning && <div className="nui-step-detail">{it.meaning}</div>}
-            {approx[i] && <div className="nui-note">{T("本机没有这种语言的语音，读音为近似，请以音标为准")}</div>}
-          </div>
-        </li>
+        <SpeechItemRow key={i} item={it} id={`speech:${uid}:${i}:${it.text}`} />
       ))}
     </ul>
+  );
+}
+
+function SpeechItemRow({ item: it, id }: { item: SpeechBlock["items"][number]; id: string }) {
+  const T = useT();
+  const player = usePlayerMeta();
+  const src = useAudioHref(it.src || "");
+  const busy = player.id === id ? player.status : "idle";
+  const regen = useRegenerate(
+    () => regenerateAudio({ id, href: src || undefined, source: { text: it.text, lang: it.lang, accent: it.accent } }),
+    isBookassetAudio(src)
+  );
+  const base = busy === "loading" ? <span className="nui-spin" /> : busy === "playing" ? <IconStopSquare size={14} /> : <IconVolume size={16} />;
+  const tip = busy === "idle" ? T("朗读") : T("停止");
+  return (
+    <li className="nui-speech-item">
+      <button
+        type="button"
+        className={`nui-pron-btn${busy !== "idle" ? " is-active" : ""}${regen.className}`}
+        title={regen.title(tip)}
+        aria-label={regen.label(tip)}
+        {...regen.bind}
+        onClick={async () => {
+          if (busy !== "idle") return stopSpeech();
+          if (src && (await playSrc(src, undefined, id))) return;
+          void speak(it.text, { lang: it.lang, accent: it.accent, id });
+        }}
+      >
+        <RegenGlyph base={base} armed={regen.armed} busy={regen.busy} />
+      </button>
+      <span className="nui-speech-text" lang={it.lang}>
+        {it.text}
+      </span>
+    </li>
   );
 }
 

@@ -3,6 +3,13 @@ import type {
   CoverCandidateQuery, CoverCandidates, CoverMark, CoverMarkResult, PdfCoverSourceResult,
   PdfSourceFingerprint, WriteCoverResult,
 } from "./reader/pdf/coverContract";
+// v49.237 / D409：粘贴内容落库前统一固化内联媒体
+import { materializeMedia, mightNeedMaterialize, resolveMediaOwnerKey } from "./media/materialize";
+
+async function materializePaste(md: string): Promise<string> {
+  if (!mightNeedMaterialize(md)) return md;
+  return (await materializeMedia(md, await resolveMediaOwnerKey([md], null))).markdown;
+}
 declare global {
   interface Window {
     libraryAPI?: {
@@ -169,11 +176,11 @@ export const libraryApi = {
   },
   async createFromPaste(title: string, markdown: string): Promise<{ id: string; title: string } | null> {
     if (!window.libraryAPI) return null;
-    return await window.libraryAPI.createFromPaste(title, markdown);
+    return await window.libraryAPI.createFromPaste(title, await materializePaste(markdown));
   },
   /** v49.125（D291 §4.2）：粘贴窗「存为摘录」——失败 reject 由调用方留窗报错；空正文返回 null */
   async createExtractFromPaste(title: string, markdown: string) {
-    return (await window.libraryAPI?.createExtractFromPaste?.(title, markdown)) ?? null;
+    return (await window.libraryAPI?.createExtractFromPaste?.(title, await materializePaste(markdown))) ?? null;
   },
   /** v49.125（D291 §4.4）：只读父锚；不存在返回 null */
   async pasteAnchor(): Promise<{ id: string; documentId: string; title: string } | null> {

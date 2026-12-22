@@ -469,6 +469,28 @@ body.motion-full .kg-replaybar { transition: opacity var(--dur-hover) var(--ease
   color: var(--text-primary);
   margin-bottom: var(--sp-2);
 }
+/* 知识点选择浮层：锚定操作行绝对定位，不参与文档流高度（开合不推动下方内容）；
+   输入与候选行沿用标签浮层语言（.tag-input-box 26px / .tag-suggest-row） */
+.kp-pop-anchor { position: relative; }
+.kp-picker-pop {
+  position: absolute;
+  top: calc(100% + var(--sp-1));
+  left: 0;
+  z-index: calc(var(--z-toast) - 3);
+  width: 280px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  background: var(--surface-overlay);
+  border: var(--bw-hairline) solid var(--border-strong);
+  border-radius: var(--radius-popover);
+}
+.kp-picker-pop .kg-speed { width: 100%; }
+.kp-picker-pop .tag-input-box { flex: none; width: 100%; min-width: 0; }
+.kp-picker-pop .tag-input-box input { width: 100%; }
+.kp-picker-list { display: flex; flex-direction: column; max-height: 220px; overflow-y: auto; margin: 0 calc(-1 * var(--sp-2)); }
+.kp-picker-list .tag-suggest-row { padding-left: var(--sp-3); padding-right: var(--sp-3); }
 /* v49.150 / D319：拖线搜索框——未聚焦＝一根黑框（--border-input），聚焦＝同一根框变主题强调色，
    不再外挂全局 :focus-visible 的 2px 描边环（用户 2026-11-21：「大框套小框不好看」）。
    绿框本身即键盘焦点的可见替代（§5.1 不得移除焦点环且无替代），同 .tag-input-box input:focus 范式。 */

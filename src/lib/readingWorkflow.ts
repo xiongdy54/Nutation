@@ -5,6 +5,8 @@
 // 渲染层只依赖本接口，不得感知具体引擎的内部状态。
 import { settingsStore } from "./settings";
 import { t } from "./i18n";
+// v49.237 / D409：摘录 / 批注落库前统一固化内联媒体
+import { materializeMedia, mightNeedMaterialize, resolveMediaOwnerKey } from "./media/materialize";
 
 export type ExtractEngine = "sm19-default" | "ai-next-extract";
 export const EXTRACT_ENGINES: ExtractEngine[] = ["sm19-default", "ai-next-extract"];
@@ -249,7 +251,19 @@ export function modifierFlagOf(
 const sm19Provider: ReadingWorkflowProvider = {
   name: "sm19-default",
   async create(input) {
-    return (await call("create", input)) as { id: string };
+    // v49.237 / D409：摘录正文 / 批注里的草稿期媒体先固化为本地资产
+    let payload = input;
+    const md0 = input?.contentMarkdown || "";
+    const cm0 = input?.comment || "";
+    if (mightNeedMaterialize(md0) || mightNeedMaterialize(cm0)) {
+      const ownerKey = await resolveMediaOwnerKey([md0, cm0], input.documentId || null);
+      payload = {
+        ...input,
+        contentMarkdown: mightNeedMaterialize(md0) ? (await materializeMedia(md0, ownerKey)).markdown : input.contentMarkdown,
+        ...(input.comment ? { comment: mightNeedMaterialize(cm0) ? (await materializeMedia(cm0, ownerKey)).markdown : input.comment } : {})
+      };
+    }
+    return (await call("create", payload)) as { id: string };
   },
   async getDueTopics() {
     if (!window.workflowAPI) return [];
@@ -277,10 +291,19 @@ const sm19Provider: ReadingWorkflowProvider = {
     await call("advance", id, now);
   },
   async updateContent(id, contentMarkdown) {
-    await call("update", id, { contentMarkdown });
+    // v49.237 / D409：摘录正文落库前统一固化内联媒体
+    let md = contentMarkdown;
+    if (mightNeedMaterialize(md)) md = (await materializeMedia(md, await resolveMediaOwnerKey([md], null))).markdown;
+    await call("update", id, { contentMarkdown: md });
   },
   async updateAnnotations(id, patch) {
-    await call("update", id, patch);
+    // v49.237 / D409：批注文字落库前统一固化内联媒体
+    let next = patch;
+    if (typeof patch.comment === "string" && mightNeedMaterialize(patch.comment)) {
+      const md = (await materializeMedia(patch.comment, await resolveMediaOwnerKey([patch.comment], null))).markdown;
+      next = { ...patch, comment: md };
+    }
+    await call("update", id, next);
   },
   async setPriority(id, priority) {
     await call("setPriority", id, priority);

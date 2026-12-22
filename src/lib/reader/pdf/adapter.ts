@@ -38,6 +38,7 @@ import type {
 } from "../kernel";
 import { createMultiHighlight } from "../multiHighlight";
 import { buildTextIndex, findFlatSpan, spanToRange } from "../textRange";
+import { annotatePdfTextLayer, filterRubyItems, pdfLayerText, pdfRangeText } from "../furigana";
 import { t } from "../../i18n";
 import { drawBadges } from "../badges";
 import { annotSoft, annotSolid } from "../annotColor";
@@ -334,6 +335,22 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
   container.addEventListener("scroll", syncMarks, { passive: true });
   window.addEventListener("resize", syncMarks);
   eventBus.on("pagerendered", syncMarks);
+  // 注音（振り仮名）：文本层画好后认出假名注音块，取字时剔除（furigana.ts）
+  // 取字前就地补一次注音识别（不只依赖 textlayerrendered：缩放重排、事件早于布局时也要对）
+  const selectionLayers = (range: Range): Element[] => {
+    const layers = new Set<Element>();
+    for (const n of [range.startContainer, range.endContainer, range.commonAncestorContainer]) {
+      const el = (n.nodeType === 1 ? (n as Element) : n.parentElement) as Element | null;
+      const layer = el?.closest?.(".textLayer") ?? (el?.classList?.contains("page") ? el.querySelector(".textLayer") : null);
+      if (layer && viewerEl.contains(layer)) layers.add(layer);
+    }
+    for (const layer of layers) { try { annotatePdfTextLayer(layer); } catch { /* 识别失败＝按原样取字 */ } }
+    return [...layers];
+  };
+  eventBus.on("textlayerrendered", (evt: { pageNumber?: number }) => {
+    const layer = evt.pageNumber ? viewerEl.querySelector(`.page[data-page-number="${evt.pageNumber}"] .textLayer`) : null;
+    if (layer) { try { annotatePdfTextLayer(layer); } catch { /* 识别失败＝按原样取字 */ } }
+  });
   eventBus.on("scalechanging", syncMarks);
   eventBus.on("scalechanged", syncMarks);
 
@@ -365,6 +382,7 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
           if (sr.bottom < y || !/\S/.test(sp.textContent ?? "")) continue;
           started = true;
         }
+        if (sp.classList.contains("nui-ruby-rt")) continue;
         text += `${sp.textContent ?? ""} `;
         if (text.length >= 80) break;
       }
@@ -497,7 +515,7 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
       const r = canvas.getBoundingClientRect();
       const pageDiv = canvas.closest(".page") as HTMLElement | null;
       const contextText = pageDiv
-        ? (pageDiv.querySelector(".textLayer")?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 600) || undefined
+        ? (() => { const l = pageDiv.querySelector(".textLayer"); return l ? pdfLayerText(l) : ""; })().replace(/\s+/g, " ").trim().slice(0, 600) || undefined
         : undefined;
       const image: ReaderImageRef = {
         src: dataUrl,
@@ -799,7 +817,7 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
         for (let i = 1; i <= totalPages; i++) {
           try {
             const tc = await doc.getPage(i).then((p) => p.getTextContent());
-            const text = norm(tc.items.map((it) => it.str).join(""));
+            const text = norm(filterRubyItems(tc.items).map((it) => it.str).join(""));
             if (text.includes(nq)) return navigateToPage(i);
           } catch {
             /* 单页失败继续 */
@@ -902,7 +920,7 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
       const pageText = async (p0: number) => {
         try {
           const tc = await doc!.getPage(p0 + 1).then((pg) => pg.getTextContent());
-          return (tc.items as { str: string; hasEOL?: boolean }[])
+          return filterRubyItems(tc.items as { str: string; hasEOL?: boolean; transform?: number[]; width?: number; height?: number }[])
             .map((it) => it.str + (it.hasEOL ? "\n" : ""))
             .join("")
             .replace(/[ \t\u00a0]+/g, " ")
@@ -922,13 +940,22 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
       // 文本层选区：viewerEl 内的 window.getSelection（跨页选区取首个 range 所在页）
       const sel = window.getSelection();
       if (!sel || sel.rangeCount === 0) return null;
-      const text = sel.toString().trim();
-      if (!text) return null;
       const range = sel.getRangeAt(0);
+      // 文本层选区按注音剔除取字；非文本层（或失败）退回原生 toString
+      let text = sel.toString().trim();
+      let rubyText: string | undefined;
+      // 选区端点所在文本层：跨多个文字块时公共祖先就是 .textLayer 本身，不能只看其父/子
+      if (selectionLayers(range).length) {
+        try {
+          const r = pdfRangeText(range);
+          if (r.clean) { text = r.clean; if (r.ruby !== r.clean) rubyText = r.ruby; }
+        } catch { /* 保持原生 */ }
+      }
+      if (!text) return null;
       const pageEl = (range.startContainer as Node).parentElement?.closest?.(".page") as HTMLElement | null;
       const pageNum = pageEl?.dataset?.pageNumber ? Number(pageEl.dataset.pageNumber) : viewer.currentPageNumber;
       const pageIndex = Math.max(0, (Number.isFinite(pageNum) ? pageNum : viewer.currentPageNumber) - 1);
-      return { text, pageIndex, anchorText: text.slice(0, 60) };
+      return { text, pageIndex, anchorText: text.slice(0, 60), ...(rubyText ? { rubyText } : {}) };
     },
 
     // D121 §2.3：PDF 选区前后文——取选区所在页 text layer 文本，以选区文本定位后取其前 600 / 后 400 字
@@ -937,13 +964,15 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
       try {
         const sel = window.getSelection();
         if (!sel || sel.rangeCount === 0) return null;
-        const selText = sel.toString().replace(/\s+/g, " ").trim();
-        if (!selText) return null;
         const range = sel.getRangeAt(0);
+        let rawSel = sel.toString();
+        try { if (selectionLayers(range).length) rawSel = pdfRangeText(range).clean || rawSel; } catch { /* 原生 */ }
+        const selText = rawSel.replace(/\s+/g, " ").trim();
+        if (!selText) return null;
         const pageEl = (range.startContainer as Node).parentElement?.closest?.(".page") as HTMLElement | null;
         const layer = pageEl?.querySelector(".textLayer") as HTMLElement | null;
         if (!layer) return null;
-        const pageText = (layer.textContent || "").replace(/\s+/g, " ").trim();
+        const pageText = pdfLayerText(layer).replace(/\s+/g, " ").trim();
         const at = pageText.indexOf(selText);
         if (at < 0) return null;
         const before = pageText.slice(Math.max(0, at - 600), at).trim();

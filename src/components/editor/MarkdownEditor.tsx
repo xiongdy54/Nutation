@@ -4,7 +4,7 @@
 // 工具条 19 钮全部走 commandsCtx 官方命令通道（不自改 DOM）；mousedown preventDefault 不失焦。
 // 形态设置（§J.2「随组件走」）：app.extractEditorToolbar（开关）/ Float（悬浮=选区锚定弹层，§K.3）/
 // Top（钉顶，§K.2）——宿主传 toolbar={false} 整行关闭；不做每面独立的形态键。
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Milkdown, MilkdownProvider, useEditor } from "@milkdown/react";
 import {
@@ -38,9 +38,10 @@ import { history, redoCommand, undoCommand } from "@milkdown/kit/plugin/history"
 import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
 import { $command, $markSchema, $nodeSchema, $prose, $remark, getMarkdown } from "@milkdown/kit/utils";
 import { NodeSelection, Plugin, TextSelection } from "@milkdown/kit/prose/state";
-import { Slice } from "@milkdown/kit/prose/model";
+import type { EditorView } from "@milkdown/kit/prose/view";
+import { Fragment, Slice, type Node as ProseNode } from "@milkdown/kit/prose/model";
 import { decodeNuiHtml } from "../../lib/genui/clipboard";
-import { blockToMarkdown } from "../../lib/genui/spec";
+import { audioBlockItems, blockToMarkdown, parseUIBlock } from "../../lib/genui/spec";
 import katex from "katex";
 import remarkMath from "remark-math";
 import { placePopover, type PopoverRect } from "../../lib/popoverPlace";
@@ -49,10 +50,20 @@ import { MERMAID_STARTER } from "./mermaidStarter";
 import {
   GlyphBold, GlyphItalic, GlyphStrike,
   IconCodeInline, IconLink, IconInlineMath, IconQuote, IconUl, IconOl, IconTask, IconTable,
-  IconCodeBlock, IconHr, IconMathBlock, IconMark, IconDetails, IconUndo, IconRedo, IconHeading, IconMermaid
+  IconCodeBlock, IconHr, IconMathBlock, IconMark, IconDetails, IconUndo, IconRedo, IconHeading, IconMermaid,
+  IconImage, IconAudio
 } from "./toolbarIcons";
 import { useExtractEditorToolbar, useExtractEditorToolbarFloat, useExtractEditorToolbarTop } from "../../lib/extractCardSettings";
-import { useT } from "../../lib/i18n";
+import { useT, t } from "../../lib/i18n";
+import { toast } from "../../lib/toast";
+import { isImeComposing } from "../../lib/ime";
+// v49.237 / D409：内联音频原子节点 + 媒体插入（工具栏 / 粘贴 / 拖放）
+import { SPEAKER_PREFIX, buildAudioMarkdown, buildNuispeakHref, hasAudioToken, isAudioHref, splitAudioLabel } from "../../lib/media/audioToken";
+import { splitClozeSource } from "../../lib/media/mediaSegments";
+import AudioChipPopover, { inAudioPopover } from "../media/AudioChipPopover";
+import { audioChipMenuPlugin, type AudioChipMenu } from "./audioChipMenu";
+import { playAudioToken } from "../../lib/media/player";
+import { extractDataImages, isAudioMedia, isImageMedia, isMediaFile, mediaLangTag, saveDataUrlImage, saveMediaFile } from "../../lib/media/insert";
 
 // ---------- math 扩展（官方 kit 无 math 预设；按 crepe latex feature 同款 $remark/$nodeSchema 装配） ----------
 
@@ -189,6 +200,199 @@ const toggleInlineMathCommand = $command("ToggleExtractInlineMath", (ctx) => () 
   return true;
 });
 
+// ---------- v49.237 / D409：行内音频原子节点 audioRef（解析期把音频 href 的 link 转为节点，序列化回同一链接文本） ----------
+function mdastText(node: unknown): string {
+  const n = node as { type?: string; value?: unknown; children?: unknown[] } | null;
+  if (!n || typeof n !== "object") return "";
+  if (n.type === "text" || n.type === "inlineCode") return typeof n.value === "string" ? n.value : "";
+  if (Array.isArray(n.children)) return n.children.map(mdastText).join("");
+  return "";
+}
+
+const AUDIO_REF_TYPE = "extract_audio_ref";
+
+/** v49.237 / D409 + v49.238 / D411：编辑态音频芯片 DOM（行内 audioRef 与 nui 音频块共用）。
+ *  纯 DOM、不挂 React；点击 / Enter / Space 播放令牌，并阻止冒泡以免触发卡片翻面或选中干扰。 */
+export function createAudioChipDom(label: string, href: string, title: string): HTMLElement {
+  const text = splitAudioLabel(label);
+  const el = document.createElement("span");
+  el.dataset.type = "audio-ref";
+  el.dataset.label = label;
+  el.dataset.href = href;
+  el.dataset.title = title;
+  el.className = "audio-chip audio-chip-editor";
+  el.setAttribute("contenteditable", "false");
+  el.setAttribute("role", "button");
+  el.tabIndex = 0;
+  const aria = text ? `${t("播放发音")} ${text}` : t("播放发音");
+  el.setAttribute("aria-label", aria);
+  el.title = `${aria}\n${t("右键：修改文字或复制")}`;
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.5");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const p1 = document.createElementNS(ns, "path");
+  p1.setAttribute("d", "M11 5 6 9H2v6h4l5 4V5Z");
+  const p2 = document.createElementNS(ns, "path");
+  p2.setAttribute("d", "M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13");
+  svg.appendChild(p1);
+  svg.appendChild(p2);
+  el.appendChild(svg);
+  if (text) {
+    const span = document.createElement("span");
+    span.className = "audio-chip-label";
+    span.textContent = text;
+    el.appendChild(span);
+  }
+  const id = `audio:${href}${title ? `|${title}` : ""}`;
+  const play = (e: Event) => {
+    e.stopPropagation();
+    void playAudioToken({ id, href, title });
+  };
+  el.addEventListener("click", play);
+  el.addEventListener("keydown", (e) => {
+    const ke = e as KeyboardEvent;
+    if (isImeComposing(ke)) return;
+    if (ke.key === "Enter" || ke.key === " ") {
+      ke.preventDefault();
+      ke.stopPropagation();
+      void playAudioToken({ id, href, title });
+    }
+  });
+  return el;
+}
+
+const audioRefSchema = $nodeSchema(AUDIO_REF_TYPE, () => ({
+  group: "inline",
+  inline: true,
+  atom: true,
+  draggable: true,
+  selectable: true,
+  attrs: {
+    label: { default: "" },
+    href: { default: "" },
+    title: { default: "" }
+  },
+  parseDOM: [
+    {
+      tag: `span[data-type="audio-ref"]`,
+      getAttrs: (dom) => {
+        const el = dom instanceof HTMLElement ? dom : null;
+        return {
+          label: el?.dataset.label ?? "",
+          href: el?.dataset.href ?? "",
+          title: el?.dataset.title ?? ""
+        };
+      }
+    }
+  ],
+  toDOM: (node) =>
+    createAudioChipDom(String(node.attrs.label ?? ""), String(node.attrs.href ?? ""), String(node.attrs.title ?? "")),
+  parseMarkdown: {
+    match: (node) => node.type === "link" && isAudioHref(String((node as { url?: unknown }).url ?? "")),
+    runner: (state, node, type) => {
+      const n = node as { url?: string; title?: string | null; children?: unknown };
+      state.addNode(type, {
+        label: Array.isArray(n.children) ? n.children.map(mdastText).join("") : "",
+        href: String(n.url ?? ""),
+        title: typeof n.title === "string" ? n.title : ""
+      });
+    }
+  },
+  toMarkdown: {
+    match: (node) => node.type.name === AUDIO_REF_TYPE,
+    runner: (state, node) => {
+      const label = String(node.attrs.label ?? "");
+      const href = String(node.attrs.href ?? "");
+      const title = String(node.attrs.title ?? "");
+      state.openNode("link", undefined, title ? { url: href, title } : { url: href });
+      state.addNode("text", undefined, label);
+      state.closeNode();
+    }
+  }
+}));
+
+// ---------- v49.238 / D411：nui 音频围栏（v49.240 / D413 起仅 speech；pronounce 已退役）→ 编辑态块级原子节点（播放按钮，往返字节不变） ----------
+const NUI_AUDIO_BLOCK_TYPE = "extract_nui_audio_block";
+type NuiMdNode = { type?: string; lang?: unknown; meta?: unknown; value?: unknown; children?: NuiMdNode[] };
+function isNuiAudioFence(node: NuiMdNode): boolean {
+  if (node.type !== "code" || node.lang !== "nui") return false;
+  const parsed = parseUIBlock(typeof node.value === "string" ? node.value : "");
+  return parsed.ok && parsed.block.type === "speech";
+}
+function transformNuiAudioFences(node: NuiMdNode) {
+  if (isNuiAudioFence(node)) {
+    node.type = "nui_audio_block";
+    return;
+  }
+  node.children?.forEach(transformNuiAudioFences);
+}
+const remarkNuiAudioPlugin = $remark("extractRemarkNuiAudio", () => () => (tree: unknown) => {
+  if (tree && typeof tree === "object") transformNuiAudioFences(tree as NuiMdNode);
+});
+
+const nuiAudioBlockSchema = $nodeSchema(NUI_AUDIO_BLOCK_TYPE, () => ({
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: true,
+  attrs: {
+    value: { default: "" },
+    meta: { default: "" }
+  },
+  parseDOM: [
+    {
+      tag: `div[data-type="nui-audio-block"]`,
+      getAttrs: (dom) => {
+        const el = dom instanceof HTMLElement ? dom : null;
+        return { value: el?.dataset.value ?? "", meta: el?.dataset.meta ?? "" };
+      }
+    }
+  ],
+  toDOM: (node) => {
+    const value = String(node.attrs.value ?? "");
+    const meta = String(node.attrs.meta ?? "");
+    const el = document.createElement("div");
+    el.dataset.type = "nui-audio-block";
+    el.dataset.value = value;
+    if (meta) el.dataset.meta = meta;
+    el.className = "nui-audio-block-editor";
+    el.setAttribute("contenteditable", "false");
+    const parsed = parseUIBlock(value);
+    const items = parsed.ok ? audioBlockItems(parsed.block) : [];
+    if (items.length) {
+      for (const item of items) el.appendChild(createAudioChipDom(item.label, item.href, item.title ?? ""));
+    } else {
+      el.textContent = value;
+    }
+    return el;
+  },
+  parseMarkdown: {
+    match: (node) => node.type === "nui_audio_block",
+    runner: (state, node, type) => {
+      const n = node as { value?: unknown; meta?: unknown };
+      state.addNode(type, {
+        value: String(n.value ?? ""),
+        meta: typeof n.meta === "string" ? n.meta : ""
+      });
+    }
+  },
+  toMarkdown: {
+    match: (node) => node.type.name === NUI_AUDIO_BLOCK_TYPE,
+    runner: (state, node) => {
+      const meta = String(node.attrs.meta ?? "");
+      state.addNode("code", undefined, String(node.attrs.value ?? ""), meta ? { lang: "nui", meta } : { lang: "nui" });
+    }
+  }
+}));
+
 /** 公式块：光标处插入空块（块内文本即 TeX，以源码形式呈现） */
 const insertMathBlockCommand = $command("InsertExtractMathBlock", (ctx) => () => (state, dispatch) => {
   const t = mathBlockSchema.type(ctx);
@@ -227,6 +431,50 @@ const setTaskCheckedCommand = $command("SetExtractTaskChecked", () => () => (sta
   return done;
 });
 
+// ---------- v49.237 / D409：内联 Markdown 插入（解析 → 取行内内容 → 替换选区） ----------
+function inlineFragmentOf(doc: ProseNode): Fragment {
+  if (doc.childCount === 1 && doc.firstChild && doc.firstChild.isTextblock) return doc.firstChild.content;
+  const nodes: ProseNode[] = [];
+  doc.forEach((child) => {
+    if (child.isTextblock) child.forEach((n) => nodes.push(n));
+  });
+  return nodes.length ? Fragment.fromArray(nodes) : doc.content;
+}
+type ParserLike = { get: (key: unknown) => unknown };
+function insertInlineMarkdown(view: { state: { tr: any; selection: any }; dispatch: (tr: any) => void }, ctx: ParserLike, markdown: string, range?: { from: number; to: number }) {
+  try {
+    const parser = ctx.get(parserCtx) as (md: string) => ProseNode | string | null;
+    const doc = parser(markdown);
+    if (!doc || typeof doc === "string") return;
+    const fragment = inlineFragmentOf(doc);
+    if (!fragment.size) return;
+    const slice = new Slice(fragment, 0, 0);
+    const tr = range ? view.state.tr.replace(range.from, range.to, slice) : view.state.tr.replaceSelection(slice);
+    view.dispatch(tr.scrollIntoView());
+  } catch { /* 插入失败静默 */ }
+}
+
+/** v49.246 / D419：粘贴含音频令牌的纯文本——令牌 / 本机图片成为节点，其余字符按字面插入（不当 Markdown 解析） */
+function pasteAudioText(view: EditorView, text: string): boolean {
+  const { schema, selection, tr } = view.state;
+  if (!hasAudioToken(text) || selection.$from.parent.type.spec.code) return false;
+  const lines = text.replace(/\r\n?/g, "\n").split("\n").filter((l) => l.trim());
+  const blocks = lines.map((line) =>
+    schema.nodes.paragraph.create(
+      null,
+      splitClozeSource(line).map((s) =>
+        s.kind === "audio"
+          ? schema.nodes[AUDIO_REF_TYPE].create(s.items[0])
+          : s.kind === "image"
+            ? schema.nodes.image.create({ src: s.src, alt: s.alt, title: "" })
+            : schema.text(s.raw)
+      )
+    )
+  );
+  view.dispatch(tr.replaceSelection(new Slice(Fragment.fromArray(blocks), 1, 1)).scrollIntoView());
+  return true;
+}
+
 /**
  * 编辑器装配：commonmark + gfm + math(remark-math/katex) + history + listener preset（§J.2）。
  * onMarkdownUpdated＝listener 的序列化回调（提交语义的 dirty 判据来源 + 受控宿主的 onChange 镜像）。
@@ -242,6 +490,10 @@ export function createExtractEditor(
     onDocChanged?: () => void;
     /** 空文档占位提示（经 ProseMirror 根属性 + CSS ::before 呈现，零依赖） */
     placeholder?: string;
+    /** v49.237 / D409：粘贴 / 拖放 / 工具栏插入媒体时的资产归属（缺省 workbench-assets） */
+    assetOwnerKey?: string;
+    /** v49.246 / D419：右键发音按钮 → 宿主弹出改文字 / 复制浮层 */
+    onAudioChipMenu?: (menu: AudioChipMenu) => void;
   }
 ): Editor {
   const viewAttrs: Record<string, string> = { class: "extract-prosemirror" };
@@ -279,6 +531,73 @@ export function createExtractEditor(
         }
       })
   );
+  /** v49.237 / D409：粘贴 / 拖放媒体文件（图片 / 音频）与 HTML 内嵌 data:image → assets 落盘 → 插入本地令牌。
+   *  上限 10MB（saveMediaFile 内守卫并 toast）；粘贴文件优先于默认粘贴；data-nui 组件粘贴仍归 nuiPaste。 */
+  const mediaPaste = $prose(
+    (ctx) =>
+      new Plugin({
+        props: {
+          handlePaste: (view, event) => {
+            const cd = event.clipboardData;
+            if (!cd) return false;
+            const html = cd.getData("text/html") ?? "";
+            if (html.includes("data-nui")) return false;
+            const files = Array.from(cd.files || []).filter(isMediaFile);
+            if (files.length) {
+              event.preventDefault();
+              void (async () => {
+                const parts: string[] = [];
+                for (const f of files) {
+                  const md = await saveMediaFile(f, opts?.assetOwnerKey || "workbench-assets");
+                  if (md) parts.push(md);
+                }
+                if (parts.length) insertInlineMarkdown(view, ctx as unknown as ParserLike, parts.join(" "));
+              })();
+              return true;
+            }
+            const imgs = html ? extractDataImages(html) : [];
+            if (imgs.length) {
+              event.preventDefault();
+              void (async () => {
+                const parts: string[] = [];
+                for (const im of imgs) {
+                  const md = await saveDataUrlImage(im.src, im.alt, opts?.assetOwnerKey || "workbench-assets");
+                  if (md) parts.push(md);
+                }
+                if (parts.length) insertInlineMarkdown(view, ctx as unknown as ParserLike, parts.join(" "));
+              })();
+              return true;
+            }
+            // HTML 里已带按钮节点（编辑器之间复制）时交回默认处理
+            return !html.includes("audio-ref") && pasteAudioText(view, cd.getData("text/plain") ?? "");
+          },
+          handleDrop: (view, event) => {
+            const dt = event.dataTransfer;
+            if (!dt) return false;
+            const files = Array.from(dt.files || []).filter(isMediaFile);
+            if (!files.length) return false;
+            event.preventDefault();
+            const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
+            const pos = coords ? coords.pos : view.state.selection.from;
+            void (async () => {
+              const parts: string[] = [];
+              for (const f of files) {
+                const md = await saveMediaFile(f, opts?.assetOwnerKey || "workbench-assets");
+                if (md) parts.push(md);
+              }
+              if (parts.length) insertInlineMarkdown(view, ctx as unknown as ParserLike, parts.join(" "), { from: pos, to: pos });
+            })();
+            return true;
+          }
+        }
+      })
+  );
+  const chipMenu = $prose(() =>
+    audioChipMenuPlugin(
+      (menu) => opts?.onAudioChipMenu?.(menu),
+      (node, text) => (node.type.name === AUDIO_REF_TYPE ? { ...node.attrs, label: `${SPEAKER_PREFIX} ${splitAudioLabel(text)}`.trim() } : null)
+    )
+  );
   return Editor.make()
     .config((ctx) => {
       ctx.set(rootCtx, root);
@@ -293,9 +612,12 @@ export function createExtractEditor(
     .use(remarkMathPlugin)
     .use(remarkMarkPlugin)
     .use(remarkImageTitlePlugin)
+    .use(remarkNuiAudioPlugin)
     .use(inlineMathSchema)
     .use(mathBlockSchema)
     .use(markSchema)
+    .use(audioRefSchema)
+    .use(nuiAudioBlockSchema)
     .use(toggleMarkCommand)
     .use(toggleInlineMathCommand)
     .use(insertMathBlockCommand)
@@ -303,6 +625,8 @@ export function createExtractEditor(
     .use(setTaskCheckedCommand)
     .use(dirtyProbe)
     .use(nuiPaste)
+    .use(mediaPaste)
+    .use(chipMenu)
     .use(history)
     .use(listener);
 }
@@ -349,6 +673,8 @@ export interface MarkdownEditorProps {
       用户要求「固定在摘录原文的上面」）。仅编辑态渲染（读态标签由宿主自渲染，无双份） */
   header?: ReactNode;
   className?: string;
+  /** v49.237 / D409：插入图片 / 音频时的资产归属（缺省 workbench-assets） */
+  assetOwnerKey?: string;
 }
 
 const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(function MarkdownEditorInner(
@@ -368,7 +694,8 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
     footer,
     header,
     onReady,
-    className
+    className,
+    assetOwnerKey = "workbench-assets"
   },
   ref
 ) {
@@ -394,6 +721,9 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
   /** wrapper（blur/Esc/键盘透传的挂点 + 浮层工具条测量） */
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  // v49.237 / D409：工具栏「插入图片 / 插入音频」隐藏文件选择器
+  const imgInputRef = useRef<HTMLInputElement | null>(null);
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
 
   // 外部置值检测（渲染期派生重建键；对 StrictMode 双渲染幂等——第二次渲染时 value 已同步）：
   // value 与「最近一次上报值」不同 ⇒ 宿主从外部改了内容（如表单模式切换预填）⇒ 重建编辑器。
@@ -408,6 +738,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
   }
   const recreateKey = syncRef.current.key;
 
+  const [chipMenu, setChipMenu] = useState<AudioChipMenu | null>(null);
   const { loading, get } = useEditor(
     (root) =>
       createExtractEditor(root, value, {
@@ -420,7 +751,9 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
           latestMdRef.current = markdown;
           onChangeRef.current?.(markdown);
         },
-        placeholder
+        placeholder,
+        assetOwnerKey,
+        onAudioChipMenu: setChipMenu
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [recreateKey, placeholder]
@@ -563,7 +896,10 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
   // 必须同步：blur 由点击宿主动作引起时，click 处理器在 blur 之后执行——若推迟到宏任务，
   // click 的守卫会抢先落下，随后的提交被静默丢弃＝丢用户正文（D95 审查 P0 同款教训）。
   // 同步序保证「先提交、后动作」；committedRef 幂等防重（与卸载提交可能接连发生）。
-  const onRootBlur = () => {
+  const onRootBlur = (e: ReactFocusEvent<HTMLDivElement>) => {
+    // D419：焦点在正文、发音按钮及其浮层之间移动，仍在编辑中
+    const next = e.relatedTarget;
+    if (inAudioPopover(next) || (next && wrapRef.current?.querySelector(".ProseMirror")?.contains(next))) return;
     commit();
   };
 
@@ -666,6 +1002,41 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
     });
   };
 
+  // ---------- v49.237 / D409：插入图片 / 音频（工具栏 + 文件选择器 + 朗读选中文字） ----------
+  const insertMarkdownAtSelection = (md: string) => {
+    run((editor) => {
+      editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx);
+        insertInlineMarkdown(view, ctx as unknown as ParserLike, md);
+      });
+    });
+  };
+  const onPickMediaFiles = async (files: FileList | null, kind: "image" | "audio") => {
+    if (!files || !files.length) return;
+    const parts: string[] = [];
+    for (const f of Array.from(files)) {
+      if (kind === "image" && !isImageMedia(f)) { toast(T("不支持的图片格式")); continue; }
+      if (kind === "audio" && !isAudioMedia(f)) { toast(T("不支持的音频格式")); continue; }
+      const md = await saveMediaFile(f, assetOwnerKey);
+      if (md) parts.push(md);
+    }
+    if (parts.length) insertMarkdownAtSelection(parts.join(" "));
+  };
+  const insertPronounceToken = () => {
+    let text = "";
+    run((editor) => {
+      editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx);
+        const { from, to } = view.state.selection;
+        text = view.state.doc.textBetween(from, to, " ").trim();
+      });
+    });
+    if (!text) { toast(T("请先选中要朗读的文字")); return; }
+    const href = buildNuispeakHref(mediaLangTag(text), text);
+    if (!href) { toast(T("请先选中要朗读的文字")); return; }
+    insertMarkdownAtSelection(buildAudioMarkdown(text, href));
+  };
+
   /** 工具条按钮（D97 用户指令：统一图标 + 悬停 title 显示功能名称）：
       行内七（含标注）+ 块级十（含标题下拉/折叠/表格/图表）+ 历史二。tb 钩子保留给测试与样式。 */
   const BUTTONS: Array<{ tb: string; title: string; icon: ReactNode; run: () => void; menu?: boolean }> = [
@@ -674,6 +1045,8 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
     { tb: "strike", title: T("删除线"), icon: <GlyphStrike />, run: () => call(toggleStrikethroughCommand.key) },
     { tb: "code", title: T("行内代码"), icon: <IconCodeInline />, run: () => call(toggleInlineCodeCommand.key) },
     { tb: "link", title: T("链接（选中文字后点此；再点一次取消）"), icon: <IconLink />, run: () => call(toggleLinkCommand.key, {}) },
+    { tb: "image", title: T("插入图片"), icon: <IconImage />, run: () => imgInputRef.current?.click() },
+    { tb: "audio", title: T("插入音频"), icon: <IconAudio />, menu: true, run: () => setAudioMenuOpen((v) => !v) },
     { tb: "inlineMath", title: T("行内公式"), icon: <IconInlineMath />, run: () => call(toggleInlineMathCommand.key) },
     { tb: "mark", title: T("标注（==高亮==）"), icon: <IconMark />, run: () => call(toggleMarkCommand.key) },
     { tb: "h", title: T("标题层级"), icon: <IconHeading />, menu: true, run: () => setHMenuOpen((v) => !v) },
@@ -712,6 +1085,18 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
     document.addEventListener("mousedown", onDown, true);
     return () => document.removeEventListener("mousedown", onDown, true);
   }, [hMenuOpen]);
+  /** v49.237 / D409：插入音频下拉（选本地音频文件 / 朗读选中文字生成发音） */
+  const [audioMenuOpen, setAudioMenuOpen] = useState(false);
+  const audioMenuRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    if (!audioMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (audioMenuRef.current?.contains(e.target as Node)) return;
+      setAudioMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown, true);
+    return () => document.removeEventListener("mousedown", onDown, true);
+  }, [audioMenuOpen]);
   /** 锚点读取的去重 rAF 句柄：**挂载/卸载弹层永远出帧执行**——在 selectionchange 事件派发内
       同步挂载 portal（实测）会打断 ProseMirror 的选区收尾（PM 把 DOM 选区重置回过期 state） */
   const anchorRafRef = useRef<number | null>(null);
@@ -827,11 +1212,19 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
     >
       {BUTTONS.map((b) =>
         b.menu ? (
-          <span key={b.tb} className="md-tb-menu-wrap" ref={hMenuRef}>
-            <button type="button" className="extract-face-toolbar-btn" data-tb={b.tb} title={b.title} aria-haspopup="menu" aria-expanded={hMenuOpen} onClick={b.run}>
+          <span key={b.tb} className="md-tb-menu-wrap" ref={b.tb === "h" ? hMenuRef : audioMenuRef}>
+            <button
+              type="button"
+              className="extract-face-toolbar-btn"
+              data-tb={b.tb}
+              title={b.title}
+              aria-haspopup="menu"
+              aria-expanded={b.tb === "h" ? hMenuOpen : audioMenuOpen}
+              onClick={b.run}
+            >
               {b.icon}
             </button>
-            {hMenuOpen && (
+            {b.tb === "h" && hMenuOpen && (
               <span className="md-tb-menu" role="menu" aria-label={T("标题层级")}>
                 {([["1", "标题 1"], ["2", "标题 2"], ["3", "标题 3"], ["0", "正文"]] as const).map(([lv, label]) => (
                   <button
@@ -848,6 +1241,34 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
                     {T(label)}
                   </button>
                 ))}
+              </span>
+            )}
+            {b.tb === "audio" && audioMenuOpen && (
+              <span className="md-tb-menu" role="menu" aria-label={T("插入音频")}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="md-tb-menu-item"
+                  data-audio="file"
+                  onClick={() => {
+                    setAudioMenuOpen(false);
+                    audioInputRef.current?.click();
+                  }}
+                >
+                  {T("选择音频文件")}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="md-tb-menu-item"
+                  data-audio="tts"
+                  onClick={() => {
+                    setAudioMenuOpen(false);
+                    insertPronounceToken();
+                  }}
+                >
+                  {T("朗读选中文字")}
+                </button>
               </span>
             )}
           </span>
@@ -873,10 +1294,47 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
       {header}
       <Milkdown />
       {footer}
+      {/* v49.237 / D409：插入图片 / 音频的隐藏文件选择器（仅工具栏触发；不参与编辑区焦点链） */}
+      <input
+        ref={imgInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/gif,image/webp"
+        multiple
+        hidden
+        data-noedit
+        onChange={(e) => {
+          const files = e.target.files;
+          e.target.value = "";
+          void onPickMediaFiles(files, "image");
+        }}
+      />
+      <input
+        ref={audioInputRef}
+        type="file"
+        accept="audio/mpeg,audio/wav,audio/ogg,audio/mp4,.mp3,.wav,.ogg,.m4a"
+        hidden
+        data-noedit
+        onChange={(e) => {
+          const files = e.target.files;
+          e.target.value = "";
+          void onPickMediaFiles(files, "audio");
+        }}
+      />
       {/* 悬浮弹层 portal 到 body：卡片宿主普遍带入场动画（fill both 的 transform 动画使其成为
           fixed 后代的包含块，如 .extract-face 的 stage-card-in）——portal 脱离动画子树，
           placePopover 的视口坐标才成立（弹窗家族本就渲染在页级，同一理由）。 */}
       {toolbarNode && toolbarMode === "float-selection" ? createPortal(toolbarNode, document.body) : toolbarNode}
+      {chipMenu && (
+        <AudioChipPopover
+          anchor={chipMenu.anchor}
+          token={chipMenu.token}
+          onRename={chipMenu.rename}
+          onClose={(refocus) => {
+            setChipMenu(null);
+            if (refocus) chipMenu.focus();
+          }}
+        />
+      )}
     </div>
   );
 });

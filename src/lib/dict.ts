@@ -6,6 +6,21 @@
 // i18n：仅用户可见的报错前缀走 t()（查询词/词典数据仍按原文入库；L420 的「超时」子串匹配
 // 依赖 zh 报错原文，保持不译以免控制流分叉）。
 import { t } from "./i18n";
+import type { CardDraft } from "./cards";
+// v49.237 / D409：候选卡阶段即产出可播放的内联音频令牌（虚拟 nuispeak:，接受时由 materializeMedia 固化）
+import { buildAudioMarkdown, buildNuispeakHref } from "./media/audioToken";
+
+/** 词典语言码 → BCP-47 标签（与 dictClient.ttsLangTag 同口径的纯函数版，保持 dict.ts 可独立单测） */
+export function dictLangTag(lang: string): string {
+  const map: Record<string, string> = {
+    en: "en-US", ja: "ja-JP", zh: "zh-CN", ko: "ko-KR", fr: "fr-FR",
+    de: "de-DE", es: "es-ES", ru: "ru-RU", la: "it-IT"
+  };
+  const tag = String(lang ?? "").replace("_", "-");
+  if (map[tag.toLowerCase()]) return map[tag.toLowerCase()];
+  if (/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/i.test(tag)) return tag;
+  return "en-US";
+}
 
 export type DictCapability =
   | "definition"
@@ -54,6 +69,8 @@ export interface DictLookupContext {
   sentence?: string;
   /** 书籍语言属性（library_items.lang）——语言路由的书籍级信号 */
   bookLanguage?: string;
+  /** 选区自带的注音读音（PDF 振り仮名 / EPUB ruby）：汉字形查不到时按读音查，查到的词条缺读音时补上 */
+  reading?: string;
 }
 
 export interface DictionaryProvider {
@@ -297,12 +314,16 @@ export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, ki
   const prefix = `${languageLabel(entry.language)}:`;
   const cue = cueName(entry.language);
   const wordLine = `${foreign}${reading}${phon ? ` ${phon}` : ""}`;
+  // v49.237 / D409：听音卡题面用无标签令牌（不泄露答案明文）；其余三卡在背面词头行后追加同一令牌
+  const npHref = buildNuispeakHref(dictLangTag(entry.language), foreign);
+  const audioToken = npHref ? buildAudioMarkdown("", npHref) : "";
+  const withToken = (line: string) => [line, audioToken].filter(Boolean).join(" ");
   const all: VocabDraft[] = [
     {
       kind: "zh2foreign",
       cardType: "qa",
       front: `释义：${zh}（请回忆${cue}拼写）`,
-      back: wordLine,
+      back: withToken(wordLine),
       cloze: null,
       contextPrefix: prefix,
       example: sentence,
@@ -311,7 +332,8 @@ export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, ki
       kind: "foreign2zh",
       cardType: "qa",
       front: `拼写：${foreign}（请回忆单词含义）`,
-      back: [phon, zh].filter(Boolean).join("\n\n"),
+      // foreign2zh 的 front 不放令牌（发音是回忆目标）；令牌入背面音标行首
+      back: [withToken(phon), zh].filter(Boolean).join("\n\n"),
       cloze: null,
       contextPrefix: prefix,
       example: sentence,
@@ -319,8 +341,8 @@ export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, ki
     {
       kind: "listening",
       cardType: "qa",
-      front: `发音：（请回忆${cue}拼写与单词含义）`,
-      back: `${wordLine}\n\n${zh}`,
+      front: `发音：${audioToken}（请回忆${cue}拼写与单词含义）`,
+      back: `${withToken(wordLine)}\n\n${zh}`,
       cloze: null,
       contextPrefix: prefix,
       example: sentence,
@@ -329,13 +351,60 @@ export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, ki
       kind: "cloze",
       cardType: "cloze",
       front: `${clozeText}\n\n（提示：${zh}）`,
-      back: `${wordLine}\n\n${zh}`,
+      back: `${withToken(wordLine)}\n\n${zh}`,
       cloze: clozeText,
       contextPrefix: prefix,
       example: sentence,
     },
   ];
   return all.filter((d) => want.has(d.kind));
+}
+
+/** 词典候选卡交给 CardSuggestions 的只读投影（候选组件复用 AI 制卡的 CardDraft 形状）。 */
+export function vocabDraftToCardDraft(draft: VocabDraft): CardDraft {
+  return {
+    cardType: draft.cardType,
+    contextPrefix: draft.contextPrefix,
+    front: draft.front,
+    back: draft.back,
+    cloze: draft.cloze ?? null,
+  };
+}
+
+/** CardSuggestions 的编辑回写只修改当前张的题面／答案，不改变草稿形式。 */
+export function editVocabDraft(draft: VocabDraft, patch: Partial<CardDraft>): VocabDraft {
+  return {
+    ...draft,
+    ...(patch.front !== undefined ? { front: patch.front } : {}),
+    ...(patch.back !== undefined ? { back: patch.back } : {}),
+    ...(patch.cloze !== undefined ? { cloze: patch.cloze } : {}),
+  };
+}
+
+/**
+ * v49.241 / D414：词典四卡 → 候选卡草稿（朗读台「词典四卡」用；模板与快照口径同词典面板）。
+ * 每张各自携带 dictJson 快照（kind/kinds），接受后沿用词典卡的听音按钮 / 自动发音等既有分流。
+ */
+export function buildVocabCardDrafts(entry: DictionaryEntry, ctx: ReadingContext, opts: { sourceTitle?: string | null } = {}): CardDraft[] {
+  const snapshotAt = Date.now();
+  const title = String(opts.sourceTitle ?? "").trim() || entry.source;
+  return buildVocabDrafts(entry, ctx).map((v) => ({
+    ...vocabDraftToCardDraft(v),
+    domain: ["8"],
+    example: v.example,
+    sourceRef: { title },
+    prioritySuggestion: 50,
+    dictJson: {
+      providerId: entry.source,
+      word: entry.word,
+      normalizedWord: entry.normalizedWord,
+      language: entry.language,
+      audio: entry.audio ?? null,
+      kind: v.kind,
+      kinds: [v.kind],
+      snapshotAt
+    }
+  }));
 }
 
 export interface DictLookupResult {
@@ -397,6 +466,8 @@ export class DictionaryManager {
   async lookup(rawText: string, ctx: DictLookupContext = {}): Promise<DictLookupResult> {
     this.errors = [];
     const candidates = wordCandidates(rawText);
+    const knownReading = String(ctx.reading ?? "").trim();
+    if (knownReading && candidates.length && !candidates.includes(knownReading)) candidates.push(knownReading);
     if (candidates.length === 0) throw new Error(t("未输入可查询的单词"));
     // v38 D35：语言路由五级链；解析结果统一下发（Provider 内缓存键/语言标签与判定一致）
     const language = resolveLookupLanguage({
@@ -414,6 +485,7 @@ export class DictionaryManager {
           const entry = await withTimeout(provider.lookup(cand, providerCtx), this.timeoutMs);
           if (!entry) continue;
           const full: DictionaryEntry = { ...entry, normalizedWord: cand, language: entry.language || language };
+          if (knownReading && !full.reading) full.reading = knownReading;
           if (provider.supportsCaching) this.cache.set(provider.id, full.language, cand, full);
           return { entry: full, providerId: provider.id, fromCache: false };
         } catch (err) {

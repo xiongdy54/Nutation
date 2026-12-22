@@ -4,8 +4,9 @@
 // - 展示面（surface）：只有 AI 面板里的回答是 "panel"（完整工具条）；其余一切展示面（卡面、复习、卡片浏览、日记、
 //   制卡面板预览）缺省为紧凑渲染——只出视图、不出工具条（任务卡 T-G4）。
 import { createContext, useContext, useMemo, type ReactNode } from "react";
-import { groundingText, type ImageBlock, type ImageGrounding } from "../../lib/genui/spec";
+import { groundingText, type ImageBlock, type ImageGrounding, type ParseBlock, type ParseItem } from "../../lib/genui/spec";
 import type { ImageResolveResult } from "../../lib/genui/imageAPI";
+import type { ParseDetail } from "../../lib/genui/parseDetail";
 import type { CardImageAttachment } from "../../lib/cards";
 import type { OcclusionViewerHandoff } from "../../lib/occlusion";
 
@@ -14,13 +15,28 @@ export interface GenUIActions extends ImageGrounding {
   makeCards?: (markdown: string) => void;
   /** 打开手动制卡面板并预填引用 */
   insertToCard?: (markdown: string) => void;
+  saveSpeech?: (src: string) => Promise<string | null>;
+  /** v49.242 / D415：立即打开手动制卡面板；音频令牌在后台合成完成后再追加（合成失败时 reject） */
+  insertSpeechToCard?: (markdown: Promise<string>) => Promise<void>;
+  /** v49.242 / D415：立即开始 AI 制卡；音频与 AI 生成并行，就绪后作为背面附件（失败则不带音频） */
+  makeCardsWithSpeech?: (text: string, markdown: Promise<string | null>) => void;
+  /** v49.241 / D414：朗读台选区「词典四卡」——本地词典模板生成 4 张候选卡（不经 AI） */
+  makeVocabCards?: (text: string, opts?: { contextText?: string; language?: string }) => Promise<void>;
+  /** v49.250 / D423：语句拆解——所选条目按固定卡型本地生成候选卡（不经 AI） */
+  makeParseCards?: (block: ParseBlock, items: ParseItem[]) => Promise<void>;
+  /** 语句拆解「细讲」：按需请求 AI；没有可靠内容时 reject */
+  explainPart?: (block: ParseBlock, item: ParseItem) => Promise<ParseDetail>;
+  /** 由细讲本地生成辨析卡候选（一张只考一个差别） */
+  makeContrastCards?: (block: ParseBlock, item: ParseItem, detail: ParseDetail) => Promise<void>;
+  /** 把片段引用到追问输入框 */
+  askAbout?: (text: string) => void;
   insertImageToCard?: (block: ImageBlock, resolved: ImageResolveResult) => Promise<void>;
   /** 以配图直接进入图片挖空编辑器，后续建卡由图片挖空链路接管 */
   occludeImage?: (block: ImageBlock, resolved: ImageResolveResult, viewer?: OcclusionViewerHandoff) => Promise<void>;
   makeCardsWithImage?: (input: { text: string; block: ImageBlock; resolved: ImageResolveResult; placement: CardImageAttachment["placement"] }) => Promise<void>;
   /** "panel"＝AI 面板（完整工具条）；缺省＝紧凑（卡面等） */
   surface?: "panel";
-  /** D300：落地校验的出处文本（选区 / 追问 / 回答正文，已剥组件代码块）。提供时发音 / 术语组件只展示出现在其中的词条 */
+  /** D300：落地校验的出处文本（选区 / 追问 / 回答正文，已剥组件代码块）。提供时术语组件只展示出现在其中的词条 */
   ground?: string;
 }
 

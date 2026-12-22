@@ -230,13 +230,16 @@ const COUNT_ONLY = {
   "纯持久化重试（不重执行业务）": ["cards:persistNow"],
   "批量操作语义由参数 op 决定（T7 埋点细分）": ["cards:batch"],
   "卡片辨析链接（并入 card.edited 预留）": ["card-links:add", "card-links:update", "card-links:listForCard"],
-  "图片资产写入（非学习行为）": ["assets:saveImage"],
+  "媒体资产写入（非学习行为）": ["assets:saveImage", "assets:saveAudio", "assets:fetchRemote", "dict:fetchAudio"],
   "在线配图及图片缓存（非学习行为）": ["genui:imageCandidates", "genui:imageResolve", "genui:imageToAsset", "genui:imageDataUrl", "genui:imageClearCache"],
+  "发音与朗读（v49.220 / D392：联网合成与本地音频缓存，不构成学习行为）": [
+    "tts:getConfig", "tts:setConfig", "tts:synthesize", "tts:pin", "tts:replaceAsset", "tts:test", "tts:discover", "tts:listModels", "tts:listVoices", "tts:clearCache", "tts:stats",
+  ],
   "草稿节流自动保存（不计行为）": ["journal:draftSave", "journal:flush"],
-  "应用更新（联网面在 D180 登记，不是学习行为）": ["update:check", "update:download", "update:install"],
+  "应用更新（联网面在 D180 登记，不是学习行为）": ["update:check", "update:download", "update:install", "update:open-release"],
   "导图视图/运行控制（无独立行为语义）": [
     "mindmap:cancel", "mindmap:delete", "mindmap:setActive",
-    "mindmap:graphCancel", "mindmap:graphResume", "mindmap:graphSetView",
+    "mindmap:graphCancel", "mindmap:graphResume", "mindmap:graphSetView", "mindmap:graphRebuildArgument",
   ],
   "知识图谱（v49.137 / D304：读为派生快照；写的真源是 kp_definition_versions / kg_events / cards，BDI 不复制事实）": [
     "kg:graph", "kg:snapshotAt", "kg:today", "kg:cardPanel", "kg:appearances", "kg:atlasAppearances", "kg:defVersions",

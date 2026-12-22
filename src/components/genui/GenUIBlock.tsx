@@ -1,7 +1,7 @@
 // D299：```nui 围栏的渲染入口——解析 → 白名单组件 → 统一工具条（复制 / 复制 Markdown / 插入制卡面板 / 就此制卡）。
 // 解析失败（含流式生成中途 JSON 未闭合）→ 显示源码 + 提示，绝不抛错打断整段回答渲染。
 // 展示面：AI 面板（surface="panel"）出完整工具条；卡面等其余展示面紧凑渲染、无工具条（T-G4）。
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useMemo, useRef, useState, type ReactNode } from "react";
 import katex from "katex";
 import { useT } from "../../lib/i18n";
 import { blockToMarkdown, groundBlock, parseImageGallery, parseUIBlock, type ImageBlock, type UIBlock, type UIKind } from "../../lib/genui/spec";
@@ -18,14 +18,17 @@ import {
   HtmlSandboxView,
   ImageGalleryView,
   ImageView,
-  PronounceView,
   QuizView,
   ScaleView,
+  SpeechView,
   StepsView,
   TimelineView,
   TreeView
 } from "./views";
 import "./genui.css";
+
+/** v49.250 / D423：只有外语解释用得到，按需加载，不进首屏 */
+const ParseView = lazy(() => import("./ParseView"));
 
 /** 组件类型的展示名（头行小标签；中文为键，四语经 T） */
 const KIND_LABEL: Record<UIKind, string> = {
@@ -36,12 +39,13 @@ const KIND_LABEL: Record<UIKind, string> = {
   timeline: "时间线",
   tree: "层级",
   quiz: "自测",
-  pronounce: "发音",
+  speech: "朗读",
   glossary: "术语",
   analogy: "类比",
   scale: "量级",
   examples: "例子",
   breakdown: "句子拆解",
+  parse: "语句拆解",
   html: "交互演示",
   image: "配图"
 };
@@ -55,7 +59,7 @@ function renderFormulaHtml(b: UIBlock): string | undefined {
   }
 }
 
-function BlockView({ block }: { block: Exclude<UIBlock, { type: "image" }> }): ReactNode {
+function BlockView({ block }: { block: Exclude<UIBlock, { type: "image" | "parse" }> }): ReactNode {
   switch (block.type) {
     case "formula":
       return <FormulaView block={block} />;
@@ -71,8 +75,6 @@ function BlockView({ block }: { block: Exclude<UIBlock, { type: "image" }> }): R
       return <TreeView block={block} />;
     case "quiz":
       return <QuizView block={block} />;
-    case "pronounce":
-      return <PronounceView block={block} />;
     case "glossary":
       return <GlossaryView block={block} />;
     case "analogy":
@@ -85,6 +87,8 @@ function BlockView({ block }: { block: Exclude<UIBlock, { type: "image" }> }): R
       return <BreakdownView block={block} />;
     case "html":
       return <HtmlSandboxView block={block} />;
+    case "speech":
+      return <SpeechView block={block} />;
   }
 }
 
@@ -112,10 +116,11 @@ export default function GenUIBlock({ source }: { source: string }) {
       </div>
     );
   }
-  // D300：发音 / 术语词条须出现在本次材料里（防弱模型照抄提示词示范）；一条不剩则整块不展示
+  // D300：术语词条须出现在本次材料里（防弱模型照抄提示词示范；D413 起发音组件已退役）；一条不剩则整块不展示
   const block = groundBlock(parsed.block, actions.ground, actions);
   if (!block) return null;
   if (block.type === "image") return <ImageView block={block} label={T(KIND_LABEL.image)} />;
+  if (block.type === "parse") return <Suspense fallback={null}><ParseView block={block} label={T(KIND_LABEL.parse)} /></Suspense>;
   const md = blockToMarkdown(block);
   const kindLabel = T(KIND_LABEL[block.type]);
   const title = block.type === "quiz" ? undefined : block.title;

@@ -1,3 +1,6 @@
+import SpeechStudio from "./genui/SpeechStudio";
+import { isForeignSpeakable } from "../lib/tts/accents";
+import { learnerSettings } from "../lib/learner";
 // AI 面板（解释侧栏 / 制卡预览）
 // 批 4（Task 5）：从 Reader.tsx 原样搬出（纯移动，零行为改动）——摘录页与阅读器共用同一份实现。
 // v48.51（D91 §5.5）：答案尾部的事后建议轻提示行（仅 auto 路由进 ste 且 points=0 且改写≈原文时
@@ -532,6 +535,10 @@ export default function AIPanel({
     searched?: boolean;
     error?: string;
     mode?: CardGenMode;
+    /** v49.241 / D414：朗读台「词典四卡」本地模板候选（无材料类型路由 / 重跑；预览不跑 lint） */
+    localVocab?: boolean;
+    /** v49.250 / D423：本地候选的来源说明（缺省＝词典四卡） */
+    localTitle?: string;
     routeLabel?: string;
     routeForm?: string;
     image?: { dataUrl: string; assetPath: string };
@@ -592,6 +599,15 @@ export default function AIPanel({
     isLikelySameText(panel.text, stripSteMarkers(panel.answer));
   // v49.134（D301）：简明解读对指令遵从要求高——当前模型参数量 ≤14B 时，在结果下方提示换用更强的模型
   const [weakModel, setWeakModel] = useState(false);
+  // 朗读台只对外语材料出现；母语取学习者设置（未设置时 learnerSettings 已回落系统区域）。
+  const [nativeLangs, setNativeLangs] = useState<string[]>(["zh"]);
+  useEffect(() => {
+    let alive = true;
+    learnerSettings.read()
+      .then((s) => { if (alive && s.effectiveNativeLangs.length) setNativeLangs(s.effectiveNativeLangs); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
   const isSteAnswer = steMarkers?.points !== undefined;
   useEffect(() => {
     if (!isSteAnswer) return;
@@ -620,6 +636,7 @@ export default function AIPanel({
           <summary>{T("原文")}</summary>
           <blockquote className="ai-quote">{panel.text}</blockquote>
         </details>
+        {isForeignSpeakable(panel.text, nativeLangs) && <SpeechStudio key={panel.text} text={panel.text} />}
 
         {/* D123：单行进度（计时自算，不再依赖宿主传入的 elapsedSec——摘录页曾硬编码 0）；
             v48.74（D118 §3④）：生成中可手动停止 */}
@@ -673,8 +690,13 @@ export default function AIPanel({
           </>
         )}
 
-        {/* M1.2：材料类型路由展示 + 手动覆盖 */}
-        {panel.kind === "cards" && (
+        {/* M1.2：材料类型路由展示 + 手动覆盖；D414 词典四卡为本地模板候选（无下拉 / 重跑，仅来源说明） */}
+        {panel.kind === "cards" && panel.localVocab && (
+          <div className="ai-route-row" data-testid="ai-route-row">
+            <span className="ai-route-meta mono">{panel.localTitle ?? T("词典四卡 · 本地生成（无需 AI）")}</span>
+          </div>
+        )}
+        {panel.kind === "cards" && !panel.localVocab && (
           <div className="ai-route-row" data-testid="ai-route-row">
             <span className="ai-route-label">{T("材料类型")}</span>
             <Dropdown
@@ -743,6 +765,7 @@ export default function AIPanel({
         {(panel.kind === "cards" || isOcclusion) && (
           <CardSuggestions
             panel={panel}
+            showLint={!panel.localVocab}
             onAccept={onAccept}
             onAcceptOcclusion={onAcceptOcclusion}
             onEdit={onEdit}

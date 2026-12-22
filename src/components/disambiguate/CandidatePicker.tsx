@@ -2,6 +2,7 @@
 // 顶部搜索框（front/back/来源书名子串，≤20 条）→ 默认本地候选 Top 5 → 末项固定「这题本身问得不清」（单卡模式）。
 import { useMemo, useState } from "react";
 import { clipText, searchCards } from "../../lib/disambiguateUi";
+import { mediaPreviewText } from "../../lib/media/mediaSegments";
 import { isArchived, sourceLabel, sourceOf, type CardWithTitle } from "./shared";
 import { useT } from "../../lib/i18n";
 
@@ -17,8 +18,8 @@ function CandidateRow({ card, onPick }: { card: CardWithTitle; onPick: (c: CardW
   const suspended = !!card.leech?.suspended;
   return (
     <button type="button" className="disamb-candidate" data-testid="disamb-candidate" onClick={() => onPick(card)}>
-      <span className="disamb-candidate-q">{clipText(frontOf(card), 80)}</span>
-      <span className="disamb-candidate-a">{clipText(card.cardType === "imageOcclusion" ? "" : card.backMarkdown, 60) || T("（无答案文本）")}</span>
+      <span className="disamb-candidate-q">{clipText(mediaPreviewText(frontOf(card)), 80)}</span>
+      <span className="disamb-candidate-a">{clipText(card.cardType === "imageOcclusion" ? "" : mediaPreviewText(card.backMarkdown), 60) || T("（无答案文本）")}</span>
       <span className="disamb-candidate-meta">
         <span>{sourceLabel(sourceOf(card))}</span>
         {archived && <span className="disamb-tag">{T("已归档")}</span>}

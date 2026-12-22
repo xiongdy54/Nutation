@@ -132,7 +132,8 @@ export const extractSanitizeSchema: typeof defaultSchema = {
   ...defaultSchema,
   protocols: {
     ...defaultSchema.protocols,
-    src: [...(defaultSchema.protocols?.src ?? []), "bookasset"]
+    src: [...(defaultSchema.protocols?.src ?? []), "bookasset", "nuiimg"],
+    href: [...(defaultSchema.protocols?.href ?? []), "bookasset", "nuispeak", "nuitts"]
   },
   tagNames: [...(defaultSchema.tagNames ?? []), "mark", "details", "summary"],
   attributes: {

@@ -159,6 +159,8 @@ R21 限定完整性（v8，D121 辨析）：卡面必须带够「让答案唯一
 - 每张卡填 facet：这张卡考的是该知识点的哪一面——definition（是什么）/ why（为什么成立或重要）/ example（举例或应用）/
   contrast（与相邻概念的区分）/ relation（与其他知识点的关系）；一张卡只填一个，拿不准填 null。
 
+R23 内联发音令牌（v49.237 / D409）：正文或答案里出现需要朗读的外语单词或短句时，写成 [🔊 单词](nuispeak:<BCP47语言码>/<单词>)（如 [🔊 constrictor](nuispeak:en-US/constrictor)；无标签写 [🔊](nuispeak:…)）；软件会把它渲染成可点击播放按钮。禁止输出 bookasset://、nuitts://、nuiimg:// 或 http(s) 音频链接；不要用纯文字提示代替发音按钮。
+
 【第四步：输出格式】
 严格输出 JSON，不输出其他文字：
 {
@@ -245,7 +247,7 @@ const CARD_CONTRAST_PROMPT = CARD_GEN_PROMPT + `
 
 // M7（v32，D31）：单词制卡（card-vocab）——输入为「词典条目 + 阅读原句上下文」，
 // 产出四种快照卡（D18：每张独立卡，各自独立 FSRS 调度）。R19 归属锚不适用（单词释义非观点论证）。
-const CARD_VOCAB_PROMPT = CARD_GEN_PROMPT + `
+const CARD_VOCAB_PROMPT_V1 = CARD_GEN_PROMPT + `
 
 【模式专属：单词制卡（card-vocab）】
 - 输入含【词典条目】（拼写/音标/释义/词性/例句）与【阅读原句】（用户正在读的材料原句）。
@@ -256,6 +258,24 @@ const CARD_VOCAB_PROMPT = CARD_GEN_PROMPT + `
   ② 看外→中：front「词性:外文拼写（读法） → 中文意思？」，back「音标 中文释义」；
   ③ 听音→回忆：front「词性:🔊 听发音 → 拼写与中文？」，back「外文拼写 → 中文释义」；
   ④ 原句挖空：cloze 字段为原句中选中词的 {{c1::}} 挖空（≤2 处），front 同 cloze，back 为「音标 外文：中文」。
+- 所有卡 example 填阅读原句（词典例句不入库，只作理解上下文）；contextPrefix 用词性（如「v.:」），
+  domain 选 ["8"]（语言·文学，首个为主）；knowledgePointId 可填词族/词根分组。
+- 输出格式同主提示词；无把握的义项宁可空卡（blockReasons 说明），禁止编造释义。`;
+
+// v49.237 / D409：card-vocab v2——发音改为内联音频令牌（听音卡题面无标签不泄题；不再写文字版「🔊 听发音」）
+const CARD_VOCAB_PROMPT = CARD_GEN_PROMPT + `
+
+【模式专属：单词制卡（card-vocab）】
+- 输入含【词典条目】（拼写/音标/释义/词性/例句）与【阅读原句】（用户正在读的材料原句）。
+- 一卡一义：多义只取原句用到的 1-2 个义项，其余义项在 blockReasons 注明「后续可补」。
+- 题面最短：释义取 1-2 条最贴合原句的，不堆词典全文（R12）；原句个性化即 R14 的落实。
+- 必产四张卡（cardType 全为 "qa"/"cloze"，各自独立回忆任务）：
+  ① 看中→外：front「词性:中文释义 → 外文拼写？」，back「[🔊](nuispeak:<lang>/<word>) 音标 外文拼写（读法）」；
+  ② 看外→中：front「词性:外文拼写（读法） → 中文意思？」，back「[🔊](nuispeak:<lang>/<word>) 音标 中文释义」；
+  ③ 听音→回忆：front「词性:[🔊](nuispeak:<lang>/<word>) → 拼写与中文？」，back「外文拼写 → 中文释义」；
+  ④ 原句挖空：cloze 字段为原句中选中词的 {{c1::}} 挖空（≤2 处），front 同 cloze，back 为「[🔊](nuispeak:<lang>/<word>) 音标 外文：中文」。
+- 发音一律写成内联音频令牌 [🔊](nuispeak:<lang>/<word>)（无标签，不写单词明文；<lang> 用 BCP47 语言码，如 en-US / ja-JP / zh-CN / fr-FR；
+  <word> 用 encodeURIComponent 编码，不得含空格）；不要用纯文字提示代替发音按钮，禁止输出 bookasset://、nuitts://、nuiimg:// 或 http(s) 音频链接。
 - 所有卡 example 填阅读原句（词典例句不入库，只作理解上下文）；contextPrefix 用词性（如「v.:」），
   domain 选 ["8"]（语言·文学，首个为主）；knowledgePointId 可填词族/词根分组。
 - 输出格式同主提示词；无把握的义项宁可空卡（blockReasons 说明），禁止编造释义。`;
@@ -447,7 +467,7 @@ const CARD_OCCLUSION_PROMPT_V3 = `你是图片制卡专家，精通记忆科学�
 
 // v49.135（D302）：reader-explain v3 现行文本——【先读懂，再作答】（说话人与作用 / 引文本义 / 文言与外语 / 事实纪律）
 // + 回答结构「语境」项；用户消息起附【来源】【前后文】（cards.ts）。v2 原文冻结于 READER_EXPLAIN_PROMPT_V2。
-const READER_EXPLAIN_PROMPT = `你是阅读助手。用户在阅读材料中选中了一段文字（下称「选文」）请求解释。用户消息可能附有【来源】（书名、作者、章节）和【前后文】（选文在原文中的前后内容，⟦⟧ 标出选文所在位置）。
+const READER_EXPLAIN_PROMPT_V3 = `你是阅读助手。用户在阅读材料中选中了一段文字（下称「选文」）请求解释。用户消息可能附有【来源】（书名、作者、章节）和【前后文】（选文在原文中的前后内容，⟦⟧ 标出选文所在位置）。
 
 【先读懂，再作答（这一步不输出）】
 1. 定位：结合来源与前后文，弄清选文是谁说的（作者本人、作者引用的人、书中人物）、在回应什么、在这段论述里起什么作用。选文里的代词、省略成分和简称，按前后文补全后再理解。
@@ -469,6 +489,12 @@ const READER_EXPLAIN_PROMPT = `你是阅读助手。用户在阅读材料中选�
 - 为什么会这样：解释背后的原因、机制或因果链，按「直接原因 → 更深层原因」分层展开，只答因果不复述定义。
 其他追问角度按其字面意图直答。追问同样以前后文为准、遵守事实纪律。
 用 Markdown 输出，不要输出 JSON，不要寒暄。`;
+
+// v49.237 / D409：reader-explain v4 现行文本（v3 冻结于 READER_EXPLAIN_PROMPT_V3）：增【内联发音】令牌约定
+const READER_EXPLAIN_PROMPT = READER_EXPLAIN_PROMPT_V3.replace(
+  "用 Markdown 输出，不要输出 JSON，不要寒暄。",
+  "【内联发音（v49.237 / D409）】正文里出现需要朗读的外语单词或短句时，写成 [🔊 单词](nuispeak:<BCP47语言码>/<单词>)（如 [🔊 constrictor](nuispeak:en-US/constrictor)；无标签写 [🔊](nuispeak:…)），软件会渲染为可点击播放按钮；不要输出 bookasset://、nuitts://、nuiimg:// 或 http(s) 音频链接。\n用 Markdown 输出，不要输出 JSON，不要寒暄。"
+);
 
 // v49.135（D302）：reader-explain v2 原文冻结（D118 追问四式版，逐字存档）——仅供 db.js 播种留痕。
 const READER_EXPLAIN_PROMPT_V2 = `你是阅读助手。用户在阅读材料中选中了一段文字请求解释。回答结构：
@@ -643,7 +669,7 @@ polysemy（一词多义）/ pronoun-ref（指代不明）/ long-nesting（长句
 // 逐句 STE 改写为主（rewrites）、解释为辅（notes / glossary）、英文 STE 层（en，输出语言为英语时为空）；
 // 施动者可从原句 / 前后文 / 来源行补出（用户裁定）；术语只走 glossary 字段（渲染为术语表组件，无术语节）。
 // 仍不内嵌规范原文：只引用标准名称，并要求模型按其自身所知执行。设计 docs/design/STE-REWRITE-D334.md。
-const READER_EXPLAIN_STE_PROMPT = `你是阅读助手，负责「简明解读」：按 ASD-STE100 式的受控语言规范，把用户选中的材料逐句改写成简明、准确、不增不减的文字。你只输出一个 JSON 对象，程序会把它排版后显示给用户。
+const READER_EXPLAIN_STE_PROMPT_V7 = `你是阅读助手，负责「简明解读」：按 ASD-STE100 式的受控语言规范，把用户选中的材料逐句改写成简明、准确、不增不减的文字。你只输出一个 JSON 对象，程序会把它排版后显示给用户。
 
 【规范来源】
 按你所知的 ASD-STE100 规范执行：用最常见、最简单的词；一个词只表示一个意思，一个意思只用一个词；写短句；一句只讲一件事；用主动语态；不省略主语和关键成分；遵守描述性写作的规则。下面的硬规则是程序会检查的部分，不是全部；硬规则没写到的地方，也按规范执行。
@@ -696,6 +722,12 @@ polysemy（一词多义）/ pronoun-ref（指代不明）/ long-nesting（长句
 
 【追问】
 若用户消息含【用户追问】：只输出 {"answer": ["短句", …]}，至多 5 句，按追问角度直接回答；每句遵守上面的硬规则与输出语言；原文没给出原因时写明「来源未说明原因」；不要重做整段改写。`;
+
+// v49.237 / D409：reader-explain-ste v8 现行文本（v7 冻结于 READER_EXPLAIN_STE_PROMPT_V7）：notes / glossary / answer 可写内联发音令牌
+const READER_EXPLAIN_STE_PROMPT = READER_EXPLAIN_STE_PROMPT_V7.replace(
+  "【输出格式】\n只输出一个 JSON 对象",
+  "【内联发音（v49.237 / D409）】notes、glossary 的 def 或追问 answer 里出现需要朗读的外语单词或短句时，写成 [🔊 单词](nuispeak:<BCP47语言码>/<单词>)（如 [🔊 constrictor](nuispeak:en-US/constrictor)；无标签写 [🔊](nuispeak:…)），软件会渲染为可点击播放按钮。rewrites 与 en 的句子保持纯文本，不放令牌。不要输出 bookasset://、nuitts://、nuiimg:// 或 http(s) 音频链接。\n\n【输出格式】\n只输出一个 JSON 对象"
+);
 
 // v49.134（D301）：v4 原文冻结为 READER_EXPLAIN_STE_PROMPT_V4（D247 原文留痕）；现行 READER_EXPLAIN_STE_PROMPT＝v5——
 // 结构化 JSON 输出：程序预切句并编号（【原句】[1]…[n]），模型只输出一个 JSON 对象；版式（机器标记 / 节标题 / 组件位置）
@@ -1760,6 +1792,8 @@ module.exports = {
   CARD_MNEMONIC_PROMPT: CARD_MNEMONIC_PROMPT + R20_SITUATION_SECTION,
   CARD_CONTRAST_PROMPT: CARD_CONTRAST_PROMPT + R20_NA_SECTION,
   CARD_VOCAB_PROMPT: CARD_VOCAB_PROMPT + R20_NA_SECTION,
+  // v49.237 / D409：card-vocab v1 原文冻结（全新库 v1 行留痕用）
+  CARD_VOCAB_PROMPT_V1: CARD_VOCAB_PROMPT_V1 + R20_NA_SECTION,
   CARD_WORDING_PROMPT: CARD_WORDING_PROMPT + R20_NA_SECTION,
   CARD_BASIC_PROMPT: CARD_BASIC_PROMPT + R20_NA_SECTION,
   CARD_LITERATURE_PROMPT: CARD_LITERATURE_PROMPT + R20_NA_SECTION,
@@ -1768,8 +1802,9 @@ module.exports = {
   // v48.74（D118）：通用解释 v2 现行文本（追问四式）+ v1 原文冻结留痕
   READER_EXPLAIN_PROMPT,
   READER_EXPLAIN_PROMPT_V1,
-  // v49.135（D302）：v3 现行文本 + v2 原文冻结留痕
+  // v49.135（D302）：v2 原文冻结留痕；v49.237（D409）：v3 原文冻结 + v4 现行文本（内联发音令牌）
   READER_EXPLAIN_PROMPT_V2,
+  READER_EXPLAIN_PROMPT_V3,
   // v48.51（D91）：简明解读 scope（双 pack 槽位模板，pack 由渲染端注入）；v48.74（D118）v1 原文冻结留痕；
   // v49.76（D247）：v4 现行文本 + v1/v2/v3 原文冻结留痕
   READER_EXPLAIN_STE_PROMPT,
@@ -1779,8 +1814,9 @@ module.exports = {
   READER_EXPLAIN_STE_PROMPT_V4,
   // v49.135（D302）：v6 现行文本 + v5 原文冻结留痕
   READER_EXPLAIN_STE_PROMPT_V5,
-  // v49.164（D334）：v7 现行文本 + v6 原文冻结留痕
+  // v49.164（D334）：v6 原文冻结留痕；v49.237（D409）：v7 原文冻结 + v8 现行文本（内联发音令牌）
   READER_EXPLAIN_STE_PROMPT_V6,
+  READER_EXPLAIN_STE_PROMPT_V7,
   LEECH_RESCUE_PROMPT,
   // v48.58（D99）：复习页「AI 判答」等价判定 scope
   REVIEW_ANSWER_JUDGE_PROMPT,

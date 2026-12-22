@@ -22,6 +22,9 @@ import type { PresentationPlan } from "./genui/prompt";
 // v49.135（D302）：解释 / 制卡共用的语境包（来源行 + 前后文）
 import { explainContextBlocks, explainGroundText, formatSourceLine, type ExplainContext } from "./explainContext";
 export type { ExplainContext } from "./explainContext";
+// v49.237 / D409：内联媒体令牌（AI 输出净化 + 落库统一固化）
+import { stripAiMedia, matchMarkdownLinks, isAudioHref } from "./media/audioToken";
+import { materializeMedia, mightNeedMaterialize, resolveMediaOwnerKey } from "./media/materialize";
 
 declare global {
   interface Window {
@@ -88,6 +91,15 @@ declare global {
         base64: string,
         kind?: string
       ) => Promise<{ itemId: string; filename: string; assetPath: string } | null>;
+      /** v49.237 / D409：本地音频文件落盘（mp3|wav|ogg|m4a，≤10MB） */
+      saveAudio?: (
+        ownerKey: string,
+        ext: string,
+        base64: string,
+        kind?: string
+      ) => Promise<{ itemId: string; filename: string; assetPath: string } | { error: string } | null>;
+      /** v49.237 / D409：远程 http(s) 媒体经主进程下载固化 */
+      fetchRemote?: (ownerKey: string, url: string, kind?: string) => Promise<{ assetPath: string } | { error: string } | null>;
     };
     similarityAPI?: { find: (text: string, k?: number) => Promise<{ cardId: string; score: number; front: string }[]> };
   }
@@ -161,6 +173,18 @@ export function formatClozeAnswers(text: string, ords: number[]): string {
   return answers.length > 1 ? answers.map((answer, i) => `${numbers[i] ?? "·"} ${answer}`).join("　") : answers[0] ?? "";
 }
 
+/** v49.237 / D409 §2.3：选区 [start,end) 是否覆盖音频令牌或图片（ClozeField 挖空工具据此拒绝并提示「媒体不能被挖空」） */
+export function selectionCoversMedia(text: string, start: number, end: number): boolean {
+  if (end <= start) return false;
+  for (const m of matchMarkdownLinks(text)) {
+    if (!m.image && !isAudioHref(m.href)) continue;
+    const s = m.index;
+    const e = m.index + m.raw.length;
+    if (start < e && end > s) return true;
+  }
+  return false;
+}
+
 /**
  * v30（D27）一卡多空的形态落地：
  * - together（缺省）：单卡同答，clozeOrds 留空（渲染端约定：空=遮全部 ord，且随编辑后的实际文本走）；
@@ -195,6 +219,12 @@ export interface CardDraft {
   domain?: string[];
   front: string;
   back: string;
+  /** v49.239 / D412：AI 制卡附带的背面原声附件（朗读选区原声）；候选卡不显示，接受时落 cards.back_attachment_markdown */
+  backAttachmentMarkdown?: string | null;
+  /** v49.241 / D414：机械候选草稿携带的词典快照（朗读台「词典四卡」）；接受时随卡落 cards.dict_json */
+  dictJson?: CardRecord["dictJson"];
+  /** v49.250 / D423：机械候选草稿自带的同源键（语句拆解按学习点同源）；接受时作为显式键传入 */
+  siblingKey?: string;
   cloze?: string | null;
   /** v30（D27）：一卡多空的考察形态——together=同答（一起回忆，缺省）；per-blank=分答（拆成每空一张卡） */
   clozeMode?: "together" | "per-blank" | null;
@@ -731,6 +761,13 @@ export function extractJson(raw: string): GenResult {
         (bad as Error & { code?: string }).code = "card_shape";
         throw bad;
       }
+      // v49.237 / D409：AI 输出只允许 nuispeak: 令牌——其余媒体链接（bookasset/nuitts/nuiimg/http(s) 音频）降级为纯文本
+      for (const c of parsed.cards) {
+        const raw = c as unknown as Record<string, unknown>;
+        for (const k of ["front", "back", "cloze", "mnemonic", "example"]) {
+          if (typeof raw[k] === "string") raw[k] = stripAiMedia(raw[k] as string);
+        }
+      }
       return parsed;
     } catch (err) {
       lastErr = err;
@@ -1228,10 +1265,12 @@ export const cardGenerator: {
         { role: "system", content: sys },
         { role: "user", content: user }
       ];
-      if (!structured) return aiGateway.chat(base, onDelta, STE_TEMPERATURE, onThinking, onCancelRegister, "ste");
+      // v49.237 / D409：AI 解释输出只允许 nuispeak: 令牌，其余媒体链接经 stripAiMedia 降级为纯文本
+      const cleanDelta = onDelta ? (acc: string) => onDelta(stripAiMedia(acc)) : undefined;
+      if (!structured) return stripAiMedia(await aiGateway.chat(base, cleanDelta, STE_TEMPERATURE, onThinking, onCancelRegister, "ste"));
       // D334：施动者核对的出处＝原句 + 来源字段原值 + 前后文（不含提示词标签）
       const groundCtx = explainGroundText(context);
-      return runSteStructured(base, { outLang, sentences, source: sourceText, followUp: !!question, context: groundCtx, contract }, onDelta, onThinking, onCancelRegister);
+      return stripAiMedia(await runSteStructured(base, { outLang, sentences, source: sourceText, followUp: !!question, context: groundCtx, contract }, cleanDelta, onThinking, onCancelRegister));
     }
     const tpl = await window.promptsAPI?.get("reader-explain");
     const sys = tpl?.content || "你是阅读助手。";
@@ -1243,17 +1282,21 @@ export const cardGenerator: {
       [`【选中文本】\n${sourceText}`, ...explainContextBlocks(sourceText, context), question ? `【用户追问】${question}` : "请解释这段文字。"].join("\n\n") +
       // D299：无组件时为空串——提示词与既有基线逐字一致
       presentationAppendix(opts?.presentation?.kinds ?? [], opts?.presentation);
-    return aiGateway.chat(
-      [
-        { role: "system", content: sys },
-        { role: "user", content: user }
-      ],
-      onDelta,
-      // v49.135（D302）：解释是保真任务，0.7→0.3（同一输入时对时错的直接来源）
-      EXPLAIN_TEMPERATURE,
-      onThinking,
-      onCancelRegister,
-      "explain"
+    // v49.237 / D409：AI 解释输出只允许 nuispeak: 令牌，其余媒体链接经 stripAiMedia 降级为纯文本
+    const cleanDelta = onDelta ? (acc: string) => onDelta(stripAiMedia(acc)) : undefined;
+    return stripAiMedia(
+      await aiGateway.chat(
+        [
+          { role: "system", content: sys },
+          { role: "user", content: user }
+        ],
+        cleanDelta,
+        // v49.135（D302）：解释是保真任务，0.7→0.3（同一输入时对时错的直接来源）
+        EXPLAIN_TEMPERATURE,
+        onThinking,
+        onCancelRegister,
+        "explain"
+      )
     );
   },
 
@@ -1274,16 +1317,19 @@ export const cardGenerator: {
     ]
       .filter(Boolean)
       .join("\n\n");
-    return aiGateway.chat(
-      [
-        { role: "system", content: sys },
-        { role: "user", content: user }
-      ],
-      onDelta,
-      0.4,
-      undefined,
-      onCancelRegister,
-      "card_gen"
+    const cleanDelta = onDelta ? (acc: string) => onDelta(stripAiMedia(acc)) : undefined;
+    return stripAiMedia(
+      await aiGateway.chat(
+        [
+          { role: "system", content: sys },
+          { role: "user", content: user }
+        ],
+        cleanDelta,
+        0.4,
+        undefined,
+        onCancelRegister,
+        "card_gen"
+      )
     );
   }
 };
@@ -1489,9 +1535,30 @@ export interface TodayQueue {
 /** 延后原因：kind=reviewed（同源卡今日已评分）/ revealed（同组今日放行名额已被占） */
 export type DeferredReason = NonNullable<TodayQueue["deferred"][number]["deferReason"]>;
 
+/** v49.237 / D409：落库前把卡片文本字段里的草稿期媒体固化为 bookasset://（统一收口点，调用方无感） */
+async function materializeCardRecord(card: unknown): Promise<unknown> {
+  if (!card || typeof card !== "object") return card;
+  const c = card as Record<string, unknown>;
+  const keys = ["frontMarkdown", "backMarkdown", "backAttachmentMarkdown", "noteText", "mnemonic", "example"] as const;
+  const texts = keys.map((k) => (typeof c[k] === "string" ? (c[k] as string) : ""));
+  if (!texts.some((t) => mightNeedMaterialize(t))) return card;
+  const ref = c.contextRef as { documentId?: string } | null | undefined;
+  const ownerKey = await resolveMediaOwnerKey(texts, ref && typeof ref === "object" ? ref.documentId ?? null : null);
+  const dictAudio = (c.dictJson as { audio?: string | null } | null | undefined)?.audio ?? null;
+  const next: Record<string, unknown> = { ...c };
+  for (const k of keys) {
+    const v = c[k];
+    if (typeof v !== "string" || !v) continue;
+    const r = await materializeMedia(v, ownerKey, { dictAudio });
+    if (r.markdown !== v) next[k] = r.markdown;
+  }
+  return next;
+}
+
 export const cardsApi = {
   create: async (card: unknown) => {
-    const r = (await window.cardsAPI?.create(card)) ?? { id: "" };
+    const prepared = await materializeCardRecord(card);
+    const r = (await window.cardsAPI?.create(prepared)) ?? { id: "" };
     // v49.0 / D174：ui/card-created（皮肤 API，建卡成功；cardsApi.create 为全建卡路径汇点）
     if (r?.id) {
       try {
@@ -1502,7 +1569,7 @@ export const cardsApi = {
     }
     return r;
   },
-  update: async (card: unknown) => (await window.cardsAPI?.update(card)) ?? false,
+  update: async (card: unknown) => (await window.cardsAPI?.update(await materializeCardRecord(card))) ?? false,
   get: async (id: string) => ((await window.cardsAPI?.get(id)) ?? null) as CardRecord | null,
   /** v48.61（D103）：生成信息区只读 join（AI 卡批次/提示词/当时 CardLint） */
   genInfo: async (id: string) => ((await window.cardsAPI?.genInfo?.(id)) ?? null) as CardGenInfo | null,
@@ -1580,6 +1647,8 @@ export interface CardRecord {
   cardOrd: number;
   frontMarkdown: string;
   backMarkdown: string;
+  /** v49.239 / D412：背面原声附件（独立列；空/NULL=无附件，旧卡不回填） */
+  backAttachmentMarkdown?: string | null;
   contextPrefix: string | null;
   contextRef: {
     documentId?: string;
@@ -1747,7 +1816,7 @@ export async function generateContrastDrafts(
 
 /**
  * M7 单词制卡（v32，D31）：词典条目 + 阅读原句 → card-vocab 走七步管线产四卡；
- * 无 Key/失败时调用方可回退本地 buildVocabDrafts（Reader.acceptVocabCards 即此策略）。
+ * 无 Key/失败时调用方可回退本地 buildVocabDrafts（词典候选卡走本地快照）。
  */
 export async function generateVocabDrafts(
   entry: { word: string; reading?: string | null; pronunciation?: string | null; definitions: string[]; partOfSpeech?: string[]; examples?: string[]; source: string },
@@ -1843,11 +1912,34 @@ export function buildSourceRef(
  * v34（M12）：siblingKey=调用点显式同源键（翻转对/单词四卡/对比动作）；sourceText=本次制卡源文本
  * （短材料锚点键的长度门控输入）；缺省时由 contextRef+sourceText 推导，per-blank 拆卡自动继承同键。
  */
-export type CardImageAttachment = { placement: "front" | "back"; markdown: string };
+/** 制卡时追加到题面或背面的组件 Markdown（D369 图片挖空 / D392 发音块共用）。
+ *  v49.239 / D412：`kind:"audio"`＝朗读选区原声附件（不拼进 back，独立存 backAttachmentMarkdown）。 */
+export type CardImageAttachment = { placement: "front" | "back"; markdown: string; kind?: "audio" };
+
+/**
+ * v49.237 / D409：附件在候选卡生成完成时按 placement 预拼到草稿（单一拼接点——预览与入库同一份文本，
+ * 接受时不再二次追加）。cloze 卡背面为空时先按挖空答案格式化再追加（D369 语义不变）。
+ * v49.239 / D412：`kind:"audio"` 的附件只写草稿 `backAttachmentMarkdown`（候选卡不显示、不污染 back），
+ * 接受时由 createAcceptedCard 落独立列 `cards.back_attachment_markdown`。
+ */
+export function applyCardAttachment(d: CardDraft, attachment?: CardImageAttachment | null): CardDraft {
+  if (!attachment || !attachment.markdown) return d;
+  if (attachment.kind === "audio") {
+    return { ...d, backAttachmentMarkdown: attachment.markdown };
+  }
+  const front = d.front || d.cloze || "";
+  if (attachment.placement === "front") {
+    return { ...d, front: [front, attachment.markdown].filter(Boolean).join("\n\n") };
+  }
+  const parsed = d.cardType === "cloze" && !(d.back || "").trim() ? parseCloze(front) : null;
+  const ords = d.clozeOrds && d.clozeOrds.length ? d.clozeOrds : parsed ? parsed.ords : [];
+  const back = parsed ? formatClozeAnswers(front, parsed.renderDetail(ords).maskedOrds) : (d.back || "");
+  return { ...d, back: [back, attachment.markdown].filter(Boolean).join("\n\n") };
+}
 
 export async function createAcceptedCard(
   d: CardDraft,
-  ctx: { sourceTitle?: string | null; /** D121 §1.3：书籍作者（非空才写入 sourceRef.author） */ sourceAuthor?: string | null; contextRef?: CardRecord["contextRef"]; dictJson?: unknown; siblingKey?: string | null; sourceText?: string | null; genBatchId?: string | null; attachment?: CardImageAttachment } = {}
+  ctx: { sourceTitle?: string | null; /** D121 §1.3：书籍作者（非空才写入 sourceRef.author） */ sourceAuthor?: string | null; contextRef?: CardRecord["contextRef"]; dictJson?: unknown; siblingKey?: string | null; sourceText?: string | null; genBatchId?: string | null } = {}
 ): Promise<string[]> {
   const expanded = expandClozeDraft(d);
   const siblingKey = siblingKeyFor({
@@ -1884,6 +1976,8 @@ export async function createAcceptedCard(
       cardType: dd.cardType || "qa",
       frontMarkdown: dd.front || "",
       backMarkdown: dd.back || "",
+      // v49.239 / D412：背面原声附件独立列（不混入 back_markdown；旧卡/无附件为 null）
+      backAttachmentMarkdown: dd.backAttachmentMarkdown || null,
       // 同答卡存 []（渲染端约定空=遮全部 ord）；分答拆卡后每张带 [自己的 ord]
       clozeOrds: dd.clozeOrds ?? [],
       occlusionJson: dd.occlusion
@@ -1923,19 +2017,7 @@ export async function createAcceptedCard(
       knowledgePointId: card.knowledgePointId,
       tags: card.tags
     });
-    const attachment = ctx.attachment;
-    if (attachment?.placement === "front") {
-      card.frontMarkdown = [card.frontMarkdown || cloze, attachment.markdown].filter(Boolean).join("\n\n");
-      card.noteText = card.frontMarkdown;
-    } else if (attachment?.placement === "back") {
-      // An image alone would suppress the reviewer's implicit cloze answers.
-      const front = card.frontMarkdown || cloze;
-      const parsed = card.cardType === "cloze" && !card.backMarkdown.trim() ? parseCloze(front) : null;
-      const back = parsed
-        ? formatClozeAnswers(front, parsed.renderDetail(card.clozeOrds.length ? card.clozeOrds : parsed.ords).maskedOrds)
-        : card.backMarkdown;
-      card.backMarkdown = [back, attachment.markdown].filter(Boolean).join("\n\n");
-    }
+    // v49.237 / D409：attachment 已在候选卡生成时预拼进草稿（applyCardAttachment），接受时不再二次追加
     const created = await cardsApi.create(card);
     ids.push(created.id);
     // D276（审计 #56）：lint 问题一次批量写（原逐条 addIssue = N 次 checkpoint）；载荷与顺序原样

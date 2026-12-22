@@ -5,6 +5,7 @@
 // v48.67（D111 §6.8-6 数据通道）：主进程过滤 + 分页取数——全量 cards:listAll 消费退役：
 // 轻量行集（meta/ids）承载排序/预设/页签/锚点闭包/按书 scope，行窗口（cards:getWindow）按需取全行，
 // 含查询条件的查询由主进程求值（cards:queryIds，求值引擎与渲染层同一份 cardQuery 单源产物）。
+import VocabSpeakButton from "./media/VocabSpeakButton";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isImeComposing } from "../lib/ime";
 import ReadMarkdown from "./editor/ReadMarkdown";
@@ -12,14 +13,16 @@ import MarkdownEditor from "./editor/MarkdownEditor";
 import EditableField from "./editor/EditableField";
 import { ClozeDraftEditor } from "./editor/CardFields";
 import { parseCloze, formatClozeAnswers, cardsApi, hasSourceAnchor, type CardRecord, type CardIssueRecord, type CardGenInfo, type TodayQueue, type BrowserMetaRow } from "../lib/cards";
-import { playVocabAudio } from "../lib/dictClient";
+import { hasAudioToken, backAttachmentAudio } from "../lib/media/audioToken";
+import { mediaPreviewText } from "../lib/media/mediaSegments";
+import AudioChip from "./media/AudioChip";
 import { eventBus } from "../lib/eventbus";
 import DisambiguateModal from "./DisambiguateModal";
 import RegenCardsModal from "./RegenCardsModal";
 import Dropdown from "./Dropdown";
 import OcclusionShapes from "./OcclusionShapes";
 import ImageLightbox from "./ImageLightbox";
-import { IconVolume, IconChevronDown } from "./icons";
+import { IconChevronDown } from "./icons";
 import { useDialogA11y } from "../lib/dialogA11y";
 import { useOverlayBackdrop } from "../lib/overlayDismiss";
 // v48.61（D103）：血缘树纯函数（D87 邻接表口径 + D85 聚合计数，复用零新写路径）
@@ -112,9 +115,8 @@ function dueText(c: CardRecord): string {
 // 浏览列表显示完整原文（挖空内容可见，Anki 浏览器同语义）；图片挖空带标记前缀
 function frontPreview(c: CardRecord): string {
   const text = c.frontMarkdown || c.noteText;
-  if (c.cardType === "imageOcclusion") return t("[图片遮挡] {text}", { text });
-  if (c.cardType === "cloze") return parseCloze(text).render(null);
-  return text;
+  if (c.cardType === "imageOcclusion") return t("[图片遮挡] {text}", { text: mediaPreviewText(text) });
+  return mediaPreviewText(c.cardType === "cloze" ? parseCloze(text).render(null) : text);
 }
 
 // 来源展示：书名可能自带《》（导入时保留原书名），已带则不再包一层
@@ -1548,7 +1550,7 @@ export default function CardBrowser({
                 </span>
                 <span className="mono">P{c.priority}</span>
               </div>
-              <div className="queue-row-text">{c.frontMarkdown || c.noteText}</div>
+              <div className="queue-row-text">{mediaPreviewText(c.frontMarkdown || c.noteText)}</div>
               <div className="queue-actions">
                 <button
                   className="btn btn-primary btn-sm"
@@ -1676,7 +1678,7 @@ export default function CardBrowser({
                   onChange={() => togglePick("extract", e.id)}
                 />
               </span>
-              <span className="cb-front">{(e.contentMarkdown || "").slice(0, 90)}</span>
+              <span className="cb-front">{mediaPreviewText(e.contentMarkdown).slice(0, 90)}</span>
               <span>{T(extractStatusLabel(e.status))}</span>
               <span className="cb-num mono">
                 {e.priority}
@@ -2000,8 +2002,8 @@ export function ExtractDetail({
         </button>
       </div>
       <div className="cb-detail-body" ref={bodyRef}>
-        {/* 多段摘录＝各段 \n\n 拼接（D61/D78 落库形态），whitespace 保留原文换行 */}
-        <div className="extract-detail-content">{extract.contentMarkdown}</div>
+        {/* 多段摘录＝各段 \n\n 拼接（D61/D78 落库形态）；D419：走统一读态渲染，发音按钮可点、换行保留 */}
+        <div className="extract-detail-content"><ReadMarkdown text={extract.contentMarkdown || ""} /></div>
 
           <dl className="cb-meta">
             {meta.map(([k, v]) => (
@@ -2217,7 +2219,7 @@ function CardDetail({
   }
 
   async function handleDelete() {
-    if (!window.confirm(`${T("确定删除这张卡片？")}\n\n${card.frontMarkdown || card.noteText}`)) return;
+    if (!window.confirm(`${T("确定删除这张卡片？")}\n\n${mediaPreviewText(card.frontMarkdown || card.noteText)}`)) return;
     await cardsApi.remove(card.id);
     eventBus.emit("cards/changed");
     onClose();
@@ -2620,17 +2622,16 @@ export function CardFace({
   // 存量无 kind 卡按 front 前缀「发音：」判定）。stopPropagation 防触发翻面。
   const dj = card.dictJson;
   const isListeningVocab = !!dj && (dj.kind ? dj.kind === "listening" : frontText.startsWith("发音："));
-  const speakBtn = dj ? (
-    <button
-      className="vocab-speak-btn"
-      title={T("播放发音")}
-      onClick={(e) => {
-        e.stopPropagation();
-        void playVocabAudio(dj);
-      }}
-    >
-      <IconVolume />
-    </button>
+  // v49.237 / D409：卡面已含内联音频令牌时不再渲染旁路 vocab-speak-btn（避免两个按钮）；存量无令牌卡保持旧按钮
+  const hasInlineAudio = hasAudioToken(frontText) || hasAudioToken(card.backMarkdown || "");
+  const speakBtn = dj && !hasInlineAudio ? <VocabSpeakButton dict={dj} /> : null;
+  // v49.239 / D412：背面原声附件（独立列）——正面不显示；翻面后在背面正文底部渲染紧凑「原声」按钮，
+  // 点击重听朗读选区保留下来的完整原始语音（固定短标签，长选区不铺全文；旧卡该列为空 → 不渲染）。
+  const attachAudio = backAttachmentAudio(card.backAttachmentMarkdown || "");
+  const attachFooter = attachAudio ? (
+    <div className="review-back-attachment" data-testid="review-back-attachment">
+      <AudioChip href={attachAudio.href} title={attachAudio.title} label={T("原声")} sourceLabel={attachAudio.label.replace(/\\([\\[\]])/g, "$1")} />
+    </div>
   ) : null;
 
   // 图片挖空卡（v16 展示规范）：正面 = 原图 + 主题色遮挡块（考察区域 accent 色、其余区域 ink 色）；
@@ -2648,7 +2649,7 @@ export function CardFace({
           <img src={card.occlusionJson.assetPath} alt="" className="occlusion-img" />
           <OcclusionShapes occlusion={card.occlusionJson} cardOrd={card.cardOrd} hidden={false} />
         </div>
-        {hasFrontText && <div className="review-front-text">{card.frontMarkdown}</div>}
+        {hasFrontText && <div className="review-front-text">{md(card.frontMarkdown || "")}</div>}
         {/* R8（D98/v48.57）：复习页翻面只走底栏「显示答案」（onReveal 不传＝卡面无按钮——
         此前渲染出无 onClick 的死按钮）；onReveal 在场的调用方（若有）仍显示 */}
         {!showBack && onReveal && (
@@ -2664,7 +2665,7 @@ export function CardFace({
             {onEdit ? (
               <EditableField value={card.frontMarkdown} required onCommit={(t) => onEdit({ frontMarkdown: t, noteText: t })} renderEditor={editMd} />
             ) : (
-              card.frontMarkdown
+              md(card.frontMarkdown || "")
             )}
           </div>
         )}
@@ -2672,8 +2673,9 @@ export function CardFace({
           {onEdit ? (
             <EditableField value={card.backMarkdown} onCommit={(t) => onEdit({ backMarkdown: t })} renderEditor={editMd} />
           ) : (
-            card.backMarkdown
+            md(card.backMarkdown || "")
           )}
+          {attachFooter}
         </div>
       </>
     );
@@ -2724,10 +2726,11 @@ export function CardFace({
           {onEdit ? (
             <EditableField value={clozeAnswer} onCommit={(t) => onEdit({ backMarkdown: t })} renderEditor={editMd} />
           ) : (
-            clozeAnswer.includes("](bookasset://") ? md(clozeAnswer) : clozeAnswer
+            clozeAnswer.includes("](bookasset://") || hasAudioToken(clozeAnswer) ? md(clozeAnswer) : clozeAnswer
           )}
           {/* v32（M7）：单词挖空卡（非听音）发音按钮入答案字段 */}
           {dj && !isListeningVocab && speakBtn}
+          {attachFooter}
         </div>
       </>
     );
@@ -2765,6 +2768,7 @@ export function CardFace({
         )}
         {/* v32（M7）：其余单词卡（中→外/外→中/挖空）发音按钮入答案字段 */}
         {dj && !isListeningVocab && speakBtn}
+        {attachFooter}
       </div>
     </>
   );
@@ -2858,8 +2862,8 @@ export function LeechWizard({ card: cardProp, onClose, onDone }: { card: CardRec
           </div>
 
           <div className="queue-row mb-4">
-            <div className="queue-row-text">{card.frontMarkdown || card.noteText}</div>
-            <div className="queue-row-text review-back">{card.backMarkdown}</div>
+            <div className="queue-row-text">{mediaPreviewText(card.frontMarkdown || card.noteText)}</div>
+            <div className="queue-row-text review-back">{mediaPreviewText(card.backMarkdown)}</div>
           </div>
 
           {/* D121 §3.1：辨析（选另一张卡并排对照，可 AI 诊断、就地修正、归档或生成对比卡） */}

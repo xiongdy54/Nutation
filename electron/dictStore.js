@@ -466,9 +466,119 @@ function parseDsl(text) {
   return out;
 }
 
+// ---------- v49.237 / D410：在线词典音频固化（主进程下载 → assets） ----------
+const DICT_AUDIO_MAX_BYTES = 10 * 1024 * 1024;
+const DICT_AUDIO_CACHE = new Map();
+
+/** 仅允许在线词典自身媒体源（HTTPS；禁止回环 / 私网 / file: 等本地协议；不跟随跨主机重定向） */
+function isAllowedDictAudioUrl(raw) {
+  let u;
+  try {
+    u = new URL(String(raw || ""));
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "https:") return false;
+  const host = u.hostname.toLowerCase();
+  return host === "api.dictionaryapi.dev" || host.endsWith(".dictionaryapi.dev");
+}
+
+function audioExtFor(url, contentType) {
+  try {
+    const p = new URL(url).pathname.toLowerCase();
+    const m = /\.(mp3|wav|ogg|m4a)$/.exec(p);
+    if (m) return m[1];
+  } catch { /* 忽略 */ }
+  const ct = String(contentType || "").toLowerCase();
+  if (ct.includes("mpeg") || ct.includes("mp3")) return "mp3";
+  if (ct.includes("wav")) return "wav";
+  if (ct.includes("ogg")) return "ogg";
+  if (ct.includes("mp4") || ct.includes("m4a")) return "m4a";
+  return "mp3";
+}
+
+async function readBoundedBody(res, max) {
+  const body = res && res.body;
+  if (body && typeof body.getReader === "function") {
+    const reader = body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const buf = Buffer.from(value);
+      total += buf.length;
+      if (total > max) {
+        try { await reader.cancel(); } catch { /* 忽略 */ }
+        return null;
+      }
+      chunks.push(buf);
+    }
+    return Buffer.concat(chunks);
+  }
+  if (res && typeof res.arrayBuffer === "function") {
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength > max) return null;
+    return Buffer.from(ab);
+  }
+  return null;
+}
+
+/**
+ * 下载在线词典真人发音并固化进本地资产（`kind="dict-audio"`，文件名前缀 `dict-`）。
+ * 校验：URL 仅 HTTPS 词典媒体源、重定向禁止（redirect:"manual"）、Content-Type 必须 audio/*、≤10MB。
+ * 成功返回 `{ assetPath }`；失败返回 `{ error }`（调用方保留 nuispeak: 虚拟令牌降级）。
+ */
+async function fetchAudio(input, createAsset, opts = {}) {
+  const url = String((input && input.url) || "");
+  const ownerKey = String((input && input.ownerKey) || "");
+  if (!ownerKey) return { error: "缺少资产归属" };
+  if (!isAllowedDictAudioUrl(url)) return { error: "不允许的词典音频地址" };
+  const cacheKey = `${ownerKey}|${url}`;
+  const hit = DICT_AUDIO_CACHE.get(cacheKey);
+  if (hit) return { assetPath: hit };
+  const doFetch = typeof opts.fetchImpl === "function" ? opts.fetchImpl : (u, init) => net.fetch(u, init);
+  const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 15000;
+  const maxBytes = Number(opts.maxBytes) > 0 ? Number(opts.maxBytes) : DICT_AUDIO_MAX_BYTES;
+  try {
+    const res = await doFetch(url, {
+      redirect: "manual",
+      credentials: "omit",
+      headers: { "User-Agent": UA, Accept: "audio/*" },
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!res) return { error: "下载失败（无响应）" };
+    if (res.status >= 300 && res.status < 400) return { error: "词典音频重定向被拒绝" };
+    if (!res.ok) return { error: `下载失败（HTTP ${res.status}）` };
+    const type = String((res.headers && res.headers.get && res.headers.get("content-type")) || "").toLowerCase();
+    if (!/^audio\//.test(type)) return { error: "词典音频响应不是音频类型" };
+    const declared = Number((res.headers && res.headers.get && res.headers.get("content-length")) || 0);
+    if (declared > maxBytes) return { error: "音频超过 10MB" };
+    const buf = await readBoundedBody(res, maxBytes);
+    if (!buf || !buf.length) return { error: "音频为空或超过 10MB" };
+    const ext = audioExtFor(url, type);
+    const asset = createAsset(ownerKey, "dict-audio", ext, buf);
+    if (asset && asset.assetPath) {
+      if (DICT_AUDIO_CACHE.size >= 200) DICT_AUDIO_CACHE.delete(DICT_AUDIO_CACHE.keys().next().value);
+      DICT_AUDIO_CACHE.set(cacheKey, asset.assetPath);
+      return { assetPath: asset.assetPath };
+    }
+    return { error: "资产写入失败" };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+function clearAudioCache() {
+  DICT_AUDIO_CACHE.clear();
+}
+
 module.exports = {
   lookupOnline,
   lookupFreeDictionary,
+  fetchAudio,
+  isAllowedDictAudioUrl,
+  clearAudioCache,
   splitCsvLine,
   csvLogicalLines,
   parseEcdictCsv,

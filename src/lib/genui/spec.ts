@@ -3,6 +3,26 @@
 // 设计取舍：围栏协议复用既有 Markdown 流式管线（mermaid 同款），零新 IPC、零新传输；
 // 组件 props 刻意扁平、字段少——弱模型也能稳定产出。
 // 纯函数模块：禁 window/IPC/React 依赖（node 单测直跑）。
+// v49.237 / D409：speech 的 Markdown 等价物保留内联音频令牌（[🔊 word](nuispeak:…)），不再丢音频；v49.240 / D413 退役 pronounce。
+import { buildAudioMarkdown, buildNuispeakHref } from "../media/audioToken";
+
+/** 组件内语言码 → BCP-47（en/ja/zh/ko 补默认地区；其余合法标签原样；缺省按文字猜） */
+function audioLangTag(lang: string | undefined, text: string): string {
+  const raw = String(lang ?? "").trim();
+  const MAP: Record<string, string> = { en: "en-US", ja: "ja-JP", zh: "zh-CN", ko: "ko-KR", fr: "fr-FR", de: "de-DE", es: "es-ES", ru: "ru-RU", it: "it-IT", vi: "vi-VN", pt: "pt-BR" };
+  if (MAP[raw.toLowerCase()]) return MAP[raw.toLowerCase()];
+  if (/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(raw)) return raw;
+  const t = String(text ?? "");
+  if (/[\u3040-\u30ff]/.test(t)) return "ja-JP";
+  if (/[\uac00-\ud7af]/.test(t)) return "ko-KR";
+  if (/[\u4e00-\u9fff]/.test(t)) return "zh-CN";
+  return "en-US";
+}
+
+/** 发音 / 朗读项的 nuispeak: URI（无文本返回 null） */
+function pronounceNuispeak(text: string, lang?: string, accent?: string): string | null {
+  return buildNuispeakHref(audioLangTag(lang, text), text, accent);
+}
 
 export const NUI_FENCE_LANG = "nui";
 
@@ -96,18 +116,33 @@ export interface QuizBlock {
   explain?: string;
 }
 
-export interface PronounceItem {
-  text: string;
-  /** BCP-47 语言码（sv / de / fr / ja …）；缺省由朗读侧按文字猜 */
-  lang?: string;
-  /** 国际音标（不含两侧斜线） */
-  ipa?: string;
-  meaning?: string;
-}
-export interface PronounceBlock {
-  type: "pronounce";
+/** D392：朗读块——制卡时附在卡面上的发音（src 为固化后的 bookasset:// 音频；缺省时按 text 现场合成） */
+export interface SpeechBlock {
+  type: "speech";
   title?: string;
-  items: PronounceItem[];
+  items: { text: string; lang?: string; accent?: string; src?: string }[];
+}
+
+/** v49.238 / D411：朗读项 → 内联音频令牌 Markdown（单一实现：SpeechStudio 制卡与 blockToMarkdown 共用）。
+ *  有固化 src 时 title 写回来源 nuispeak:（文件缺失降级朗读）；无 src 时用虚拟 nuispeak: 令牌。 */
+export function speechItemAudioMarkdown(item: SpeechBlock["items"][number]): string | null {
+  const np = pronounceNuispeak(item.text, item.lang, item.accent);
+  const href = item.src || np;
+  if (!href) return null;
+  const title = item.src && np ? np : undefined;
+  return buildAudioMarkdown(item.text, href, title);
+}
+
+/** v49.238 / D411：nui 音频块（v49.240 / D413 起仅 speech）→ 编辑态可播放芯片条目（与读态播放语义同源）。 */
+export function audioBlockItems(block: UIBlock): { label: string; href: string; title?: string }[] {
+  if (block.type === "speech") {
+    return block.items.flatMap((i) => {
+      const np = pronounceNuispeak(i.text, i.lang, i.accent);
+      const href = i.src || np;
+      return href ? [{ label: i.text, href, title: i.src && np ? np : undefined }] : [];
+    });
+  }
+  return [];
 }
 export interface GlossaryBlock {
   type: "glossary";
@@ -145,6 +180,36 @@ export interface BreakdownBlock {
   parts: { text: string; role: string; note?: string }[];
 }
 
+/** v49.250 / D423：语句拆解的条目类型——词语 / 搭配 / 句型 */
+export type ParseKind = "word" | "phrase" | "pattern";
+export const PARSE_KINDS: readonly ParseKind[] = ["word", "phrase", "pattern"];
+export const PARSE_KIND_LABEL: Record<ParseKind, string> = { word: "词语", phrase: "搭配", pattern: "句型" };
+export interface ParseItem {
+  kind: ParseKind;
+  /** 原句中的实际片段（逐字；不连续结构用 … 连接） */
+  text: string;
+  /** 词典形 / 句型写法（如「〜そうだ」）；与 text 相同时省略 */
+  form?: string;
+  reading?: string;
+  pos?: string;
+  meaning: string;
+  /** 接续 / 结构规则（句型） */
+  rule?: string;
+  /** 变形过程（する → し + 始める → し始める） */
+  steps?: string[];
+  /** 易错提醒：只展示，不进基础卡 */
+  warn?: string;
+}
+/** v49.250 / D423：外语语句拆解（设计 docs/design/SENTENCE-PARSE-D423.md） */
+export interface ParseBlock {
+  type: "parse";
+  title?: string;
+  lang?: string;
+  sentence: string;
+  gloss?: string;
+  items: ParseItem[];
+}
+
 export type UIBlock =
   | FormulaBlock
   | CompareBlock
@@ -153,16 +218,17 @@ export type UIBlock =
   | TimelineBlock
   | TreeBlock
   | QuizBlock
-  | PronounceBlock
   | GlossaryBlock
   | AnalogyBlock
   | ScaleBlock
   | ExamplesBlock
   | BreakdownBlock
+  | ParseBlock
   | HtmlBlock
-  | ImageBlock;
+  | ImageBlock
+  | SpeechBlock;
 export type UIKind = UIBlock["type"];
-export const UI_KINDS: readonly UIKind[] = ["formula", "compare", "chart", "steps", "timeline", "tree", "quiz", "pronounce", "glossary", "analogy", "scale", "examples", "breakdown", "html", "image"];
+export const UI_KINDS: readonly UIKind[] = ["formula", "compare", "chart", "steps", "timeline", "tree", "quiz", "glossary", "analogy", "scale", "examples", "breakdown", "parse", "html", "speech", "image"];
 
 export type ParseResult = { ok: true; block: UIBlock } | { ok: false; error: string };
 
@@ -212,13 +278,115 @@ function parseTreeNode(v: unknown, depth: number): TreeNode | null {
   return { label, note: optStr(x.note, 200), children: kids.length ? kids : undefined };
 }
 
+// ---------- v49.250 / D423：语句拆解的定位与补全 ----------
+/** 朗读与制卡共用的语言标签：组件给的语言码优先，缺省按整句判断（单个汉字词无法分清中日文） */
+export function parseLangTag(block: ParseBlock): string {
+  return audioLangTag(block.lang, block.sentence);
+}
+/** 条目发音地址：读原句中的实际片段 */
+export function parseItemHref(block: ParseBlock, item: ParseItem): string | null {
+  return buildNuispeakHref(parseLangTag(block), item.text.replace(/…+|\.{3,}/g, " "));
+}
+export interface TextRange { start: number; end: number }
+const ALPHABETIC = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}]/u;
+
+/** 折叠为可比较的字符序列（忽略空白 / 大小写 / 全半角），并保留每个字符在原文中的位置 */
+function foldWithMap(s: string): { chars: string[]; from: number[]; to: number[] } {
+  const chars: string[] = [];
+  const from: number[] = [];
+  const to: number[] = [];
+  let at = 0;
+  for (const cp of s) {
+    const end = at + cp.length;
+    for (const c of cp.normalize("NFKC").toLowerCase()) {
+      if (/\s/.test(c)) continue;
+      chars.push(c);
+      from.push(at);
+      to.push(end);
+    }
+    at = end;
+  }
+  return { chars, from, to };
+}
+
+/** 片段在原句中的位置；「…」/「〜」分隔的不连续结构逐段按序定位。任一段找不到 → null。
+ *  拉丁等字母文字优先按词边界命中（避免 in 命中 begin），没有整词命中时才接受词内片段。 */
+export function locatePart(sentence: string, text: string): TextRange[] | null {
+  const hay = foldWithMap(sentence);
+  const segs = String(text ?? "")
+    .split(/…+|\.{3,}|[〜～~]+/)
+    .map((x) => foldWithMap(x).chars)
+    .filter((x) => x.length > 0);
+  if (!segs.length) return null;
+  const out: TextRange[] = [];
+  let begin = 0;
+  for (const seg of segs) {
+    let loose = -1;
+    let hit = -1;
+    for (let i = begin; i + seg.length <= hay.chars.length; i++) {
+      if (!seg.every((c, k) => hay.chars[i + k] === c)) continue;
+      const prev = sentence.slice(0, hay.from[i]).match(/.$/u)?.[0] ?? "";
+      const next = sentence.slice(hay.to[i + seg.length - 1]).match(/^./u)?.[0] ?? "";
+      const cut = (ALPHABETIC.test(seg[0]) && ALPHABETIC.test(prev)) || (ALPHABETIC.test(seg[seg.length - 1]) && ALPHABETIC.test(next));
+      if (!cut) {
+        hit = i;
+        break;
+      }
+      if (loose < 0 && seg.length >= 2) loose = i;
+    }
+    const at = hit >= 0 ? hit : loose;
+    if (at < 0) return null;
+    out.push({ start: hay.from[at], end: hay.to[at + seg.length - 1] });
+    begin = at + seg.length;
+  }
+  return out;
+}
+
+/** 原句按条目边界切段；owners＝覆盖该段的条目下标，范围最小者在前（点击时选最具体的那一项） */
+export function parseSegments(block: ParseBlock): { text: string; owners: number[] }[] {
+  const ranges = block.items.map((i) => locatePart(block.sentence, i.text) ?? []);
+  const size = ranges.map((r) => r.reduce((n, x) => n + x.end - x.start, 0));
+  const cuts = new Set<number>([0, block.sentence.length]);
+  for (const r of ranges.flat()) cuts.add(r.start).add(r.end);
+  const points = [...cuts].sort((a, b) => a - b);
+  return points.slice(0, -1).map((start, k) => {
+    const end = points[k + 1];
+    const owners = ranges
+      .map((r, i) => (r.some((x) => x.start <= start && x.end >= end) ? i : -1))
+      .filter((i) => i >= 0)
+      .sort((a, b) => size[a] - size[b]);
+    return { text: block.sentence.slice(start, end), owners };
+  });
+}
+
+/** 未写完的 parse 组件（流式中途 / 输出被截断）：保留已写完的条目，补齐括号；一条都没写完 → null */
+function salvageParse(source: string): unknown {
+  if (!/"type"\s*:\s*"parse"/.test(source) || !/"items"\s*:\s*\[/.test(source)) return null;
+  for (let i = source.lastIndexOf("}"), tries = 0; i > 0 && tries < 12; i = source.lastIndexOf("}", i - 1), tries++) {
+    try {
+      return JSON.parse(source.slice(0, i + 1) + "]}");
+    } catch {
+      /* 该 } 在字符串内或位置不对：继续往前找 */
+    }
+  }
+  return null;
+}
+
+function parseKind(v: unknown): ParseKind {
+  const k = String(v ?? "").toLowerCase();
+  if (/pattern|grammar|句型|语法|文型|文法/.test(k)) return "pattern";
+  if (/phrase|colloc|搭配|短语|词组|連語/.test(k)) return "phrase";
+  return "word";
+}
+
 /** 解析 + 校验 + 轻度纠偏（字符串数字转数字、截断超长）。失败给出可读原因 */
 export function parseUIBlock(source: string): ParseResult {
   let raw: unknown;
   try {
     raw = JSON.parse(String(source ?? "").trim());
   } catch {
-    return { ok: false, error: "JSON 不完整或格式错误" };
+    raw = salvageParse(String(source ?? ""));
+    if (!raw) return { ok: false, error: "JSON 不完整或格式错误" };
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "需要一个 JSON 对象" };
   const o = raw as Record<string, unknown>;
@@ -325,21 +493,21 @@ export function parseUIBlock(source: string): ParseResult {
         return { ok: false, error: "quiz.answer 须为有效选项下标" };
       return { ok: true, block: { type: "quiz", title, question, options, answer, explain: optStr(o.explain, 600) } };
     }
-    case "pronounce": {
-      const items = list<PronounceItem>(
+    case "speech": {
+      const items = list<SpeechBlock["items"][number]>(
         o.items,
-        (x, raw) => {
-          const text = typeof raw === "string" ? str(raw, 80) : str(x.text ?? x.word ?? x.term, 80);
+        (x) => {
+          const text = str(x.text, 2000);
           if (!text) return null;
-          const lang = (str(x.lang, 12) ?? "").replace(/[^A-Za-z-]/g, "");
-          const ipa = (str(x.ipa, 80) ?? "").replace(/^[/[]+|[/\]]+$/g, "").trim();
-          // D300：不再收「近似读音 / 谐音」（reading）——用汉字拟音不专业，读音以音标 + 朗读为准；旧数据里的该字段静默忽略
-          return { text, lang: lang || undefined, ipa: ipa || undefined, meaning: optStr(x.meaning, 120) };
+          const lang = (str(x.lang, 12) ?? "").replace(/[^A-Za-z-]/g, "") || undefined;
+          const accent = (str(x.accent, 24) ?? "").replace(/[^A-Za-z0-9-]/g, "") || undefined;
+          const src = str(x.src, 400) ?? "";
+          return { text, lang, accent, src: /^bookasset:\/\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}$/.test(src) ? src : undefined };
         },
-        8
+        12
       );
-      if (!items.length) return { ok: false, error: "pronounce.items 为空" };
-      return { ok: true, block: { type: "pronounce", title, items } };
+      if (!items.length) return { ok: false, error: "speech.items 为空" };
+      return { ok: true, block: { type: "speech", title, items } };
     }
     case "glossary": {
       const terms = list(
@@ -411,6 +579,42 @@ export function parseUIBlock(source: string): ParseResult {
       if (parts.length < 2) return { ok: false, error: "breakdown.parts 须 ≥2 项" };
       return { ok: true, block: { type: "breakdown", title, sentence, parts } };
     }
+    case "parse": {
+      const sentence = str(o.sentence, 600);
+      if (!sentence) return { ok: false, error: "parse 缺少 sentence" };
+      const seen = new Set<string>();
+      const items = list<ParseItem>(
+        o.items,
+        (x) => {
+          const text = str(x.text, 200);
+          const meaning = str(x.meaning, 200);
+          if (!text || !meaning || !locatePart(sentence, text)) return null;
+          const kind = parseKind(x.kind);
+          const form = optStr(x.form, 120);
+          const key = `${kind}|${form ?? text}`;
+          if (seen.has(key)) return null;
+          seen.add(key);
+          const reading = optStr(x.reading, 120);
+          const steps = Array.isArray(x.steps) ? x.steps.map((s) => str(s, 80)).filter((s): s is string => !!s).slice(0, 6) : [];
+          return {
+            kind,
+            text,
+            form: form && form !== text ? form : undefined,
+            // 纯假名词的读音就是词形本身：不重复显示
+            reading: reading && reading !== (form ?? text) ? reading : undefined,
+            pos: optStr(x.pos, 40),
+            meaning,
+            rule: optStr(x.rule, 160),
+            steps: steps.length >= 2 ? steps : undefined,
+            warn: optStr(x.warn, 160)
+          };
+        },
+        10
+      );
+      if (!items.length) return { ok: false, error: "parse.items 没有能在原句中定位的条目" };
+      const lang = (str(o.lang, 12) ?? "").replace(/[^A-Za-z-]/g, "") || undefined;
+      return { ok: true, block: { type: "parse", title, lang, sentence, gloss: optStr(o.gloss, 600), items } };
+    }
     case "html": {
       const html = str(o.html, 30000);
       if (!html) return { ok: false, error: "html 为空" };
@@ -472,8 +676,14 @@ export function blockToMarkdown(b: UIBlock): string {
       const opts = b.options.map((o, i) => `- ${QUIZ_LETTERS[i]}. ${o}${i === b.answer ? " ✓" : ""}`).join("\n");
       return `${head}${b.question}\n\n${opts}${b.explain ? `\n\n解析：${b.explain}` : ""}`;
     }
-    case "pronounce":
-      return `${head}${b.items.map((i) => `- **${i.text}**${i.ipa ? ` /${i.ipa}/` : ""}${i.meaning ? `：${i.meaning}` : ""}`).join("\n")}`;
+    case "speech":
+      // v49.237 / D409 + v49.238 / D411：每项统一经 speechItemAudioMarkdown（与 SpeechStudio 制卡同一实现）
+      return `${head}${b.items
+        .map((i) => {
+          const md = speechItemAudioMarkdown(i);
+          return md ? `- ${md}` : `- ${i.text}`;
+        })
+        .join("\n")}`;
     case "glossary":
       return `${head}${b.terms.map((t) => `- **${t.term}**${t.alias ? `（${t.alias}）` : ""}：${t.def}`).join("\n")}`;
     case "analogy": {
@@ -486,6 +696,17 @@ export function blockToMarkdown(b: UIBlock): string {
       return `${head}${b.items.map((i) => `- ${i.kind === "counter" ? "反例" : "例"}：${i.text}${i.why ? `（${i.why}）` : ""}`).join("\n")}`;
     case "breakdown":
       return `${head}> ${b.sentence.replace(/\n+/g, " ")}\n\n${b.parts.map((p) => `- **${p.role}**：${p.text}${p.note ? ` —— ${p.note}` : ""}`).join("\n")}`;
+    case "parse": {
+      const groups = PARSE_KINDS.map((k) => {
+        const rows = b.items.filter((i) => i.kind === k).map((i) => {
+          const meta = [i.reading, i.pos].filter(Boolean).join(" · ");
+          const extra = [i.rule && `接续：${i.rule}`, i.steps?.join(" → "), i.warn && `注意：${i.warn}`].filter(Boolean).join("；");
+          return `- **${i.form ?? i.text}**${meta ? `（${meta}）` : ""}：${i.meaning}${extra ? `（${extra}）` : ""}`;
+        });
+        return rows.length ? `**${PARSE_KIND_LABEL[k]}**\n\n${rows.join("\n")}` : "";
+      }).filter(Boolean);
+      return `${head}> ${b.sentence.replace(/\n+/g, " ")}\n\n${b.gloss ? `${b.gloss}\n\n` : ""}${groups.join("\n\n")}`;
+    }
     case "html":
       return `${head}\`\`\`html\n${b.html}\n\`\`\``;
     case "image":
@@ -714,9 +935,9 @@ export function parseImageGallery(source: string): ImageBlock[] | null {
 
 // ---------- D300：组件内容落地校验 ----------
 // 根因：提示词里的组件目录给的是「完整可照抄的示范」，弱模型会把示范里的词条原样抄进回答（实机：选中一段与单位毫无关系的
-// 叔本华译文，回答里却出现示范用的 Ångström 发音卡）。提示词侧已改为占位示范，这里再做确定性兜底：
-// 「这个词怎么读 / 这个术语是什么」类组件，词条必须真的出现在本次材料（选区 / 追问 / 回答正文）里，否则不展示。
-// 组件自身的文字不算出处（先剥掉回答里的组件代码块，组件不能自证）。
+// 叔本华译文，回答里却出现示范用的真实词条）。提示词侧已改为占位示范，这里再做确定性兜底：
+// 「这个术语是什么」类组件（v49.240 / D413 起仅 glossary；原 pronounce 分支已随组件退役），词条必须真的出现在
+// 本次材料（选区 / 追问 / 回答正文）里，否则不展示。组件自身的文字不算出处（先剥掉回答里的组件代码块，组件不能自证）。
 
 /** 匹配用归一：兼容分解 → 去变音符 → 小写 → 折叠空白（Ångström ≈ Angstrom，全角 ≈ 半角） */
 function foldForMatch(s: string): string {
@@ -750,6 +971,13 @@ export function groundBlock(block: UIBlock, ground?: string, { groundSource, ima
     return block.subject.trim() ? block : null;
   }
   if (ground === undefined) return block;
+  // D423：原句必须来自选区 / 追问本身（回答正文不算出处，模型不能自证）；忽略空白与标点差异
+  if (block.type === "parse") {
+    if (/〈[^〉\n]{1,40}〉/.test(JSON.stringify(block)) && !/〈/.test(groundSource ?? ground)) return null;
+    const bare = (s: string) => foldForMatch(s).replace(/[\s\p{P}\p{S}]/gu, "");
+    const key = bare(block.sentence);
+    return key && bare(groundSource ?? ground).includes(key) ? block : null;
+  }
   // 照抄了提示词示范的占位（〈…〉）——整块不展示
   if (/〈[^〉\n]{1,40}〉/.test(JSON.stringify(block))) return null;
   const g = foldForMatch(ground);
@@ -757,10 +985,6 @@ export function groundBlock(block: UIBlock, ground?: string, { groundSource, ima
     const f = foldForMatch(w ?? "");
     return f.length > 0 && g.includes(f);
   };
-  if (block.type === "pronounce") {
-    const items = block.items.filter((i) => has(i.text));
-    return items.length ? { ...block, items } : null;
-  }
   if (block.type === "glossary") {
     const terms = block.terms.filter((t) => has(t.term) || has(t.alias));
     return terms.length ? { ...block, terms } : null;

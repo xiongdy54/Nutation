@@ -1,0 +1,149 @@
+// v49.250 / D423：语句拆解 → 候选卡（纯函数、不经 AI；设计 docs/design/SENTENCE-PARSE-D423.md 决策 7 / 9）。
+// 基础卡只读取 text / form / reading / pos / meaning / rule；warn 与细讲内容不得出现在卡面上。
+// 卡面固定句式与词典四卡（dict.ts buildVocabDrafts）同口径：中文题面、领域前缀＝语言名。
+import type { CardDraft } from "../cards";
+import { buildVocabCardDrafts, cueName, languageLabel, normalizeWord, type DictionaryEntry } from "../dict";
+import { t } from "../i18n";
+import { buildAudioMarkdown } from "../media/audioToken";
+import { locatePart, parseItemHref, parseLangTag, type ParseBlock, type ParseItem } from "./spec";
+import { contrastable, type ParseDetail } from "./parseDetail";
+
+const formOf = (i: ParseItem) => i.form ?? i.text;
+const baseOf = (tag: string) => tag.toLowerCase().split("-")[0];
+const HAN = /\p{Script=Han}/u;
+
+/** 需要到本地词典核对读音的词形（纯假名日语词不必查） */
+export function lookupForms(block: ParseBlock, items: ParseItem[]): string[] {
+  const ja = baseOf(parseLangTag(block)) === "ja";
+  return [...new Set(items.filter((i) => i.kind === "word" && (!ja || HAN.test(formOf(i)))).map(formOf))];
+}
+
+/** 原句挖空：不连续结构各段同为 c1（一起回忆）。挖空后没有剩余文字可作线索 → null */
+export function clozeSentence(sentence: string, text: string): string | null {
+  const clean = sentence.replace(/[{}]/g, " ");
+  const ranges = locatePart(clean, text);
+  if (!ranges) return null;
+  let out = "";
+  let rest = "";
+  let at = 0;
+  for (const r of ranges) {
+    const between = clean.slice(at, r.start);
+    rest += between;
+    out += `${between}{{c1::${clean.slice(r.start, r.end)}}}`;
+    at = r.end;
+  }
+  rest += clean.slice(at);
+  out += clean.slice(at);
+  return /\p{L}/u.test(rest) ? out : null;
+}
+
+const kana = (x: string) => x.normalize("NFKC").replace(/[\s・.-]/g, "").replace(/[\u30a1-\u30f6]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+
+/** 词典读音优先；词形不一致的命中（词干还原等）不采用 */
+function resolveReading(lang: string, item: ParseItem, hit?: DictionaryEntry | null): { reading: string | null; pronunciation: string | null; warning?: string } {
+  const spelled = lang === "ja" || lang === "zh"; // 读音是假名 / 拼音；其余语言为音标
+  const ai = item.reading?.trim() || null;
+  const same = !!hit && normalizeWord(hit.word) === normalizeWord(formOf(item));
+  const fromDict = same ? (spelled ? hit.reading || hit.pronunciation : hit.pronunciation) || null : null;
+  const value = fromDict ?? ai;
+  const warning = fromDict
+    ? lang === "ja" && ai && kana(ai) !== kana(fromDict) ? t("词典读音为 {dict}，AI 给出 {ai}，请核对", { dict: fromDict, ai }) : undefined
+    : ai && !(lang === "ja" && !HAN.test(formOf(item))) ? t("读音未经词典核对") : undefined;
+  return { reading: spelled ? value : null, pronunciation: spelled ? null : value, warning };
+}
+
+/** 选中的条目 → 候选卡草稿（顺序：按条目，再按卡型） */
+export function buildParseDrafts(block: ParseBlock, items: ParseItem[], opts: { sourceTitle?: string | null; dict?: ReadonlyMap<string, DictionaryEntry> } = {}): CardDraft[] {
+  const lang = baseOf(parseLangTag(block));
+  return items.flatMap((item) => (item.kind === "word" ? wordDrafts(block, item, lang, opts) : usageDrafts(block, item, lang, opts.sourceTitle)));
+}
+
+function wordDrafts(block: ParseBlock, item: ParseItem, lang: string, opts: { sourceTitle?: string | null; dict?: ReadonlyMap<string, DictionaryEntry> }): CardDraft[] {
+  const word = formOf(item);
+  const hit = opts.dict?.get(word);
+  const { reading, pronunciation, warning } = resolveReading(lang, item, hit);
+  const entry: DictionaryEntry = {
+    word,
+    reading,
+    pronunciation,
+    audio: null,
+    definitions: [item.meaning], // 释义只用本句中的意思，不取词典全文
+    source: t("语句拆解"),
+    language: lang,
+    normalizedWord: normalizeWord(word),
+    capabilities: ["definition"]
+  };
+  const drafts = buildVocabCardDrafts(entry, { selectedText: item.text, normalizedWord: entry.normalizedWord, sentence: block.sentence }, { sourceTitle: opts.sourceTitle });
+  const cloze = clozeSentence(block.sentence, item.text);
+  return drafts
+    .filter((d) => d.cardType !== "cloze" || cloze)
+    .map((d) => ({
+      ...d,
+      ...(d.cardType === "cloze" && cloze ? { cloze, front: `${cloze}\n\n（提示：${item.meaning}）` } : {}),
+      ...(warning ? { warnings: [warning] } : {})
+    }));
+}
+
+/** 搭配与句型：同一学习点的几张卡同源（错开日期复习），不同学习点互不影响 */
+function usageDrafts(block: ParseBlock, item: ParseItem, lang: string, sourceTitle?: string | null): CardDraft[] {
+  const form = formOf(item);
+  const pattern = item.kind === "pattern";
+  const label = pattern ? "句型" : "搭配";
+  const href = parseItemHref(block, item);
+  const audio = href ? buildAudioMarkdown("", href) : "";
+  const reading = !pattern && item.reading ? `（${item.reading}）` : "";
+  const head = [`${form}${reading}`, audio].filter(Boolean).join(" ");
+  const base = {
+    contextPrefix: `${languageLabel(lang)}:`,
+    domain: ["8"],
+    example: block.sentence,
+    sourceRef: sourceTitle ? { title: sourceTitle } : null,
+    prioritySuggestion: 50,
+    siblingKey: usageSiblingKey(lang, item),
+    ...(reading ? { warnings: [t("读音未经词典核对")] } : {})
+  };
+  const out: CardDraft[] = [
+    {
+      ...base,
+      cardType: "qa",
+      front: pattern ? `句型：「${form}」表示什么意思？` : `搭配：${form}（请回忆含义）`,
+      back: [audio, item.meaning].filter(Boolean).join(" "),
+      cloze: null
+    },
+    {
+      ...base,
+      cardType: "qa",
+      front: pattern ? `句型：哪个${cueName(lang)}句型表示「${item.meaning}」？` : `搭配：${item.meaning}（请回忆${cueName(lang)}说法）`,
+      back: head,
+      cloze: null
+    }
+  ];
+  const cloze = clozeSentence(block.sentence, item.text);
+  if (cloze) out.push({ ...base, cardType: "cloze", front: `${cloze}\n\n（提示：${item.meaning}）`, back: head, cloze });
+  if (pattern && item.rule) out.push({ ...base, cardType: "qa", front: `句型：「${form}」的接续形式是什么？`, back: item.rule, cloze: null });
+  return out;
+}
+
+export function usageSiblingKey(lang: string, item: ParseItem): string {
+  // 词语的辨析卡与词典四卡同组：键形与主进程 siblingKey.js 的词键一致
+  if (item.kind === "word") return `word:${lang}:${normalizeWord(formOf(item)).toLowerCase()}`;
+  return `lang:${lang}:${item.kind}:${formOf(item).normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase()}`;
+}
+
+/** 细讲 → 辨析卡：一张只考一个差别；只用短字段，note / why / usage 不进卡 */
+export function buildContrastDrafts(block: ParseBlock, item: ParseItem, detail: ParseDetail, opts: { sourceTitle?: string | null } = {}): CardDraft[] {
+  const lang = baseOf(parseLangTag(block));
+  return contrastable(detail).map((x) => ({
+    cardType: "qa",
+    contextPrefix: `${languageLabel(lang)}:`,
+    domain: ["8"],
+    front: `「${x.from}」换成「${x.text}」，意思有什么变化？`,
+    back: `${x.from}：${x.here}\n\n${x.text}：${x.there}`,
+    cloze: null,
+    example: block.sentence,
+    facet: "contrast",
+    sourceRef: opts.sourceTitle ? { title: opts.sourceTitle } : null,
+    prioritySuggestion: 50,
+    siblingKey: usageSiblingKey(lang, item)
+  }));
+}

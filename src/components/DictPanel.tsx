@@ -1,12 +1,16 @@
 // M7 单词弹窗 DictPanel（v32，D31）——阅读辅助优先，非完整词典页。
-// 默认层级：[拼写]→[音标+播放]→[1–2 条释义]→[一键制卡]→来源徽标；其余字段按 popupFields + capabilities 显隐。
+// 默认层级：[拼写]→[音标+播放]→[1–2 条释义]→[候选卡草稿]→来源徽标；其余字段按 popupFields + capabilities 显隐。
 // 异步三态：原文即显→Loading→填充/错误（重试/切本地），在线绝不阻塞阅读器。
-import { useEffect, useState } from "react";
-import type { DictionaryEntry, ReadingContext, VocabKind } from "../lib/dict";
-import { VOCAB_KINDS, VOCAB_KIND_LABEL } from "../lib/dict";
-import { DEFAULT_POPUP_FIELDS, loadVocabKinds, playAudioUrl, saveVocabKinds, speakText } from "../lib/dictClient";
+import { useEffect, useRef, useState } from "react";
+import type { CardDraft } from "../lib/cards";
+import type { DictionaryEntry, ReadingContext, VocabDraft } from "../lib/dict";
+import { buildVocabDrafts, editVocabDraft, vocabDraftToCardDraft } from "../lib/dict";
+import { DEFAULT_POPUP_FIELDS, playEntryAudio, regenerateWordAudio, speakText, ttsLangTag } from "../lib/dictClient";
 import { IconVolume } from "./icons";
+import { RegenGlyph, useRegenerate } from "./media/useRegenerate";
 import { useT } from "../lib/i18n";
+import CardSuggestions from "./genui/CardSuggestions";
+import Dropdown from "./Dropdown";
 
 export interface DictPanelState {
   selectedText: string;
@@ -19,8 +23,8 @@ export interface DictPanelState {
   mode?: string;
 }
 
-// v38（D35）：语言切换 chips（自动 + 常用四语；更多语言走书籍语言属性）
-const DICT_LANG_CHIPS: { value: string; label: string }[] = [
+// v38（D35）：语言切换选项（自动 + 常用四语；更多语言走书籍语言属性）
+const DICT_LANG_OPTIONS: { value: string; label: string }[] = [
   { value: "auto", label: "自动" },
   { value: "en", label: "英语" },
   { value: "ja", label: "日语" },
@@ -40,6 +44,64 @@ const FIELD_LABELS: { key: string; label: string }[] = [
   { key: "etymology", label: "词源" },
 ];
 
+function VocabCardDrafts({
+  entry,
+  reading,
+  onAccept,
+}: {
+  entry: DictionaryEntry;
+  reading: ReadingContext;
+  onAccept: (entry: DictionaryEntry, ctx: ReadingContext, draft: VocabDraft) => Promise<void>;
+}) {
+  const T = useT();
+  const [drafts, setDrafts] = useState<VocabDraft[]>(() => buildVocabDrafts(entry, reading));
+  const [accepted, setAccepted] = useState<Set<number>>(() => new Set());
+  const [error, setError] = useState<string | null>(null);
+  const pending = useRef(new Set<number>());
+
+  async function accept(_draft: CardDraft, index: number, edited?: Partial<CardDraft>) {
+    if (pending.current.has(index) || accepted.has(index)) return;
+    const current = drafts[index];
+    if (!current) return;
+    pending.current.add(index);
+    setError(null);
+    setAccepted((prev) => new Set([...prev, index]));
+    try {
+      await onAccept(entry, reading, edited ? editVocabDraft(current, edited) : current);
+    } catch (err) {
+      setAccepted((prev) => {
+        const next = new Set(prev);
+        next.delete(index);
+        return next;
+      });
+      setError(T("生成失败：{msg}", { msg: err instanceof Error ? err.message : String(err) }));
+    } finally {
+      pending.current.delete(index);
+    }
+  }
+
+  return (
+    <>
+      {error && <div className="ai-error">{error}</div>}
+      <CardSuggestions
+        showLint={false}
+        panel={{
+          kind: "cards",
+          drafts: drafts.map(vocabDraftToCardDraft),
+          accepted,
+          running: false,
+        }}
+        onAccept={accept}
+        onAcceptOcclusion={async () => {}}
+        onEdit={(index, patch) => {
+          setDrafts((prev) => prev.map((draft, i) => (i === index ? editVocabDraft(draft, patch) : draft)));
+        }}
+        onSearchBackground={() => {}}
+      />
+    </>
+  );
+}
+
 export function DictPanel({
   panel,
   reading,
@@ -49,7 +111,7 @@ export function DictPanel({
   onRetry,
   onUseLocal,
   onSelectLanguage,
-  onMakeCards,
+  onAcceptCard,
 }: {
   panel: DictPanelState;
   reading: ReadingContext | null;
@@ -61,7 +123,7 @@ export function DictPanel({
   onUseLocal: () => void;
   /** v38（D35）：语言切换重查（"auto"=清除手动选择） */
   onSelectLanguage: (lang: string) => void;
-  onMakeCards: (entry: DictionaryEntry, ctx: ReadingContext, kinds: VocabKind[]) => void;
+  onAcceptCard: (entry: DictionaryEntry, ctx: ReadingContext, draft: VocabDraft) => Promise<void>;
 }) {
   const T = useT();
   const [showAll, setShowAll] = useState(false);
@@ -77,31 +139,33 @@ export function DictPanel({
   }, [panel.error]);
   const fields = { ...DEFAULT_POPUP_FIELDS, ...(popupFields || {}) };
   const entry = panel.entry ?? null;
-  // 单词卡四形式勾选（v32）：按语言记忆——entry 语言变化时读入上次勾选，toggle 即落盘
-  const [kinds, setKinds] = useState<VocabKind[]>(VOCAB_KINDS);
-  useEffect(() => {
-    let cancelled = false;
-    void loadVocabKinds(entry?.language ?? "").then((k) => {
-      if (!cancelled) setKinds(k);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [entry?.language]);
-  function toggleKind(k: VocabKind) {
-    setKinds((prev) => {
-      const next = prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k];
-      void saveVocabKinds(entry?.language ?? "", next);
-      return next;
-    });
-  }
   const caps = new Set(entry?.capabilities ?? []);
   const can = (c: string) => caps.size === 0 || caps.has(c as never);
+  const activeLang = DICT_LANG_OPTIONS.some((option) => option.value === manualLang) ? manualLang || "auto" : "auto";
+  const activeLangLabel = DICT_LANG_OPTIONS.find((option) => option.value === activeLang)?.label ?? "自动";
+  const languageTitle = activeLang === "auto"
+    ? T("自动：按词内/句子/书籍语言识别")
+    : T("以{lang}查词", { lang: T(activeLangLabel) });
+  const languageSelect = (
+    <div className="dict-lang-select" role="group" aria-label={T("查词语言")}>
+      <Dropdown
+        value={activeLang}
+        options={DICT_LANG_OPTIONS.map((option) => ({ value: option.value, label: T(option.label) }))}
+        onChange={onSelectLanguage}
+        title={languageTitle}
+        align="right"
+      />
+    </div>
+  );
 
+  // 「重新生成发音」：有真人录音时点击播放的是录音（不可重新生成），否则重新合成 TTS
+  const regen = useRegenerate(entry ? () => regenerateWordAudio(entry, !!entry.audio) : null);
   const speak = () => {
     if (!entry) return;
-    if (entry.audio) playAudioUrl(entry.audio);
-    else speakText(entry.word);
+    // v49.237 / D410：在线真人音频经主进程固化后播放（渲染层不直连）；无音频 / 固化失败回落 TTS
+    void playEntryAudio(entry).then((played) => {
+      if (!played) speakText(entry.word, ttsLangTag(entry.language));
+    });
   };
 
   return (
@@ -116,23 +180,7 @@ export function DictPanel({
         </button>
       </div>
       <div className="ai-panel-body">
-        <blockquote className="ai-quote">{panel.selectedText}</blockquote>
-        {/* v38（D35）：语言切换 chips——纯汉字串消歧的最终兜底（自动路由错时一键改语言重查） */}
-        <div className="dict-lang-row" role="group" aria-label={T("查词语言")}>
-          {DICT_LANG_CHIPS.map((chip) => {
-            const active = chip.value === "auto" ? !manualLang : manualLang === chip.value;
-            return (
-              <button
-                key={chip.value}
-                className={`dict-lang-chip${active ? " active" : ""}`}
-                title={chip.value === "auto" ? T("自动：按词内/句子/书籍语言识别") : T("以{lang}查词", { lang: T(chip.label) })}
-                onClick={() => onSelectLanguage(chip.value)}
-              >
-                {T(chip.label)}
-              </button>
-            );
-          })}
-        </div>
+        {!entry && <div className="dict-lang-only">{languageSelect}</div>}
         {panel.running && <div className="ai-streaming mono">{T("正在查询…（在线失败可重试或切本地，不阻塞阅读）")}</div>}
         {panel.error && !panel.running && (
           <div className="ai-error">
@@ -154,13 +202,16 @@ export function DictPanel({
         )}
         {entry && (
           <>
-            {fields.spelling && <div className="dict-word">{entry.word}{entry.reading && entry.reading !== entry.word ? `（${entry.reading}）` : ""}</div>}
+            <div className="dict-word-row">
+              {fields.spelling && <div className="dict-word">{entry.word}{entry.reading && entry.reading !== entry.word ? `（${entry.reading}）` : ""}</div>}
+              {languageSelect}
+            </div>
             <div className="dict-pron-row">
               {fields.pronunciation && entry.pronunciation && can("pronunciation") && (
                 <span className="dict-phon mono">{entry.pronunciation}</span>
               )}
-              {fields.audio && can("audio") && (
-                <button className="btn btn-outline btn-sm" title={T("播放发音")} aria-label={T("播放发音")} onClick={speak}><IconVolume /></button>
+              {fields.audio && (
+                <button className={`btn btn-outline btn-sm${regen.className}`} title={regen.title(T("播放发音"))} aria-label={regen.label(T("播放发音"))} {...regen.bind} onClick={speak}><RegenGlyph base={<IconVolume />} armed={regen.armed} busy={regen.busy} /></button>
               )}
             </div>
             {fields.definition && (
@@ -168,6 +219,23 @@ export function DictPanel({
                 {entry.definitions.slice(0, showAll ? 6 : 2).map((d, i) => (
                   <div key={i} className="dict-def">{i + 1}. {d}</div>
                 ))}
+              </div>
+            )}
+            {entry.definitions.length > 2 && (
+              <div className="ai-actions">
+                <button className="btn btn-outline btn-sm" onClick={() => setShowAll((v) => !v)}>
+                  {showAll ? T("收起") : T("展开全部 {n} 条", { n: entry.definitions.length })}
+                </button>
+              </div>
+            )}
+            {reading && (
+              <div className="dict-card-section">
+                <VocabCardDrafts
+                  key={`${entry.source}\u0000${entry.word}\u0000${entry.language}\u0000${reading.selectedText}\u0000${reading.sentence}`}
+                  entry={entry}
+                  reading={reading}
+                  onAccept={onAcceptCard}
+                />
               </div>
             )}
             {fields.partOfSpeech && entry.partOfSpeech?.length && can("partOfSpeech") ? (
@@ -189,34 +257,6 @@ export function DictPanel({
               <div className="dict-meta">{T("原句：")}{reading.sentence}</div>
             )}
             <div className="dict-meta mono">{T("来源：")}{entry.source}{panel.providerId ? `（${panel.providerId}）` : ""}{panel.mode ? ` · ${panel.mode}` : ""}</div>
-            <div className="ai-actions ai-actions-stack mt-2">
-              <div className="dict-meta">{T("单词卡形式（{lang} · 按语言记忆）：", { lang: entry.language || "?" })}</div>
-              <div className="settings-row check-row">
-                {VOCAB_KINDS.map((k) => (
-                  <label key={k} className="check-inline">
-                    <input type="checkbox" checked={kinds.includes(k)} onChange={() => toggleKind(k)} />
-                    {T(VOCAB_KIND_LABEL[k])}
-                  </label>
-                ))}
-              </div>
-              <button
-                className="btn btn-primary btn-sm"
-                disabled={kinds.length === 0}
-                title={kinds.length === 0 ? T("至少勾选一种卡片") : undefined}
-                onClick={() => {
-                  if (!entry || !reading || kinds.length === 0) return;
-                  // 一键制卡：按勾选的快照卡入库（dictJson 随插入一次写入，调用方处理）
-                  onMakeCards(entry, reading, kinds);
-                }}
-              >
-                {kinds.length === 0 ? T("一键制卡（未勾选）") : T("一键制卡（{n} 张）", { n: kinds.length })}
-              </button>
-              {entry.definitions.length > 2 && (
-                <button className="btn btn-outline btn-sm" onClick={() => setShowAll((v) => !v)}>
-                  {showAll ? T("收起") : T("展开全部 {n} 条", { n: entry.definitions.length })}
-                </button>
-              )}
-            </div>
           </>
         )}
         {!entry && !panel.running && !panel.error && (

@@ -8,6 +8,7 @@ import {
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent
 } from "react";
+import { domRangeText } from "../lib/reader/furiganaText";
 import ReadMarkdown from "./editor/ReadMarkdown";
 import "katex/dist/katex.min.css";
 import { isImeComposing } from "../lib/ime";
@@ -490,6 +491,8 @@ export default function Reader({
     y: number;
     text: string;
     spans: ExtractSpan[];
+    /** 单段选区含注音时的 ruby 形式（furigana.ts）；多段不带 */
+    rubyText?: string;
     /** 选区包围盒（视口坐标）——菜单定位的锚点（R22 判据 4：不再用 pointerup 点） */
     rect: ReaderRect;
   } | null>(null);
@@ -531,6 +534,7 @@ export default function Reader({
   const selActions = useSelectionActions({
     selectionText: () => selection?.text ?? null,
     selectionSpans: () => selection?.spans,
+    selectionRuby: () => selection?.rubyText ?? null,
     contextRef: () => enrichedContextRef(),
     sourceContext: () => ({ documentId: contextRef?.documentId, extractId: contextRef?.extractId }),
     labels: { title, sourceTitle, sourceAuthor, section: contextLabel },
@@ -607,7 +611,6 @@ export default function Reader({
     searchAndRetry,
     runFollowUpCards,
     runExploration,
-    acceptVocabCards,
     runLookup,
     setDictManualLangBoth,
     changeAiMode,
@@ -1674,6 +1677,7 @@ export default function Reader({
           y: pos.y,
           text: r.text,
           spans: r.spans,
+          ...(r.spans.length <= 1 && sel.rubyText ? { rubyText: sel.rubyText } : {}),
           // 选区几何（视口坐标）优先；内核未给几何时退化为 pointerup 点（宽高 0）
           rect: geom ? { x: geom.x, y: geom.y, width: geom.width, height: geom.height } : { x: pos.x, y: pos.y, width: 0, height: 0 }
         });
@@ -2112,12 +2116,18 @@ export default function Reader({
     const el = scrollRef.current;
     if (!el) return;
     const sel = window.getSelection();
-    const text = sel?.toString().trim() ?? "";
+    let text = sel?.toString().trim() ?? "";
     if (!sel || !sel.rangeCount || text.length === 0 || !el.contains(sel.anchorNode)) {
       setSelection(null);
       return;
     }
     const range = sel.getRangeAt(0);
+    // 正文含 <ruby> 注音：剔除读音取正文，另存 ruby 形式（furigana.ts）
+    let rubyText: string | undefined;
+    try {
+      const r = domRangeText(range);
+      if (r && r.clean) { text = r.clean; if (r.ruby !== r.clean) rubyText = r.ruby; }
+    } catch { /* 原生 */ }
     const rect = range.getBoundingClientRect();
     const containerRect = el.getBoundingClientRect();
     // 菜单必须留在滚动容器内部：钳制上/下边界，避免浮到顶栏拖动区
@@ -2130,6 +2140,7 @@ export default function Reader({
       text,
       // 粘贴书/摘录的 markdown 分支没有内核（不会走到多段选择），恒为单段
       spans: [{ text }],
+      ...(rubyText ? { rubyText } : {}),
       rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height }
     });
   }

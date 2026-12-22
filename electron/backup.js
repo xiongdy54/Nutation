@@ -368,12 +368,13 @@ async function createBackup(opts = {}) {
     if (fs.existsSync(p.assetsDir)) {
       // 批次 C（D-TEST-18）：已软删书的 item 目录不再进备份（字节仍留在磁盘，回收是显式清理的事）。
       // 只按「一级目录名 = item id」跳过；assets/ 根下散落的历史文件照旧打包，别误删。
-      // 依赖注入照本模块既有模式（opts.dataDir / opts.backupDir / opts.flush()）：
-      // backup.js 不 require db 层，deletedItemIds 由 main.js 的 backupOpts() 塞进来，缺省空集合
-      // → 未传时行为与今天完全一致。
+      // v49.237 / D410：已删书目目录里仍被未删除卡片 / 摘录 / 批注 / 日记引用的文件必须打包（卡片不随删书删，
+      // 恢复后活卡引用的图片 / 音频不能丢）——referencedAssetPaths 由 main.js 的 backupOpts() 注入。
       const deleted = opts.deletedItemIds instanceof Set ? opts.deletedItemIds : new Set(opts.deletedItemIds || []);
+      const referenced = opts.referencedAssetPaths instanceof Set ? opts.referencedAssetPaths : new Set(opts.referencedAssetPaths || []);
       for (const f of walkFiles(p.assetsDir)) {
-        if (deleted.has(String(f.rel).split(/[\\/]/)[0])) continue;
+        const relNorm = String(f.rel).replace(/\\/g, "/");
+        if (deleted.has(relNorm.split("/")[0]) && !referenced.has(relNorm)) continue;
         entries.push({ zipPath: `assets/${f.rel}`, filePath: f.full, compression: isAlreadyCompressed(f.rel) ? "STORE" : "DEFLATE" });
         meta.assetFiles++;
       }

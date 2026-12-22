@@ -6,7 +6,7 @@
 // 关闭（执行任一动作 / Esc / 点击选单外 / 选区坍塌）由宿主 SelectionPanels 监听承接——本组件
 // 保持纯展示 + 三动作回调的可复用形态（§6：坞内实例 + 全局覆盖窗口复用同一视觉规格）。
 // DOM 契约（§10）：.dock-trio + 每钮 data-trio-act="aiCards|copy|quote"。
-import { useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { placePopover, type PopoverRect } from "../lib/popoverPlace";
 import { useT } from "../lib/i18n";
 
@@ -14,6 +14,7 @@ export function DockTrioMenu({
   anchor,
   container,
   text,
+  lead,
   onAiCards,
   onCopy,
   onQuote
@@ -24,6 +25,8 @@ export function DockTrioMenu({
   container?: PopoverRect | null;
   /** 选中文本（三动作共用同一原文；trim 由动作者侧决定） */
   text: string;
+  /** 动作行上方的附加行（v49.250 / D423：选中外语时的发音与读音） */
+  lead?: ReactNode;
   onAiCards: (text: string) => void;
   onCopy: (text: string) => void;
   onQuote: (text: string) => void;
@@ -33,7 +36,8 @@ export function DockTrioMenu({
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    // 先渲染在视口外一帧等测量（SelectionMenu 同一手法），再按实测尺寸算位置
+    // 先渲染在视口外一帧等测量（SelectionMenu 同一手法），再按实测尺寸算位置；附加行异步到达时重算
+    const place = () => {
     const r = placePopover({
       anchor,
       container,
@@ -45,6 +49,11 @@ export function DockTrioMenu({
         ? p
         : { left: r.left, top: r.top, placement: r.placement }
     );
+    };
+    place();
+    const ro = new ResizeObserver(place);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [anchor.x, anchor.y, anchor.width, anchor.height, container?.x, container?.y, container?.width, container?.height]);
   // 点钮不夺走正文选区（SelectionMenu 既有手法）：选区保持在场，动作读取后由宿主关闭选单
   const keepSel = (e: ReactMouseEvent) => e.preventDefault();
@@ -56,6 +65,7 @@ export function DockTrioMenu({
       data-place={pos?.placement ?? "above"}
       style={pos ? { left: pos.left, top: pos.top } : { left: -9999, top: 0 }}
     >
+      {lead}
       <div className="sel-row">
         <button type="button" className="sel-btn" data-trio-act="aiCards" title={T("交给 AI 制卡")} onMouseDown={keepSel} onClick={() => onAiCards(text)}>
           {T("AI 制卡")}

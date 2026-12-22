@@ -968,4 +968,18 @@ async function testConnection() {
   return { ok: acc.length > 0, message: acc.trim().slice(0, 50) || "无响应" };
 }
 
-module.exports = { getAIConfig, setAIConfig, chatStream, testConnection, listModels, detectLocalRuntime, PRESETS, thinkingParams, thinkingFamily };
+// D392：发音服务复用「AI 服务」里同一服务商已保存的 Key（Gemini / OpenAI）——只在主进程内读取，
+// 永不经 IPC 下发渲染层；解不出 / 没存过返回空串（发音侧据此回落系统 TTS）。
+async function getPresetKey(presetId) {
+  const cfg = readConfig();
+  const enc = cfg.keys && typeof cfg.keys[presetId] === "string" ? cfg.keys[presetId] : "";
+  if (enc && (await keyVault.strength()) !== "none") {
+    try {
+      const k = await keyVault.decrypt(enc);
+      if (k) return k;
+    } catch { /* 回落内存 */ }
+  }
+  return sessionKeys.get(presetId) || "";
+}
+
+module.exports = { getAIConfig, setAIConfig, chatStream, testConnection, listModels, detectLocalRuntime, getPresetKey, PRESETS, thinkingParams, thinkingFamily };

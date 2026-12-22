@@ -133,11 +133,42 @@ export const IconCopy = (p: IconProps) => (
 );
 
 /** 播放发音 */
+export const IconStopSquare = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="6" y="6" width="12" height="12" rx="2" />
+  </Svg>
+);
+/** 朗读行内控制：播放（实心三角；16px 下与 IconStop、IconPlus 视觉外框同为约 10px） */
+export const IconPlay = (p: IconProps) => (
+  <Svg {...p} fill="currentColor" stroke="none">
+    <path d="M6 4.5 19 12 6 19.5Z" />
+  </Svg>
+);
+/** 朗读行内控制：停止（实心方块） */
+export const IconStop = (p: IconProps) => (
+  <Svg {...p} fill="currentColor" stroke="none">
+    <rect x="4.5" y="4.5" width="15" height="15" rx="2" />
+  </Svg>
+);
+export const IconPlayList = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3 6h12M3 12h8M3 18h8" />
+    <path d="m15 13 6 3.5-6 3.5z" />
+  </Svg>
+);
 export const IconVolume = (p: IconProps) => (
   <Svg {...p}>
     <path d="M11 5 6 9H2v6h4l5 4V5z" />
     <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
     <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+  </Svg>
+);
+
+/** 重新生成发音（Lucide rotate-cw）：发音按钮右键 / 长按后由喇叭变形而来 */
+export const IconRegenerate = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+    <path d="M21 3v5h-5" />
   </Svg>
 );
 

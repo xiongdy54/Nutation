@@ -6,6 +6,8 @@ import { lintCard, needsAttribution, parseCloze, type CardDraft, type CardQualif
 import { sanitizeDomain } from "../../lib/udc";
 import { IconAlert } from "../icons";
 import { useT } from "../../lib/i18n";
+import ReadMarkdown from "../editor/ReadMarkdown";
+import { MdField } from "../editor/CardFields";
 import KpAttributionChip from "./KpAttributionChip";
 
 // 防 AI 返回字段类型漂移导致渲染崩溃（ruleNotes/warnings 可能是字符串）
@@ -39,15 +41,17 @@ export interface CardSuggestionsData {
 
 export interface CardSuggestionsProps {
   panel: CardSuggestionsData;
+  /** 宿主级预览质检开关；词典等确定性草稿可关闭，其他 AI 草稿默认保持开启 */
+  showLint?: boolean;
   onAccept: (draft: CardDraft, draftIndex: number, edited?: Partial<CardDraft>) => Promise<void>;
   onAcceptOcclusion: (draft: CardDraft, draftIndex: number) => Promise<void>;
   onEdit: (draftIndex: number, patch: Partial<CardDraft>) => void;
-  onSplitReverse: (draftIndex: number) => void;
-  onRejectAll: () => void;
+  onSplitReverse?: (draftIndex: number) => void;
+  onRejectAll?: () => void;
   onSearchBackground: () => void;
 }
 
-export default function CardSuggestions({ panel, onAccept, onAcceptOcclusion, onEdit, onSplitReverse, onRejectAll, onSearchBackground }: CardSuggestionsProps) {
+export default function CardSuggestions({ panel, showLint = true, onAccept, onAcceptOcclusion, onEdit, onSplitReverse, onRejectAll, onSearchBackground }: CardSuggestionsProps) {
   const T = useT();
   const isOcclusion = panel.kind === "occlusion";
   const [qualInput, setQualInput] = useState<Record<number, string>>({});
@@ -84,7 +88,9 @@ export default function CardSuggestions({ panel, onAccept, onAcceptOcclusion, on
             <div key={i} className="ai-draft card-fill ai-draft-accepted">
               <div className="ai-draft-accepted-badge">{T("已加入 FSRS 队列")}</div>
               <div className="ai-draft-front">
-                <div className="ai-draft-text">{String(rawDraft?.front ?? "")}</div>
+                <div className="ai-draft-text">
+                  <ReadMarkdown text={String(rawDraft?.front ?? "")} />
+                </div>
               </div>
             </div>
           );
@@ -103,16 +109,18 @@ export default function CardSuggestions({ panel, onAccept, onAcceptOcclusion, on
         // v29 D26 逐张分流：面板可混排遮挡卡与看图问答卡——按 draft 自身判断
         // 遮挡 draft = imageOcclusion 且带非空 rects；看图问答 draft = imageOcclusion 且 rects 空（挂图无遮挡）
         const dIsOcc = d.cardType === "imageOcclusion" && !!d.occlusion && d.occlusion.rects.length > 0;
-        const issues = lintCard({
-          front: d.front,
-          back: d.back,
-          cardType: d.cardType,
-          occlusion: d.occlusion ? { assetPath: d.occlusion.assetPath, rects: d.occlusion.rects } : null,
-          cloze: d.cloze || null,
-          contextPrefix: d.contextPrefix,
-          sourceRef: d.sourceRef,
-          dateStamp: d.dateStamp
-        });
+        const issues = showLint
+          ? lintCard({
+              front: d.front,
+              back: d.back,
+              cardType: d.cardType,
+              occlusion: d.occlusion ? { assetPath: d.occlusion.assetPath, rects: d.occlusion.rects } : null,
+              cloze: d.cloze || null,
+              contextPrefix: d.contextPrefix,
+              sourceRef: d.sourceRef,
+              dateStamp: d.dateStamp
+            })
+          : [];
         const isEditing = editing === i;
         const editText = editValues[i] ?? {};
         const shownFront = editText.front !== undefined ? editText.front : (d.cardType === "cloze" ? d.cloze || d.front : d.front);
@@ -122,23 +130,24 @@ export default function CardSuggestions({ panel, onAccept, onAcceptOcclusion, on
           <div key={i} className="ai-draft">
             {isEditing ? (
               <>
-                <textarea
-                  className="ta-short mono"
+                {/* v49.237 / D409：草稿内联编辑改用统一 Markdown 编辑器（MdField），读态走 ReadMarkdown */}
+                <MdField
                   value={shownFront}
-                  onChange={(e) =>
-                    setEditValues((v) => ({
-                      ...v,
-                      [i]: { ...v[i], front: e.target.value }
+                  label={T("题面")}
+                  onChange={(v) =>
+                    setEditValues((prev) => ({
+                      ...prev,
+                      [i]: { ...prev[i], front: v }
                     }))
                   }
                 />
-                <textarea
-                  className="ta-short mono"
+                <MdField
                   value={shownBack}
-                  onChange={(e) =>
-                    setEditValues((v) => ({
-                      ...v,
-                      [i]: { ...v[i], back: e.target.value }
+                  label={T("答案")}
+                  onChange={(v) =>
+                    setEditValues((prev) => ({
+                      ...prev,
+                      [i]: { ...prev[i], back: v }
                     }))
                   }
                 />
@@ -188,12 +197,18 @@ export default function CardSuggestions({ panel, onAccept, onAcceptOcclusion, on
                     </span>
                   )}
                   <div className="ai-draft-text">
-                    {d.cardType === "cloze"
-                      ? (d.cloze || "").replace(/\{\{c\d+::(.*?)(?:::(.*?))?\}\}/g, "〔$1〕")
-                      : d.front}
+                    <ReadMarkdown
+                      text={
+                        d.cardType === "cloze"
+                          ? (d.cloze || "").replace(/\{\{c\d+::(.*?)(?:::(.*?))?\}\}/g, "〔$1〕")
+                          : d.front
+                      }
+                    />
                   </div>
                 </div>
-                <div className="ai-draft-back">{d.back}</div>
+                <div className="ai-draft-back">
+                  <ReadMarkdown text={d.back} />
+                </div>
                 {/* v49.138 / D305：知识点归属与侧面（接受卡片即确认归属） */}
                 {d.kpAttribution && (
                   <div className="ai-draft-kp">
@@ -273,7 +288,7 @@ export default function CardSuggestions({ panel, onAccept, onAcceptOcclusion, on
                     <button className="btn btn-primary btn-sm" onClick={() => onAccept(d, i)}>{T("接受")}</button>
                   )}
                   <button className="btn btn-secondary btn-sm" onClick={() => setEditing(i)}>{T("编辑")}</button>
-                  {d.cardType === "qa" && (
+                  {d.cardType === "qa" && onSplitReverse && (
                     <button
                       className="btn btn-secondary btn-sm"
                       title={T("拆为两张互为翻转的独立问答卡（各自有独立 FSRS 调度状态）")}
@@ -288,7 +303,7 @@ export default function CardSuggestions({ panel, onAccept, onAcceptOcclusion, on
           </div>
         );
       })}
-      {(panel.kind === "cards" || isOcclusion) && !panel.running && panel.drafts && panel.drafts.length > 0 && (
+      {(panel.kind === "cards" || isOcclusion) && !panel.running && panel.drafts && panel.drafts.length > 0 && onRejectAll && (
         <div className="ai-actions">
           <button className="btn btn-outline btn-sm" onClick={onRejectAll}>{T("整批拒绝")}</button>
         </div>

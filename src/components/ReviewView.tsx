@@ -5,6 +5,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { fsrsEngine, type Rating } from "../lib/fsrs";
 import { cardsApi, hasSourceAnchor, type CardRecord, type TodayQueue } from "../lib/cards";
 import { playVocabAudio } from "../lib/dictClient";
+import { savedWordAudio } from "../lib/media/cardAudio";
+import { resolveAudioHref } from "../lib/media/audioRedirects";
+import { playAudioToken } from "../lib/media/player";
 import { settingsStore } from "../lib/settings";
 import { eventBus } from "../lib/eventbus";
 import { useCommandActions } from "../lib/useCommands";
@@ -26,7 +29,8 @@ import AnswerJudgeModal from "./AnswerJudgeModal";
 // v48.61（D104）：背面辅助字段区（助记/例子/来源，app.cardFaceExtras 三开关）——与卡详情预览同一组件
 import CardFaceExtrasBlock from "./CardFaceExtras";
 // v48.60（D101/D102）：答案揭示后快捷打标 + 「不再关心」归档
-import TagInput from "./TagInput";
+import ReviewInlineEntry, { type InlineEntryDraft } from "./ReviewInlineEntry";
+import { IconClose } from "./icons";
 import { applyTagDelta, type TagVocabEntry } from "../lib/tags";
 import KpReviewPanel from "./kg/KpReviewPanel";
 import KgContrastOffer from "./kg/KgContrastOffer";
@@ -38,6 +42,7 @@ import { growthApi, readGrowthFeedbackEnabled, type GrowthEventHit, type GrowthF
 import { growthEventText, growthEvidenceLines, growthFoldText, growthTierLabel } from "../lib/growthStrings";
 import GrowthToast from "./GrowthToast";
 import { useT } from "../lib/i18n";
+import { mediaPreviewText } from "../lib/media/mediaSegments";
 // D248（T8）：复习会话/呈现/揭示埋点（评分本身由主进程 tap 记）
 import { track, newUuid7, getTrackConfig, setTrackContext } from "../lib/behavior/track";
 import { createAttention } from "../lib/behavior/attention";
@@ -322,14 +327,15 @@ export default function ReviewView({
   // v48.58（D99）：AI 判答模态（自答交给 AI 与标准答案等价比对；零写库，见 AnswerJudgeModal）
   const [judgeOpen, setJudgeOpen] = useState(false);
   // v48.60（D101）：答案揭示后的快捷打标（meta 行「＋标签」；仅背面出现，正面永不显示标签——防泄题）
+  // v49.249 / D422：标签快捷添加改用统一内联入口 ReviewInlineEntry（草稿由组件内维护，提交时回传）
   const [tagOpen, setTagOpen] = useState(false);
-  const [tagDraft, setTagDraft] = useState<string[]>([]);
+  const [tagQuery, setTagQuery] = useState("");
   const [tagVocab, setTagVocab] = useState<TagVocabEntry[]>([]);
   // 换卡即关（防键盘快捷键换卡后模态显示旧卡）
   useEffect(() => {
     setJudgeOpen(false);
     setTagOpen(false);
-    setTagDraft([]);
+    setTagQuery("");
     setDisamb(null);
   }, [current?.id]);
   // D121 §3.5：拉取当前卡的辨析链接（只读；失败静默）
@@ -424,7 +430,14 @@ export default function ReviewView({
     if (autoSpokenRef.current === key) return;
     autoSpokenRef.current = key;
     void settingsStore.get<boolean>("app", "dictAutoSpeak", true).then((on) => {
-      if (on && current?.dictJson) void playVocabAudio(current.dictJson);
+      if (!on || !current?.dictJson) return;
+      // D420：卡片里已保存的音频优先（不随当前音色变化）；没有保存过或文件缺失才即时合成
+      const { frontMarkdown: front, backMarkdown: back } = current;
+      const saved = savedWordAudio(isListening ? [front, back] : [back, front], dj.word ?? "");
+      if (!saved) return void playVocabAudio(dj);
+      void playAudioToken({ id: `autospeak:${key}:${Date.now()}`, href: resolveAudioHref(saved.href), title: saved.title }).then((r) => {
+        if (r === "missing") void playVocabAudio(dj);
+      });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current?.id, showBack]);
@@ -699,16 +712,26 @@ export default function ReviewView({
   }
 
   // v48.60（D101）：答案揭示后的快捷打标——单卡写入（ids 长度 1），不碰评分时序
-  async function applyQuickTags() {
-    if (!current || tagDraft.length === 0) return;
-    const next = applyTagDelta(current.tags ?? [], tagDraft, []).tags;
+  // v49.249 / D422：草稿由 ReviewInlineEntry 回传；成功后收起并清空查询
+  async function applyQuickTags(drafts: InlineEntryDraft[]) {
+    if (!current || drafts.length === 0) return;
+    const next = applyTagDelta(current.tags ?? [], drafts.map((d) => d.label), []).tags;
     const r = await cardsApi.setTags([{ id: current.id, tags: next }]);
-    if (r?.ok) {
-      setCurrent({ ...current, tags: next });
-      setTagDraft([]);
-      setTagOpen(false);
-      eventBus.emit("cards/changed");
-    }
+    if (!r?.ok) throw new Error(T("操作失败"));
+    setCurrent({ ...current, tags: next });
+    setTagOpen(false);
+    setTagQuery("");
+    eventBus.emit("cards/changed");
+  }
+
+  // v49.249 / D422：已添加标签块悬浮显形的关闭钮——移除该标签并落库（失败保持原状）
+  async function removeQuickTag(tag: string) {
+    if (!current) return;
+    const next = (current.tags ?? []).filter((t) => t !== tag);
+    const r = await cardsApi.setTags([{ id: current.id, tags: next }]);
+    if (!r?.ok) return;
+    setCurrent({ ...current, tags: next });
+    eventBus.emit("cards/changed");
   }
 
   // cardOverride：辨析弹窗改过卡面文字后传入最新整行，避免全行更新用旧文案覆盖编辑
@@ -991,7 +1014,7 @@ export default function ReviewView({
           {deferred.map((c) => (
             <li key={c.id}>
               <span className="deferred-reason mono">{deferReasonText(c.deferReason)}</span>
-              <span className="deferred-front">{(c.frontMarkdown || c.noteText || "").slice(0, 44)}</span>
+              <span className="deferred-front">{mediaPreviewText(c.frontMarkdown || c.noteText).slice(0, 44)}</span>
             </li>
           ))}
         </ul>
@@ -1293,34 +1316,46 @@ export default function ReviewView({
         </div>
         {/* v49.137 / D304：知识点面板（双链形态，设计稿 §11）——翻面前只给名称，翻面后一行定义，K 展开 */}
         <KpReviewPanel cardId={current!.id} showBack={showBack} onLocate={onLocateKp} />
-        {/* v48.60（D101）：答案揭示后的标签区——chips 只读 + 快捷添加（**正面永不显示**，防泄题 R6 同源）；
-            v48.63（D107）：标签功能总开关关闭时整块不渲染 */}
+        {/* v48.60（D101）：答案揭示后的标签区——chips + 快捷添加（**正面永不显示**，防泄题 R6 同源）；
+            v48.63（D107）：标签功能总开关关闭时整块不渲染；
+            v49.249 / D422：已添加块与「＋ 标签」统一内联入口（无描边块、关闭钮悬浮显形、两段式 Enter 保存） */}
         {showBack && tagsEnabled && (
           <div className="review-tags" data-testid="review-tags">
             {(current!.tags ?? []).map((t) => (
-              <span key={t} className="tag-chip tag-chip-static">
-                {t}
-              </span>
-            ))}
-            <button
-              className="bar-btn ghost review-tag-add"
-              data-testid="review-tag-add"
-              title={T("给这张卡加标签（如「错题」），可在卡片浏览器按 tag: 筛选")}
-              onClick={() => {
-                setTagOpen((v) => !v);
-                setTagDraft([]);
-              }}
-            >
-              {T("＋ 标签")}
-            </button>
-            {tagOpen && (
-              <span className="review-tag-editor">
-                <TagInput value={tagDraft} onChange={setTagDraft} suggestions={tagVocab} ariaLabel={T("标签")} placeholder={T("输入标签，回车确认")} />
-                <button className="btn btn-primary btn-sm" data-testid="review-tag-apply" disabled={tagDraft.length === 0} onClick={() => void applyQuickTags()}>
-                  {T("保存")}
+              <span key={t} className="tag-chip tag-chip-static review-tag-chip reveal-scope" data-tag={t}>
+                <span className="inline-chip-label">{t}</span>
+                <button
+                  type="button"
+                  className="inline-chip-x reveal-on-hover"
+                  title={T("点击移除")}
+                  aria-label={`${T("移除")} ${t}`}
+                  onClick={() => void removeQuickTag(t)}
+                >
+                  <IconClose size={16} />
                 </button>
               </span>
-            )}
+            ))}
+            <ReviewInlineEntry
+              kind="tag"
+              open={tagOpen}
+              onOpenChange={(v) => {
+                setTagOpen(v);
+                setTagQuery("");
+              }}
+              query={tagQuery}
+              onQueryChange={setTagQuery}
+              tagVocab={tagVocab}
+              takenLabels={current!.tags ?? []}
+              onSubmit={applyQuickTags}
+              triggerLabel={T("＋ 标签")}
+              triggerTitle={T("给这张卡加标签（如「错题」），可在卡片浏览器按 tag: 筛选")}
+              placeholder={T("输入标签，回车确认")}
+              actionLabel={T("保存")}
+              inputAriaLabel={T("标签")}
+              listboxLabel={T("标签建议")}
+              triggerTestId="review-tag-add"
+              actionTestId="review-tag-apply"
+            />
           </div>
         )}
         {/* v48.61（D104）：背面辅助字段区——助记/例子/来源三块统一受 app.cardFaceExtras 开关控制

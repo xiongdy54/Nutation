@@ -9,11 +9,13 @@
 // 值镜像上报（onFrontChange，宿主只读不回写——无损红线）；ManualFormHandle.setFrontValue 写入外部
 // 文本并聚焦、光标落文末（D144 #5 解释选单「复制」落点）。v49.95（D261）：幽灵层与 Alt+Enter 退役。
 // 表单其余内部状态、载荷、题型页签零改动。
+import { rubySegments } from "../lib/reader/furiganaText";
 import { forwardRef, useImperativeHandle, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { isImeComposing } from "../lib/ime";
 import { cardsApi, needsDateStamp, parseCloze, similaritySearch } from "../lib/cards";
 import { bigramJaccard } from "../lib/disambiguateCore.mjs";
+import { mediaPreviewText } from "../lib/media/mediaSegments";
 import { PRECHECK_K, answerDiffers, clipText, manualPrecheckText, shouldRunPrecheck } from "../lib/disambiguateUi";
 import { UDC_LEAVES, UDC_MAX, UDC_OTHER, udcLabel } from "../lib/udc";
 import { useDialogA11y } from "../lib/dialogA11y";
@@ -159,7 +161,7 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
     onFrontChangeRef.current?.(front);
   }, [front]);
   // 接受后光标落文末（挂在 front 提交后的 layout effect，与 ClozeField pendingCaret 同手法）：
-  // qa/reverse/图片挖空＝ProseMirror（Range 折叠到末尾），填空＝textarea（setSelectionRange）。
+  // qa/reverse/图片挖空＝ProseMirror（Range 折叠到末尾）；填空自 v49.245 / D418 起同为 ProseMirror。
   const fieldsRef = useRef<HTMLDivElement | null>(null);
   const pendingFrontCaret = useRef(false);
   useLayoutEffect(() => {
@@ -352,8 +354,8 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
             <ul className="manual-similar-list">
               {hits.map((h) => (
                 <li key={h.id} className="manual-similar-item" data-testid="manual-similar-item">
-                  <div className="disamb-candidate-q">{clipText(h.front, 80)}</div>
-                  <div className="disamb-candidate-a">{T("答：")}{clipText(h.back, 60) || T("（无）")}</div>
+                  <div className="disamb-candidate-q">{clipText(mediaPreviewText(h.front), 80)}</div>
+                  <div className="disamb-candidate-a">{T("答：")}{clipText(mediaPreviewText(h.back), 60) || T("（无）")}</div>
                   <div className="disamb-candidate-meta">
                     <span>{h.source}</span>
                     <span className="mono">{T("相似 {n}%", { n: Math.round(h.score * 100) })}</span>
@@ -496,7 +498,9 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
 
   return (
     <>
-    {quote && <blockquote className="card-quote card-marked">{quote}</blockquote>}
+    {quote && <blockquote className="card-quote card-marked">{quote.includes("<ruby>")
+      ? rubySegments(quote).map((p, i) => typeof p === "string" ? p : <ruby key={i}>{p.base}<rt>{p.reading}</rt></ruby>)
+      : quote}</blockquote>}
 
         <div className="seg-tabs">
           <button className={mode === "qa" ? "active" : ""} onClick={() => setMode("qa")}>

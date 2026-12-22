@@ -1,3 +1,7 @@
+import { langSpeech, resolveVariant } from "./tts/accents";
+import { playSrc, speak, type RegenerateResult } from "./tts/client";
+import { regenerateAudio } from "./media/regenerate";
+import { isBookassetAudio } from "./media/audioToken";
 // M7 查词客户端（v32，D31）——渲染层唯一查词入口：Manager + Provider 接线 + 设置读取。
 // Provider 数据源：在线经主进程 dict:lookupOnline（net.fetch 代理）；本地经 dict:lookupLocal（SQLite 索引）。
 import {
@@ -29,6 +33,8 @@ declare global {
       removeSource: (id: string) => Promise<boolean>;
       cacheGet: (providerId: string, language: string, word: string) => Promise<{ entry: DictionaryEntry; fetchedAt: number } | null>;
       cacheSet: (providerId: string, language: string, word: string, entry: DictionaryEntry) => Promise<boolean>;
+      /** v49.237 / D410：在线词典音频经主进程下载固化（返回 { assetPath } 或 { error }） */
+      fetchAudio?: (url: string, ownerKey: string) => Promise<{ assetPath?: string; error?: string } | null>;
       pickFile: () => Promise<{ name: string; path: string } | null>;
       importFile: (filePath: string) => Promise<{ id: string; name: string; format: string; count: number } | null>;
       download: (item: { id: string; url: string; mirrorUrl?: string; format: string; name: string; estBytes?: number }) => Promise<{ id: string; count: number; file: string; parsed: boolean }>;
@@ -164,6 +170,8 @@ export interface LookupWordOptions {
   bookLanguage?: string;
   /** 选区所在句；D35 优先级链第三位（句含假名→ja） */
   sentence?: string;
+  /** 选区注音读音（furigana.ts rubyReading） */
+  reading?: string;
 }
 
 export async function lookupWord(rawText: string, opts: LookupWordOptions = {}): Promise<DictLookupResult & { mode: DictSourceMode }> {
@@ -173,6 +181,7 @@ export async function lookupWord(rawText: string, opts: LookupWordOptions = {}):
     languageHint: opts.languageHint,
     bookLanguage: opts.bookLanguage,
     sentence: opts.sentence,
+    reading: opts.reading,
   });
   return { ...result, mode };
 }
@@ -200,19 +209,9 @@ export function buildReadingContext(opts: {
   };
 }
 
-/** 系统 TTS 朗读（AudioProvider 预留槽位的临时承载：接口形状对齐未来 AudioProvider，不写死播放器） */
+/** 云端优先，失败时回退系统语音。 */
 export function speakText(text: string, lang?: string): void {
-  try {
-    const synth = window.speechSynthesis;
-    if (!synth) return;
-    synth.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    if (lang) u.lang = lang;
-    else if (/[\u3040-\u30ff]/.test(text)) u.lang = "ja-JP";
-    else if (/[\u4e00-\u9fa5]/.test(text)) u.lang = "zh-CN";
-    else u.lang = "en-US";
-    synth.speak(u);
-  } catch { /* 无 TTS 能力时静默 */ }
+  void speak(text, { lang, kind: "word" });
 }
 
 /** 词典语言码 → TTS BCP-47 标签 */
@@ -221,22 +220,61 @@ export function ttsLangTag(lang: string): string {
     en: "en-US", ja: "ja-JP", zh: "zh-CN", ko: "ko-KR", fr: "fr-FR",
     de: "de-DE", es: "es-ES", ru: "ru-RU", la: "it-IT",
   };
-  return map[(lang || "").toLowerCase()] ?? "en-US";
+  const tag = (lang || "").replace("_", "-");
+  if (langSpeech(tag)) return resolveVariant(tag).locale;
+  return map[tag.toLowerCase()] ?? "en-US";
 }
 
-/** 复习卡单词发音（v32 用户定稿：默认系统 TTS，设置 audioSource="online" 时优先在线真人音频、缺失回落 TTS） */
+/** v49.237 / D410：在线词典音频经主进程下载固化（或直接使用已固化的 bookasset://），渲染层不再直连远程 URL。 */
+async function resolveVocabAudioSrc(audio: string): Promise<string | null> {
+  if (isBookassetAudio(audio)) return audio;
+  const r = await window.dictAPI?.fetchAudio?.(audio, "workbench-assets").catch(() => null);
+  return r && r.assetPath && isBookassetAudio(r.assetPath) ? r.assetPath : null;
+}
+
+/** 播放词条发音（在线真人音频 → 主进程固化后播放）；返回是否已播放 */
+export async function playEntryAudio(d: { word?: string; audio?: string | null; language?: string | null }): Promise<boolean> {
+  if (!d.audio) return false;
+  const src = await resolveVocabAudioSrc(d.audio);
+  if (!src) return false;
+  void playSrc(src);
+  return true;
+}
+
+/** 复习卡单词发音（v32 用户定稿：设置 audioSource="online" 时优先在线真人音频、缺失回落 TTS；
+ *  v49.220 / D392 起 TTS 本身为「云端优先、失败回落系统语音」；v49.237 / D410 起在线音频经主进程固化）。 */
 export async function playVocabAudio(d: { word?: string; audio?: string | null; language?: string | null }): Promise<void> {
   const mode = await settingsStore.get<"tts" | "online">("app", "dictAudioSource", "tts");
   if (mode === "online" && d.audio) {
-    playAudioUrl(d.audio);
-    return;
+    const src = await resolveVocabAudioSrc(d.audio);
+    if (src) {
+      void playSrc(src);
+      return;
+    }
   }
   speakText(d.word ?? "", ttsLangTag(d.language ?? ""));
 }
 
+/**
+ * 「重新生成发音」（单词喇叭）：只针对 TTS 发音——这次点击若会播放词典真人录音（recording＝true），
+ * 如实返回 code="recording"（录音是固定的，不存在重新生成）；否则与 speakText 同一请求参数强制重新合成并播放。
+ */
+export async function regenerateWordAudio(
+  d: { word?: string; language?: string | null },
+  recording: boolean
+): Promise<RegenerateResult> {
+  const word = String(d.word ?? "").trim();
+  if (recording) return { ok: false, code: "recording" };
+  if (!word) return { ok: false, code: "request" };
+  return regenerateAudio({ id: word, source: { text: word, lang: ttsLangTag(d.language ?? ""), kind: "word" } });
+}
+
+/** 播放已落盘音频（bookasset:// / nuitts://）；远程 URL 一律不直连（调用方须先经主进程固化） */
 export function playAudioUrl(url: string): void {
-  try {
-    const a = new Audio(url);
-    void a.play().catch(() => {});
-  } catch { /* 忽略 */ }
+  if (!url) return;
+  if (/^(?:bookasset|nuitts):\/\//.test(url)) {
+    void playSrc(url);
+    return;
+  }
+  if (typeof console !== "undefined") console.warn("[dict] 已阻止渲染层直连远程音频地址（须经主进程固化）");
 }

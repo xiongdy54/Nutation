@@ -1,6 +1,7 @@
 // 选区语义化：从 iframe 内原生 Selection 提取 kernel 契约数据（text + cfi + anchorText）。
 // anchorText = 选区起点附近的原文片段（≤60 字），是 CFI 失效后的文本级兜底锚点（可降级恢复链最后一环）。
 import type { ReaderRect, ReaderSelection } from "../kernel";
+import { domRangeText } from "../furiganaText";
 
 type FoliateView = {
   getCFI(index: number, range?: Range): string;
@@ -26,13 +27,20 @@ export function getSelectionFromContents(
   for (const { doc, index } of contents) {
     const sel = doc.defaultView?.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) continue;
-    const text = sel.toString();
-    if (!text.trim()) continue;
     const range = sel.getRangeAt(0);
+    // 含 <ruby> 的选区：剔除 rt/rp 取正文，另给 ruby 形式（furigana.ts）
+    let text = sel.toString();
+    let rubyText: string | undefined;
+    try {
+      const r = domRangeText(range);
+      if (r && r.clean) { text = r.clean; if (r.ruby !== r.clean) rubyText = r.ruby; }
+    } catch { /* 原生 */ }
+    if (!text.trim()) continue;
     return {
       text,
       cfi: view.getCFI(index, range),
-      anchorText: deriveAnchorText(range)
+      anchorText: deriveAnchorText(range),
+      ...(rubyText ? { rubyText } : {})
     };
   }
   return null;

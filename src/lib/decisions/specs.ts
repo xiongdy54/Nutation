@@ -44,7 +44,7 @@ export const CARD_INTENT_SPEC: DecisionSpec = {
 
 // ---------- presentation：解释回答最适合的呈现组件 ----------
 // 当前只走本地（解释是流式首屏，不为选组件多等一次请求）；将来判断模型 150–250ms 时可放开 backends。
-// 版本：v1 = 第一期六类；v2（D299 第二期）= 增 flow / tree / quiz。
+// 版本：v1 = 第一期六类；v2（D299 第二期）= 增 flow / tree / quiz；v4（v49.240 / D413）= 退役 pronounce（发音由朗读台承接）。
 const RE_COMPARE = /(区别|不同|异同|对比|比较|相比|差异|差别|vs\.?|versus|哪个(更|好)|优缺点|优劣|和.{1,12}有什么(不同|区别)|\bcompare\b|\bdifferences? between\b|\bpros and cons\b)/i;
 const RE_FORMULA = /(\$[^$]+\$|\\(frac|sum|int|sqrt|lim|alpha|beta|theta|cdot)|公式|方程|推导|定理|证明|求导|积分|[a-zA-Z]\s*=\s*[a-zA-Z0-9(])/;
 const RE_STEPS = /(步骤|流程|怎么做|如何(做|操作|实现|配置|安装)|操作方法|过程是|先.{1,20}然后|首先.{1,40}(其次|然后|最后)|step(s)? |\bhow (do|can|to) (i |you |we )?(set ?up|install|configure|make|build|create|do)\b)/i;
@@ -60,20 +60,12 @@ const RE_CONTRAST = /([，,；;]\s*而(?![且已后今言是这那此其它])|�
 const RE_SEQ_MARK = /(首先|其次|然后|接着|随后|最后|第[一二三四五六七八九十]步|阶段|\bfirst(ly)?\b|\bthen\b|\bfinally\b)/gi;
 const RE_CAUSAL_MARK = /(导致|因此|从而|进而|引起|引发|造成|使得|由于|所以|以致|→|\bbecause\b|\btherefore\b|\bleads? to\b|\bresult(s|ed)? in\b)/gi;
 const RE_ENUM = /(包括|包含|分为|分成|可分为|主要有|有以下|由)[^。；\n]{0,80}、[^。；\n]{0,80}、/;
-// 第三轮：尺度（科学计数法 / 尺度单位）、类比（原文在打比方 / 追问要通俗讲）、举例（追问）、外语词（中文材料里的拉丁 / 带变音符 / 假名 / 希腊 / 西里尔词）
+// 第三轮：尺度（科学计数法 / 尺度单位）、类比（原文在打比方 / 追问要通俗讲）、举例（追问）
+// （原「外语词 → 发音 pronounce 组件」信号随 v49.240 / D413 退役，发音改由朗读台承接）
 const RE_SCALE = /(\d\s*[×x✕]\s*10\s*[-−–^]?\s*\d|10\s*\^\s*[-−–]?\d|10[⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+|数量级|放大.{0,6}倍|光年|纳米|微米|皮米|飞秒|纳秒|\bnm\b|μm|Å|orders? of magnitude)/i;
 const RE_ANALOGY = /(好比|就像|就好像|如同|犹如|比作|可以想象|想象(一下|成)|如果把.{1,24}(放大|比作|看作|想象)|\bis like\b|\bimagine\b|\banalog)/i;
 const RE_ANALOGY_Q = /(通俗|大白话|打个比方|类比|比喻|\bELI5\b|\banalogy\b|in simple terms)/i;
 const RE_EXAMPLE_Q = /(举(个|几个|一个)?例|例子|实例|反例|\bexamples?\b)/i;
-const RE_FOREIGN_WORD = /[A-Za-z]*[À-ÖØ-öø-ÿĀ-ž][A-Za-zÀ-ž]*|[A-Za-z]*[a-z][A-Za-z]{3,}|[\u0370-\u03ff]{3,}|[\u0400-\u04ff]{3,}|[\u3040-\u30ff]{2,}/;
-const RE_CJK = /[\u4e00-\u9fff]/g;
-/** 中文为主的材料里夹着外语词（纯外语材料不算——那是整段翻译问题，不是「这个词怎么读」） */
-export function hasForeignWord(text: string): boolean {
-  const t = String(text ?? "");
-  if (!t) return false;
-  const cjk = (t.match(RE_CJK) ?? []).length;
-  return cjk / t.length >= 0.3 && RE_FOREIGN_WORD.test(t);
-}
 const RE_LONG_SENTENCE = /[^。！？!?；;\n]{60,}/;
 const RE_NUMBERS = /\d+(\.\d+)?\s*(%|％|亿|万|千|美元|元|kg|km|ms|s\b|倍)/g;
 
@@ -91,7 +83,6 @@ export const PRESENTATION_OPTIONS: Record<string, string> = {
   scale: "涉及数量级或尺度大小",
   examples: "需要举例或反例",
   glossary: "有多个读者可能不懂的术语",
-  pronounce: "出现外语词或不知道怎么读的词",
   breakdown: "有难读的长句",
   other: "以上都不合适"
 };
@@ -127,7 +118,7 @@ export function localPresentation(text: string, question: string): { kind: strin
 
 export const PRESENTATION_SPEC: DecisionSpec = {
   id: "presentation",
-  version: 3,
+  version: 4,
   primary: "presentation",
   questions: {
     presentation: {
@@ -144,10 +135,10 @@ export const PRESENTATION_SPEC: DecisionSpec = {
   backends: ["local"]
 };
 
-const INJECTABLE = new Set<PresentationKind>(["formula", "compare", "chart", "steps", "timeline", "tree", "quiz", "flow", "analogy", "scale", "examples", "glossary", "pronounce", "breakdown"]);
+const INJECTABLE = new Set<PresentationKind>(["formula", "compare", "chart", "steps", "timeline", "tree", "quiz", "flow", "analogy", "scale", "examples", "glossary", "breakdown"]);
 
-/** 判断结果 → 给完整示例的「优先组件」（至多 3 个）：主判断 + 附加信号（公式 / 外语词；简明解读遇长句加句子拆解）。
- *  其余组件由目录交模型按触发条件自选，这里不必穷举。 */
+/** 判断结果 → 给完整示例的「优先组件」（至多 3 个）：主判断 + 附加信号（公式；简明解读遇长句加句子拆解）。
+ *  其余组件由目录交模型按触发条件自选，这里不必穷举。v49.240 / D413 起不再按外语词注入 pronounce。 */
 export function presentationKinds(answers: DecisionAnswers, text: string, question: string, ste = false): PresentationKind[] {
   const k = String(answers.presentation?.value ?? "prose") as PresentationKind;
   const out: PresentationKind[] = [];
@@ -155,6 +146,5 @@ export function presentationKinds(answers: DecisionAnswers, text: string, questi
   if (INJECTABLE.has(k) && !(ste && STE_BLOCKED_KINDS.has(k))) out.push(k);
   if (ste && RE_LONG_SENTENCE.test(text) && !out.includes("breakdown")) out.push("breakdown");
   if (k !== "formula" && RE_FORMULA.test(`${question}\n${text}`)) out.push("formula");
-  if (hasForeignWord(text) && !out.includes("pronounce")) out.push("pronounce");
   return out.slice(0, 3);
 }

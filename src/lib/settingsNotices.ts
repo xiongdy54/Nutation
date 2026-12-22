@@ -27,6 +27,8 @@ export interface SettingsNoticesInput {
   updateState?: string | null;
   updateVersion?: string | null;
   updateError?: string | null;
+  /** D397：整轮失败的本地化原因码；旧调用方未提供时兼容回落到 updateError */
+  updateReason?: string | null;
   /** backup:list 里最新一份备份的 createdAt；一份备份都没有 → null */
   latestBackupAt?: number | null;
   /**
@@ -43,6 +45,33 @@ export interface SettingsNoticesInput {
     integrityWarning?: boolean;
   } | null;
   now?: number;
+}
+
+export interface SettingsNoticeUpdateSnapshot {
+  revision?: number;
+  state?: string | null;
+  info?: { version?: string } | null;
+  reason?: string | null;
+  error?: string | null;
+}
+
+export interface SettingsNoticeUpdateFields {
+  revision: number;
+  updateState: string | null;
+  updateVersion: string | null;
+  updateReason: string | null;
+}
+
+/** D397：置顶通知只跟随整轮结论；按 revision 取新值，显式 null 清掉旧版本/旧原因。 */
+export function noticeUpdateFields(snapshot: SettingsNoticeUpdateSnapshot, previousRevision = -1): SettingsNoticeUpdateFields | null {
+  const revision = typeof snapshot.revision === "number" && Number.isFinite(snapshot.revision) ? snapshot.revision : 0;
+  if (revision < previousRevision) return null;
+  return {
+    revision,
+    updateState: snapshot.state ?? null,
+    updateVersion: snapshot.info?.version ?? null,
+    updateReason: snapshot.reason ?? snapshot.error ?? null
+  };
 }
 
 const LEVEL_ORDER: Record<SettingsNoticeLevel, number> = { error: 0, warn: 1, info: 2 };
@@ -70,7 +99,11 @@ export function computeSettingsNotices(input: SettingsNoticesInput): SettingsNot
   } else if (input.updateState === "downloaded") {
     out.push({ level: "info", kind: "update-ready", params: { version: input.updateVersion ?? "?" } });
   } else if (input.updateState === "error") {
-    out.push({ level: "error", kind: "update-error", params: { msg: input.updateError ?? "" } });
+    out.push({
+      level: "error",
+      kind: "update-error",
+      params: { reason: input.updateReason ?? input.updateError ?? "" }
+    });
   }
   const lastAuto = input.lastAuto;
   if (lastAuto && lastAuto.ok === false) {

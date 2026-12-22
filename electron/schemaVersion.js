@@ -5,7 +5,7 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
-const SCHEMA_VERSION = 13; // 每新增一个 MIGRATIONS 项就 +1，并与最后一项的 version 相等
+const SCHEMA_VERSION = 14; // 每新增一个 MIGRATIONS 项就 +1，并与最后一项的 version 相等
 
 // C-18a（审计）：due 表达式——只在「JSON 合法且 $.due 是数值」时取出，其余一律为 NULL
 // （NULL = 交给 JS 精确判定，见 db.js 的 TODAY_QUEUE_DUE_SQL 快速路径）。
@@ -315,6 +315,16 @@ const MIGRATIONS = [
         );
         CREATE UNIQUE INDEX IF NOT EXISTS idx_ur_unit ON unit_reads(document_id, unit_anchor);
       `);
+    }
+  },
+  {
+    // v49.239 / D412：卡片背面原声附件独立存储——朗读选区「AI 制卡」的固化原声不再拼进 back_markdown，
+    // 改存本列（可空 TEXT，内联音频令牌 Markdown）。旧卡（附件已烘在背面正文中）保持现状，NULL 不回填。
+    version: 14,
+    name: "cards_back_attachment",
+    up(db) {
+      const cols = db.prepare("PRAGMA table_info(cards)").all().map((c) => c.name);
+      if (!cols.includes("back_attachment_markdown")) db.exec("ALTER TABLE cards ADD COLUMN back_attachment_markdown TEXT");
     }
   }
 ];

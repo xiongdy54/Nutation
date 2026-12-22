@@ -25,12 +25,12 @@ import { DictPanel } from "./DictPanel";
 import { GenUIActionsContext, type GenUIActions } from "./genui/GenUIContext";
 import { useT } from "../lib/i18n";
 import OcclusionEditor from "./editor/OcclusionEditor";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { growTextarea } from "../lib/autoGrow";
 import { cardsApi, type CardDraft, type CardRecord } from "../lib/cards";
 import DisambiguateModal from "./DisambiguateModal";
 import type { TagVocabEntry } from "../lib/tags";
-import type { DictionaryEntry, ReadingContext, VocabKind } from "../lib/dict";
+import type { DictionaryEntry, ReadingContext, VocabDraft } from "../lib/dict";
 import type { SelectionActions } from "../lib/useSelectionActions";
 import {
   WB_TOGGLE_EVENT,
@@ -38,6 +38,8 @@ import {
   setLastWorkbenchOpen,
   type WorkbenchDockPlacement
 } from "../lib/workbenchLayout";
+
+const SelectionSpeech = lazy(() => import("./genui/SelectionSpeech"));
 
 /** 无选区/无面板时的自由材料输入：粘贴或输入一段文字 → AI 解释 / AI 制卡（自由模式与独立窗口的主入口）。
  *  v48.100（D144 #4）：文本受控上提到 SelectionPanels（§6）；
@@ -444,7 +446,7 @@ export default function SelectionPanels({
   // 执行任一动作（三回调内 closeTrio）/ Esc / 点击选单外（mousedown 判 .dock-trio 外）/ 选区坍塌
   // （selectionchange）。收起态内容区不可见无法选中＝天然不触发；选中后把手收起 / 坞收起 →
   // 由下方 effect 一并关闭。监听挂 document（选单为 fixed 浮层，与 SelectionMenu 同域视口坐标）。
-  const [trio, setTrio] = useState<{ anchor: PopoverRect; text: string } | null>(null);
+  const [trio, setTrio] = useState<{ anchor: PopoverRect; text: string; range: Range } | null>(null);
   const closeTrio = () => setTrio(null);
   useEffect(() => {
     const onUp = () => {
@@ -452,12 +454,15 @@ export default function SelectionPanels({
       window.setTimeout(() => {
         const s = window.getSelection();
         if (!s || s.isCollapsed || s.rangeCount === 0) return;
+        const anchor = s.anchorNode instanceof Element ? s.anchorNode : s.anchorNode?.parentElement;
+        if (anchor?.closest("[data-speech-studio]")) return;
         const body = document.querySelector('[data-testid="wb-explain-body"]');
         if (!body || !body.contains(s.anchorNode)) return;
         const text = s.toString();
         if (!text.trim()) return;
-        const rect = s.getRangeAt(0).getBoundingClientRect();
-        setTrio({ anchor: { x: rect.left, y: rect.top, width: rect.width, height: rect.height }, text });
+        const range = s.getRangeAt(0).cloneRange();
+        const rect = range.getBoundingClientRect();
+        setTrio({ anchor: { x: rect.left, y: rect.top, width: rect.width, height: rect.height }, text, range });
       }, 0);
     };
     const onSelChange = () => {
@@ -516,13 +521,8 @@ export default function SelectionPanels({
     closeTrio();
   };
 
-  // D299：生成式 UI 组件动作（AI 解释/追问里的 ```nui 组件「就此制卡」「插入制卡面板」）
-  const genuiActions: GenUIActions = {
-    makeCards: (md) => void sel.runAICards(md, undefined, "auto"),
-    insertToCard: (md) => sel.startManualWith(md),
-    insertImageToCard: async (block, resolved) => {
-      const markdown = await sel.genuiImageMarkdown(block, resolved);
-      // 图片写进题面（不当作引文：引文区按纯文本显示，图片会只剩下署名文字）。
+  const openManualForm = async () => {
+      // 组件 Markdown（图片 / 发音块）写进题面（不当作引文：引文区按纯文本显示，非文本内容会只剩署名或文字）。
       // 表单未挂载时先打开，等挂载后再追加；已打开则保留原引文，避免预填覆盖已编辑的题面。
       const open = !!manualFormRef.current;
       sel.startManualWith(open ? manualQuote ?? "" : "");
@@ -531,16 +531,55 @@ export default function SelectionPanels({
         let tries = 0;
         const tick = () => {
           const form = manualFormRef.current;
-          if (form) {
-            form.appendToFront(markdown);
-            resolve();
-          } else if (++tries > 60) reject(new Error("manual form not ready"));
+          if (form) resolve(); else if (++tries > 60) reject(new Error("manual form not ready"));
           else requestAnimationFrame(tick);
         };
         if (open) tick();
         else requestAnimationFrame(() => requestAnimationFrame(tick));
       });
+  };
+  const appendToManualFront = async (markdown: string) => {
+    await openManualForm();
+    manualFormRef.current?.appendToFront(markdown);
+  };
+  // D299：生成式 UI 组件动作（AI 解释/追问里的 ```nui 组件「就此制卡」「插入制卡面板」）
+  const genuiActions: GenUIActions = {
+    makeCards: (md) => void sel.runAICards(md, undefined, "auto"),
+    insertToCard: (md) => sel.startManualWith(md),
+    saveSpeech: (src) => sel.saveSpeechClip(src),
+    // v49.242 / D415：面板立即打开，音频合成完成后再追加（表单期间被关闭则丢弃）
+    insertSpeechToCard: async (markdown) => {
+      await openManualForm();
+      const md = await markdown;
+      manualFormRef.current?.appendToFront(md);
     },
+    makeCardsWithSpeech: (text, markdown) => {
+      if (explainPanel) sel.archiveExplainToThread();
+      // v49.239 / D412：朗读选区原声＝独立背面附件（候选卡不显示，复习背面底部呈现；不拼进 back）
+      // v49.242 / D415：音频与 AI 生成并行：立即开始制卡，原声就绪后再挂到候选卡上
+      const attachmentPending = markdown.then((md) => (md ? { markdown: md, placement: "back" as const, kind: "audio" as const } : null));
+      void sel.runAICards(text, undefined, "auto", { attachmentPending });
+    },
+    // v49.241 / D414：朗读台「词典四卡」——成功生成候选后再收起解释面板并切到「AI 制卡」页签（失败保留以显示错误）
+    makeVocabCards: async (text, opts) => {
+      await sel.makeVocabCards(text, opts);
+      if (explainPanel) sel.archiveExplainToThread();
+      setCardsTab("aicards");
+    },
+    // v49.250 / D423：语句拆解——本地候选卡与词典四卡走同一候选列表
+    makeParseCards: async (block, items) => {
+      await sel.makeParseCards(block, items);
+      if (explainPanel) sel.archiveExplainToThread();
+      setCardsTab("aicards");
+    },
+    explainPart: (block, item) => sel.explainPart(block, item),
+    makeContrastCards: async (block, item, detail) => {
+      await sel.makeContrastCards(block, item, detail);
+      if (explainPanel) sel.archiveExplainToThread();
+      setCardsTab("aicards");
+    },
+    askAbout: (text) => composerRef.current?.insertQuote(text),
+    insertImageToCard: async (block, resolved) => appendToManualFront(await sel.genuiImageMarkdown(block, resolved)),
     occludeImage: (block, resolved, viewer) => sel.startGenuiOcclusion(block, resolved, viewer),
     makeCardsWithImage: async ({ text, block, resolved, placement }) => {
       const markdown = await sel.genuiImageMarkdown(block, resolved);
@@ -565,7 +604,7 @@ export default function SelectionPanels({
             sel.setDictManualLangBoth(lang === "auto" ? null : lang);
             void sel.runLookup(false, dictPanel.selectedText);
           }}
-          onMakeCards={(entry: DictionaryEntry, ctx: ReadingContext, kinds: VocabKind[]) => void sel.acceptVocabCards(entry, ctx, kinds)}
+          onAcceptCard={(entry: DictionaryEntry, ctx: ReadingContext, draft: VocabDraft) => sel.acceptVocabCard(entry, ctx, draft)}
         />
       )}
       {/* 图片挖空（manualImage 在场＝来自图片聚焦工具条）维持 modal，不入坞（D88/D92 语义不变） */}
@@ -694,7 +733,11 @@ export default function SelectionPanels({
       )}
       {/* D144 #5（§4.4）：解释内容区选区三按钮选单（fixed 浮层，位置随 trio.anchor） */}
       {trio && (
-        <DockTrioMenu anchor={trio.anchor} text={trio.text} onAiCards={trioAICards} onCopy={trioCopy} onQuote={trioQuote} />
+        <DockTrioMenu
+          anchor={trio.anchor}
+          text={trio.text}
+          lead={<Suspense fallback={null}><SelectionSpeech range={trio.range} text={trio.text} source={explainPanel?.text} /></Suspense>}
+          onAiCards={trioAICards} onCopy={trioCopy} onQuote={trioQuote} />
       )}
       {disamb && (
         <DisambiguateModal card={disamb.card} presetOther={disamb.other} origin="manual" onClose={() => setDisamb(null)} />

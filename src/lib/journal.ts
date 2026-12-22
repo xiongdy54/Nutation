@@ -3,6 +3,13 @@
 // 事件（§4.2-1「EventBus 唯一事实通道」），日记页与将来的洞察页订阅它刷新。
 import { eventBus } from "./eventbus";
 import { t } from "./i18n";
+// v49.237 / D409：日记落库前统一固化内联媒体
+import { materializeMedia, mightNeedMaterialize, resolveMediaOwnerKey } from "./media/materialize";
+
+async function materializeJournal(md: string): Promise<string> {
+  if (!mightNeedMaterialize(md)) return md;
+  return (await materializeMedia(md, await resolveMediaOwnerKey([md], null))).markdown;
+}
 
 export interface JournalEntry {
   id: string;
@@ -99,11 +106,11 @@ export const journalApi = {
   },
   async create(contentMarkdown: string, payload: { source?: string; entryDate?: string } = {}) {
     if (!window.journalAPI) return null;
-    return await window.journalAPI.create({ contentMarkdown, ...payload });
+    return await window.journalAPI.create({ contentMarkdown: await materializeJournal(contentMarkdown), ...payload });
   },
   async update(id: string, contentMarkdown: string) {
     if (!window.journalAPI) return null;
-    return await window.journalAPI.update(id, contentMarkdown);
+    return await window.journalAPI.update(id, await materializeJournal(contentMarkdown));
   },
   async remove(id: string) {
     if (!window.journalAPI) return false;
@@ -112,7 +119,7 @@ export const journalApi = {
   /** 发送未发送草稿（与快速记录窗口同一契约） */
   async draftSend(contentMarkdown: string): Promise<JournalEntry | null> {
     if (!window.journalAPI?.draftSend) return null;
-    const res = await window.journalAPI.draftSend(contentMarkdown);
+    const res = await window.journalAPI.draftSend(await materializeJournal(contentMarkdown));
     return res?.entry || null;
   },
   async flush() {

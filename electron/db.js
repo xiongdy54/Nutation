@@ -6,6 +6,7 @@ const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 const annotationRange = require("./annotationRange");
+const assetRefs = require("./assetRefs");
 // C-40a（审计：业务核心与 Node/Electron 解耦）：数据目录不再模块加载期固化——initDb 时注入。
 // 不传 opts.dataDir 时回落 Electron userData（行为与解耦前完全相同）；纯 Node 宿主（如移动端 /
 // tests/core-datadir.test.cjs 的 ELECTRON_RUN_AS_NODE 环境）传入显式目录即可脱离 Electron 运行。
@@ -24,6 +25,7 @@ const {
   CARD_MNEMONIC_PROMPT,
   CARD_CONTRAST_PROMPT,
   CARD_VOCAB_PROMPT,
+  CARD_VOCAB_PROMPT_V1,
   CARD_WORDING_PROMPT,
   CARD_BASIC_PROMPT,
   CARD_LITERATURE_PROMPT,
@@ -73,10 +75,14 @@ const {
   READER_EXPLAIN_STE_PROMPT_V5,
   // v49.164（D334）：v6 原文冻结常量（全新库 v6 行留痕用）；READER_EXPLAIN_STE_PROMPT＝v7 现行文本
   READER_EXPLAIN_STE_PROMPT_V6,
+  // v49.237（D409）：v7 原文冻结常量（全新库 v7 行留痕用）；READER_EXPLAIN_STE_PROMPT＝v8 现行文本
+  READER_EXPLAIN_STE_PROMPT_V7,
   // v48.74（D118）：通用解释模板 v2（追问四式）的 v1 原文冻结常量（READER_EXPLAIN_PROMPT 已在上方导入＝v2 现行文本）
   READER_EXPLAIN_PROMPT_V1,
   // v49.135（D302）：通用解释 v2 原文冻结常量（READER_EXPLAIN_PROMPT＝v3 现行文本）
   READER_EXPLAIN_PROMPT_V2,
+  // v49.237（D409）：v3 原文冻结常量；READER_EXPLAIN_PROMPT＝v4 现行文本（内联发音令牌）
+  READER_EXPLAIN_PROMPT_V3,
   SITUATION_REQUIRED_SCOPES,
   situationRequiredFor,
   // D121 §3.3/§3.4：卡片辨析 scope card-disambiguate v1
@@ -88,6 +94,7 @@ const { journalDateOf, isJournalDate } = require("./journalTime");
 // v41（K2-A，D38）：知识归一纯函数（规范化 / 批次簇键 / 提案幂等指纹）
 const { normalizeKpLabel, kpClusterKeyFor, kpProposalFingerprint, isOpaqueClusterId } = require("./kpNorm");
 const { readSettings, writeSettings } = require("./settingsStore");
+const { effectiveSiblingKey } = require("./siblingKey");
 // v48.22（D58 §6.4.1 E1）：实验推送引擎的本地因子层（纯函数，零 IO）
 const { rankExtracts, rerankFingerprint } = require("./aiNextExtract");
 const {
@@ -444,6 +451,8 @@ async function initDb(opts = {}) {
   if (fileExisted && startVersion < schema.SCHEMA_VERSION) {
     await schema.snapshotBeforeMigration(db, dataDir(), startVersion, schema.SCHEMA_VERSION);
   }
+  // v49.248 / D421：SQL 侧与 mapCardRow 共用同一个同源键推导
+  db.function("effective_sibling_key", { deterministic: true }, effectiveSiblingKey);
   applyStandardPragmas(db); // WAL + synchronous=FULL + busy_timeout（§3.7，WAL 标志持久在库头）
   // C-23：启动 quick_check 已移除（把 D143 对 dictionary.db 的裁决推广到主库——quick_check 要
   // 整读库文件，库越大启动越慢、首屏越晚可交互）；完整性检查改由备份 worker 对快照只读执行、
@@ -1380,6 +1389,74 @@ function createExtractFromPaste(title, markdown) {
   return { ...created, anchorId: anchor.id, documentId: anchor.documentId };
 }
 
+// v49.237 / D410：被未删除的卡片 / 摘录 / 批注 / 日记文本引用的资产（`<itemId>/<file>` 集合）。
+// 删书时被引用的资产行不软删；备份对已删书目目录仍打包这些文件——卡片不随删书删除（既定行为），
+// 恢复后活卡引用的图片 / 音频必须仍在。
+function referencedAssetPaths() {
+  const texts = [];
+  for (const r of queryAll("SELECT front_markdown, back_markdown, back_attachment_markdown, note_text, mnemonic, example, occlusion_json FROM cards WHERE is_deleted = 0")) {
+    texts.push(r.front_markdown, r.back_markdown, r.back_attachment_markdown, r.note_text, r.mnemonic, r.example, r.occlusion_json);
+  }
+  for (const r of queryAll("SELECT content_markdown, comment FROM extracts WHERE is_deleted = 0")) {
+    texts.push(r.content_markdown, r.comment);
+  }
+  try {
+    for (const r of queryAll("SELECT content_markdown FROM journal_entries WHERE is_deleted = 0")) {
+      texts.push(r.content_markdown);
+    }
+  } catch { /* 旧库无 journal_entries（initDb 已补建，防御） */ }
+  return assetRefs.extractRefsFromTexts(texts);
+}
+
+// 「重新生成发音」：把全库对某个固化音频的引用改指新资产（卡片 / 摘录 / 批注 / 日记，与 referencedAssetPaths 同一列清单）。
+// 旧资产不删（可能仍被备份 / 其它设备引用，D410 不做物理回收）；资产按内容寻址去重，同一引用＝同一段错音，故全库一并替换。
+// 精确匹配整个地址（后一字符不得是文件名字符），防止 a.mp3 误伤 a.mp3x 之类前缀相同的地址。
+const ASSET_REF_TEXT_COLUMNS = [
+  { table: "cards", cols: ["front_markdown", "back_markdown", "back_attachment_markdown", "note_text", "mnemonic", "example"] },
+  { table: "extracts", cols: ["content_markdown", "comment"] },
+  { table: "journal_entries", cols: ["content_markdown"] }
+];
+function replaceAssetReference(oldHref, newHref) {
+  const from = String(oldHref || "");
+  const to = String(newHref || "");
+  const valid = (h) => /^bookasset:\/\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}$/.test(h);
+  if (!valid(from) || !valid(to) || from === to) return { cards: 0, extracts: 0, journal: 0 };
+  const re = new RegExp(`${from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9._-])`, "g");
+  const counts = { cards: 0, extracts: 0, journal: 0 };
+  const now = Date.now();
+  withTransaction(() => {
+    for (const { table, cols } of ASSET_REF_TEXT_COLUMNS) {
+      let rows;
+      try {
+        rows = queryAll(
+          `SELECT id, ${cols.join(", ")} FROM ${table} WHERE is_deleted = 0 AND (${cols.map((c) => `instr(${c}, ?) > 0`).join(" OR ")})`,
+          cols.map(() => from)
+        );
+      } catch {
+        continue; // 旧库缺表（journal_entries 由 initDb 补建，防御）
+      }
+      for (const r of rows) {
+        const sets = [];
+        const vals = [];
+        for (const c of cols) {
+          const v = r[c];
+          if (typeof v !== "string" || !v.includes(from)) continue;
+          const next = v.replace(re, to);
+          if (next === v) continue;
+          sets.push(`${c} = ?`);
+          vals.push(next);
+        }
+        if (!sets.length) continue;
+        db.run(`UPDATE ${table} SET ${sets.join(", ")}, updated_at = ? WHERE id = ? AND is_deleted = 0`, [...vals, now, r.id]);
+        if (table === "cards") counts.cards++;
+        else if (table === "extracts") counts.extracts++;
+        else counts.journal++;
+      }
+    }
+  });
+  return counts;
+}
+
 function deleteItem(id) {
   // 批次 E（D-TEST-15 T1 档）：书目不存在或已软删时返回 false（重复删除第二次就是 false）。
   if (!rowExists("library_items", id)) return false;
@@ -1388,7 +1465,12 @@ function deleteItem(id) {
   db.run("UPDATE documents SET is_deleted = 1, updated_at = ? WHERE library_item_id = ?", [now, id]);
   // 批次 C（D-TEST-18）：资产行一并软删。字节保留在盘上（回收是显式清理的事，不在本批），
   // 但备份打包按 item 目录整份带走，标记后 backup.js 才能把它挡在备份外。
-  db.run("UPDATE assets SET is_deleted = 1, updated_at = ? WHERE library_item_id = ?", [now, id]);
+  // v49.237 / D410：被未删除卡片 / 摘录 / 批注 / 日记引用的资产行保持 is_deleted=0（不随删书失效）。
+  const referenced = referencedAssetPaths();
+  for (const row of queryAll("SELECT path FROM assets WHERE library_item_id = ? AND is_deleted = 0", [id])) {
+    if (referenced.has(`${id}/${row.path}`)) continue;
+    db.run("UPDATE assets SET is_deleted = 1, updated_at = ? WHERE library_item_id = ? AND path = ?", [now, id, row.path]);
+  }
   persist();
   return true;
 }
@@ -1427,11 +1509,15 @@ function createAssetForItem(ownerKey, kind, ext, dataBuf) {
   }
   if (!itemId) throw new Error(`找不到归属的书籍条目（${String(ownerKey).slice(0, 12)}…）；请从书架打开对应书籍后重试`);
   const buf = Buffer.isBuffer(dataBuf) ? dataBuf : Buffer.from(dataBuf);
-  if (!buf.length) throw new Error("图片数据为空");
-  if (buf.length > 10 * 1024 * 1024) throw new Error("图片超过 10MB，请压缩后再制卡");
+  // D392：卡片发音（kind="tts-audio"）同走资产表——随备份 / 同步走，内容寻址去重规则不变
+  // v49.237 / D410：音频扩展名增 m4a；文件名前缀按 kind 区分（tts- / dict- / aud- / img-，occl- 不变）
+  const lowExt = String(ext).toLowerCase();
+  const isAudio = ["mp3", "wav", "ogg", "m4a"].includes(lowExt);
+  if (!buf.length) throw new Error(isAudio ? "音频数据为空" : "图片数据为空");
+  if (buf.length > 10 * 1024 * 1024) throw new Error(isAudio ? "音频超过 10MB" : "图片超过 10MB，请压缩后再制卡");
   const dir = path.join(dataDir(), "assets", itemId);
   fs.mkdirSync(dir, { recursive: true });
-  const cleanExt = ["png", "jpg", "jpeg", "gif", "webp"].includes(String(ext).toLowerCase()) ? String(ext).toLowerCase() : "png";
+  const cleanExt = isAudio || ["png", "jpg", "jpeg", "gif", "webp"].includes(lowExt) ? lowExt : "png";
   // C-22：内容寻址去重——同一张图在同一本书里多次挖空制卡，直接复用既有资产行与文件
   //（软删行不复用：软删书的资产视为已退出流通，其回收时机属 D-06 产品决策）。
   const hash = sha256(buf);
@@ -1439,7 +1525,13 @@ function createAssetForItem(ownerKey, kind, ext, dataBuf) {
   if (dup && fs.existsSync(path.join(dir, dup.path))) {
     return { itemId, filename: dup.path, assetPath: `bookasset://${itemId}/${dup.path}` };
   }
-  const filename = `occl-${Date.now()}-${crypto.randomBytes(3).toString("hex")}.${cleanExt}`;
+  const kindStr = String(kind || "image-occlusion");
+  const prefix =
+    kindStr === "image-occlusion" ? "occl"
+      : kindStr === "tts-audio" ? "tts"
+        : kindStr === "dict-audio" ? "dict"
+          : isAudio ? "aud" : "img";
+  const filename = `${prefix}-${Date.now()}-${crypto.randomBytes(3).toString("hex")}.${cleanExt}`;
   // C-22：写 .part 临时文件 → 事务内插库 → 改名。任何一步失败都清理——插库失败=事务回滚+删 .part；
   // rename 失败=行已提交而文件不在 → 先删行再删 .part。不再产生「无行引用的孤儿文件 / 无文件的悬空行」。
   const finalPath = path.join(dir, filename);
@@ -1855,6 +1947,8 @@ function mapCardRow(r) {
     cardOrd: r.card_ord,
     frontMarkdown: r.front_markdown,
     backMarkdown: r.back_markdown,
+    // v49.239 / D412：卡片背面原声附件（独立列；NULL=无附件，旧卡不回填）
+    backAttachmentMarkdown: r.back_attachment_markdown ?? null,
     contextPrefix: r.context_prefix,
     contextRef: j(r.context_ref_json, null, "context_ref_json"),
     mnemonic: r.mnemonic,
@@ -1874,7 +1968,8 @@ function mapCardRow(r) {
     dictJson: j(r.dict_json, null, "dict_json"),
     // v46（M14-UM2，§4.18-10）：记忆溯源（{line, verified}；NULL=未用记忆）
     memoryRefJson: j(r.memory_ref_json, null, "memory_ref_json"),
-    siblingKey: r.sibling_key || null,
+    // v49.248 / D421：有效键（单词卡按词推导，其余＝落库键）
+    siblingKey: effectiveSiblingKey(r.sibling_key, r.dict_json),
     // v48.60（D102，§4.1）：卡片生命周期（active/archived；NULL 视同 active）
     status: r.status || null,
     // v48.22（D58 §6.8-5）：卡片所属书（按书范围会话与浏览分组用；无来源卡为 null）
@@ -1908,10 +2003,10 @@ function insertCard(card) {
   const now = Date.now();
   db.run(
     `INSERT INTO cards (id, user_id, note_text, card_type, cloze_ords, card_ord, front_markdown, back_markdown,
-      context_prefix, context_ref_json, mnemonic, example, source_ref_json, date_stamp, priority, tags_json, domain,
-      knowledge_point_id, occlusion_json, fsrs_json, fsrs_config_id, leech_json, generated_by, gen_batch_id,
-      dict_json, memory_ref_json, sibling_key, created_at, updated_at, sync_version, is_deleted)
-     VALUES (?, 'local-user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
+      back_attachment_markdown, context_prefix, context_ref_json, mnemonic, example, source_ref_json, date_stamp,
+      priority, tags_json, domain, knowledge_point_id, occlusion_json, fsrs_json, fsrs_config_id, leech_json,
+      generated_by, gen_batch_id, dict_json, memory_ref_json, sibling_key, created_at, updated_at, sync_version, is_deleted)
+     VALUES (?, 'local-user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
     [
       id,
       card.noteText || "",
@@ -1920,6 +2015,8 @@ function insertCard(card) {
       card.cardOrd || 0,
       card.frontMarkdown || "",
       card.backMarkdown || "",
+      // v49.239 / D412：背面原声附件（独立列；朗读选区 AI 制卡的固化原声，不混入 back_markdown）
+      card.backAttachmentMarkdown || null,
       card.contextPrefix || null,
       card.contextRef ? JSON.stringify(card.contextRef) : null,
       card.mnemonic || null,
@@ -2071,14 +2168,20 @@ function siblingBuryConfig() {
   };
 }
 
-// 延后资格：learning/relearning 步进中的卡不参与（其 due 由学习步决定，延后会破坏步进）；
-// new / review 分别受两个开关控制（对齐 Anki Bury new / Bury review siblings）
+// 延后资格：两个开关分别管「新卡侧」（new / learning）与「复习侧」（review / relearning）。
+// v49.248 / D421：步进卡也参与——今天评过的由调用方按 reviewedIds 排除（不打断当天学习步），
+// 剩下的是往日没走完的残留步进卡；原先无条件豁免会让它与兄弟卡同日连续出现。
 function buryEligible(card, cfg) {
   const st = card.fsrs?.state;
-  if (st === "learning" || st === "relearning") return false;
-  if (st === "new") return cfg.enabled && cfg.newCards;
-  if (st === "review") return cfg.enabled && cfg.reviewCards;
+  if (st === "new" || st === "learning") return cfg.enabled && cfg.newCards;
+  if (st === "review" || st === "relearning") return cfg.enabled && cfg.reviewCards;
   return false;
+}
+
+// D421：组内放行次序——残留步进 → 复习 → 新卡（晚学新卡无记忆损失，晚复习到期卡有），同类内按规范序
+const BURY_RANK = { learning: 0, relearning: 0, review: 1, new: 2 };
+function buryReleaseOrder(a, b) {
+  return BURY_RANK[a.fsrs.state] - BURY_RANK[b.fsrs.state] || queueMemberOrder(a, b);
 }
 
 // 组内规范序：due 升序 → created_at 升序 → id（确定性；与既有队列序兼容）
@@ -2095,9 +2198,9 @@ function queueMemberOrder(a, b) {
 /**
  * 同源延后核心（数据推导，无副作用）：输入已映射的当日候选卡列表，返回 Map(cardId → 延后原因)。
  * 规则（§4.16 item 4）：当日剩余额度 = perDay − 组内当日已评分卡数（同一卡当日多次评分只记一张）；
- * 剩余 > 0 → 规范序前「剩余」张放行、其余延后；剩余 ≤ 0 → 全组（未评分的）延后。
+ * 剩余 > 0 → 放行次序（buryReleaseOrder）前「剩余」张放行、其余延后；剩余 ≤ 0 → 全组（未评分的）延后。
  * 关键：已评分的兄弟卡**即使 due 已被 FSRS 移入未来（不在候选集里）也消耗当日额度**——
- * 内容今天已被考察过，同日再考兄弟卡就是泄题；故组内当日评分按 review_logs ⋈ cards.sibling_key 全量统计。
+ * 内容今天已被考察过，同日再考兄弟卡就是泄题；故组内当日评分按 review_logs ⋈ 有效同源键全量统计。
  */
 function computeSiblingDeferred(cards, now) {
   const deferred = new Map();
@@ -2109,15 +2212,17 @@ function computeSiblingDeferred(cards, now) {
   const cutoff = getCutoffHour();
   const day0 = learningDayStartMs(now, cutoff);
   const day1 = learningDayStartMs(day0 + 36 * 3600_000, cutoff); // 学习日长 23–25 小时：+36h 必落在下一学习日内
-  // 组内今日已评分卡（按 sibling_key 汇总；已删卡不计入——删除即该卡一切事实退出）
+  // 组内今日已评分卡（按有效同源键汇总；已删卡不计入——删除即该卡一切事实退出）
   const reviewedRows = queryAll(
-    `SELECT DISTINCT r.card_id AS id, c.sibling_key AS key
+    `SELECT DISTINCT r.card_id AS id, effective_sibling_key(c.sibling_key, c.dict_json) AS key
      FROM review_logs r JOIN cards c ON c.id = r.card_id
-     WHERE r.reviewed_at >= ? AND r.reviewed_at < ? AND c.is_deleted = 0 AND c.sibling_key IS NOT NULL`,
+     WHERE r.reviewed_at >= ? AND r.reviewed_at < ? AND c.is_deleted = 0
+       AND (c.sibling_key IS NOT NULL OR c.dict_json IS NOT NULL)`,
     [day0, day1]
   );
   const reviewedByKey = new Map();
   for (const row of reviewedRows) {
+    if (!row.key) continue;
     if (!reviewedByKey.has(row.key)) reviewedByKey.set(row.key, new Set());
     reviewedByKey.get(row.key).add(row.id);
   }
@@ -2133,7 +2238,7 @@ function computeSiblingDeferred(cards, now) {
     const remaining = cfg.perDay - reviewedCount;
     const revealable = members
       .filter((m) => buryEligible(m, cfg) && !reviewedIds.has(m.id))
-      .sort(queueMemberOrder);
+      .sort(buryReleaseOrder);
     const keep = Math.max(0, Math.min(remaining, revealable.length));
     if (keep >= revealable.length) continue;
     // 延后原因锚点：优先指向今日已评分的兄弟卡；额度未耗尽时指向本次放行的卡
@@ -2527,7 +2632,7 @@ function getCardsWindow(ids) {
 
 /** 卡详情同源组行（cards:siblingGroup）。 */
 function listCardsBySibling(key) {
-  const rows = queryAll(`${CARD_FULL_SELECT} WHERE c.is_deleted = 0 AND c.sibling_key = ? ORDER BY c.created_at DESC`, [
+  const rows = queryAll(`${CARD_FULL_SELECT} WHERE c.is_deleted = 0 AND effective_sibling_key(c.sibling_key, c.dict_json) = ? ORDER BY c.created_at DESC`, [
     String(key || "")
   ]);
   return rows.map(withDocTitleFallback);
@@ -3167,7 +3272,7 @@ function getCardGenInfo(cardId) {
 }
 
 // 制卡族播种目标版本（测试经 db.CARD_PROMPT_TARGET_VERSION 引用，升版只改这里）
-const CARD_PROMPT_TARGET_VERSION = 11; // v49.149 / D318：R22 v11 知识点＝义项
+const CARD_PROMPT_TARGET_VERSION = 12; // v49.237 / D409：R23 内联发音令牌（nuispeak:）
 
 function ensurePromptTemplates() {
   const now = Date.now();
@@ -3201,22 +3306,30 @@ function ensurePromptTemplates() {
       [crypto.randomUUID(), scope, name, content, CARD_PROMPT_TARGET_VERSION, situationRequiredFor(scope), now]
     );
   };
-  seedScope("card-generation", "主制卡 v11", CARD_GEN_PROMPT);
-  seedScope("card-formula", "公式分解 v11", CARD_FORMULA_PROMPT);
-  seedScope("card-seq", "序列/背诵 v11", CARD_SEQ_PROMPT);
-  seedScope("card-enum", "枚举拆解 v11", CARD_ENUM_PROMPT);
+  seedScope("card-generation", "主制卡 v12", CARD_GEN_PROMPT);
+  seedScope("card-formula", "公式分解 v12", CARD_FORMULA_PROMPT);
+  seedScope("card-seq", "序列/背诵 v12", CARD_SEQ_PROMPT);
+  seedScope("card-enum", "枚举拆解 v12", CARD_ENUM_PROMPT);
   // card-literature：专用文学模板（v31 修复死代码；v30 的序列占位行保留留痕）
-  seedScope("card-literature", "文学/诗歌背诵 v11（专用模板）", CARD_LITERATURE_PROMPT);
-  seedScope("card-mnemonic", "助记双卡 v11", CARD_MNEMONIC_PROMPT);
-  seedScope("card-contrast", "对比卡 v11", CARD_CONTRAST_PROMPT);
-  seedScope("card-wording", "措辞优化 v11", CARD_WORDING_PROMPT);
-  seedScope("card-basic", "前置知识卡 v11", CARD_BASIC_PROMPT);
+  seedScope("card-literature", "文学/诗歌背诵 v12（专用模板）", CARD_LITERATURE_PROMPT);
+  seedScope("card-mnemonic", "助记双卡 v12", CARD_MNEMONIC_PROMPT);
+  seedScope("card-contrast", "对比卡 v12", CARD_CONTRAST_PROMPT);
+  seedScope("card-wording", "措辞优化 v12", CARD_WORDING_PROMPT);
+  seedScope("card-basic", "前置知识卡 v12", CARD_BASIC_PROMPT);
   // v32（M7，D31）：card-vocab 新 scope 首版 v1——既有 v6 目标版本不动，只增新 scope 行
+  // v49.237（D409）：v1 行改用冻结常量 CARD_VOCAB_PROMPT_V1，v2 升版播种见下（内联发音令牌）
   try {
     const vocabCount = queryAll("SELECT COUNT(*) AS n FROM prompt_templates WHERE scope = 'card-vocab'")[0]?.n || 0;
     if (Number(vocabCount) === 0) {
       db.run(
         "INSERT INTO prompt_templates (id, scope, name, content, version, is_default, situation_required, created_at) VALUES (?, 'card-vocab', '单词制卡 v1', ?, 1, 1, ?, ?)",
+        [crypto.randomUUID(), CARD_VOCAB_PROMPT_V1, situationRequiredFor("card-vocab"), now]
+      );
+    }
+    const vocabMaxV = queryAll("SELECT MAX(version) AS v FROM prompt_templates WHERE scope = 'card-vocab'")[0]?.v || 0;
+    if (Number(vocabMaxV) < 2) {
+      db.run(
+        "INSERT INTO prompt_templates (id, scope, name, content, version, is_default, situation_required, created_at) VALUES (?, 'card-vocab', '单词制卡 v2', ?, 2, 1, ?, ?)",
         [crypto.randomUUID(), CARD_VOCAB_PROMPT, situationRequiredFor("card-vocab"), now]
       );
     }
@@ -3288,11 +3401,22 @@ function ensurePromptTemplates() {
   } catch { /* 播种失败不阻塞启动 */ }
   // v49.135（D302）：reader-explain v3——前后文与事实纪律（v2 行改用冻结常量 READER_EXPLAIN_PROMPT_V2）。
   // 存量库按 MAX(version)<3 升版播种，v1/v2 留痕。
+  // v49.237（D409）：v3 行改用冻结常量 READER_EXPLAIN_PROMPT_V3，v4 升版播种见下（内联发音令牌）。
   try {
     const explainMaxV3 = queryAll("SELECT MAX(version) AS v FROM prompt_templates WHERE scope = 'reader-explain'")[0]?.v || 0;
     if (Number(explainMaxV3) < 3) {
       db.run(
         "INSERT INTO prompt_templates (id, scope, name, content, version, is_default, situation_required, created_at) VALUES (?, 'reader-explain', '阅读解释 v3', ?, 3, 1, ?, ?)",
+        [crypto.randomUUID(), READER_EXPLAIN_PROMPT_V3, situationRequiredFor("reader-explain"), now]
+      );
+    }
+  } catch { /* 播种失败不阻塞启动 */ }
+  // v49.237（D409）：reader-explain v4——【内联发音】令牌约定（[🔊 word](nuispeak:<lang>/<word>)）
+  try {
+    const explainMaxV4 = queryAll("SELECT MAX(version) AS v FROM prompt_templates WHERE scope = 'reader-explain'")[0]?.v || 0;
+    if (Number(explainMaxV4) < 4) {
+      db.run(
+        "INSERT INTO prompt_templates (id, scope, name, content, version, is_default, situation_required, created_at) VALUES (?, 'reader-explain', '阅读解释 v4', ?, 4, 1, ?, ?)",
         [crypto.randomUUID(), READER_EXPLAIN_PROMPT, situationRequiredFor("reader-explain"), now]
       );
     }
@@ -3401,11 +3525,22 @@ function ensurePromptTemplates() {
   } catch { /* 播种失败不阻塞启动 */ }
   // v49.164（D334）：reader-explain-ste v7——逐句 STE 改写 + 英文 STE 层 + 施动者可从出处补出（v6 行改用冻结常量 READER_EXPLAIN_STE_PROMPT_V6）。
   // 存量库按 MAX(version)<7 升版播种，v1-v6 留痕。
+  // v49.237（D409）：v7 行改用冻结常量 READER_EXPLAIN_STE_PROMPT_V7，v8 升版播种见下（内联发音令牌）。
   try {
     const steMaxV7 = queryAll("SELECT MAX(version) AS v FROM prompt_templates WHERE scope = 'reader-explain-ste'")[0]?.v || 0;
     if (Number(steMaxV7) < 7) {
       db.run(
         "INSERT INTO prompt_templates (id, scope, name, content, version, is_default, situation_required, created_at) VALUES (?, 'reader-explain-ste', '简明解读 v7', ?, 7, 1, ?, ?)",
+        [crypto.randomUUID(), READER_EXPLAIN_STE_PROMPT_V7, situationRequiredFor("reader-explain-ste"), now]
+      );
+    }
+  } catch { /* 播种失败不阻塞启动 */ }
+  // v49.237（D409）：reader-explain-ste v8——notes / glossary / answer 可写内联发音令牌（rewrites / en 保持纯文本）
+  try {
+    const steMaxV8 = queryAll("SELECT MAX(version) AS v FROM prompt_templates WHERE scope = 'reader-explain-ste'")[0]?.v || 0;
+    if (Number(steMaxV8) < 8) {
+      db.run(
+        "INSERT INTO prompt_templates (id, scope, name, content, version, is_default, situation_required, created_at) VALUES (?, 'reader-explain-ste', '简明解读 v8', ?, 8, 1, ?, ?)",
         [crypto.randomUUID(), READER_EXPLAIN_STE_PROMPT, situationRequiredFor("reader-explain-ste"), now]
       );
     }
@@ -5207,10 +5342,10 @@ function dayBucketOf(bounds, t) {
   return lo;
 }
 
-// D236：统计的卡片侧只读这 6 列、不 JOIN（原来跑今日队列参考 SQL：每行解析 context_ref_json、JOIN 文档与书目，
+// D236：统计的卡片侧只读这几列、不 JOIN（原来跑今日队列参考 SQL：每行解析 context_ref_json、JOIN 文档与书目，
 // 再逐张 mapCardRow 解析 9 个 JSON 列、组装 30 余个字段——统计一个都用不上）。WHERE 与 TODAY_QUEUE_SQL 同口径；
 // ORDER BY 保留：领域分布同数并列时的先后沿用原来的创建时间序。
-const STATS_CARD_SCAN_SQL = `SELECT id, domain, created_at, fsrs_json, leech_json, sibling_key FROM cards
+const STATS_CARD_SCAN_SQL = `SELECT id, domain, created_at, fsrs_json, leech_json, sibling_key, dict_json FROM cards
      WHERE is_deleted = 0 AND COALESCE(status, 'active') != 'archived'
      ORDER BY created_at ASC`;
 // D236：连续天数逐学习日回溯的存在性探测（走 idx_review_logs_reviewed_at；代价与连续天数成正比、与记录总数无关）
@@ -5259,7 +5394,7 @@ function getStatsOverview() {
     const leech = parseJsonColumn(row.leech_json, null);
     if (leech === JSON_BROKEN) continue; // leech_json 损坏 = 挂起状态无法判定
     if (!(fsrs && typeof fsrs.due !== "undefined")) fsrs = { state: "new", due: now, lapses: 0 }; // normalizeFsrs 同口径
-    kpiCards.push({ id: row.id, siblingKey: row.sibling_key || null, createdAt: row.created_at, fsrs, leech, domain: domainArr(row.domain) });
+    kpiCards.push({ id: row.id, siblingKey: effectiveSiblingKey(row.sibling_key, row.dict_json), createdAt: row.created_at, fsrs, leech, domain: domainArr(row.domain) });
   }
   const active = kpiCards.filter((c) => !c.leech?.suspended);
   const dueTodayCandidates = active.filter((c) => (c.fsrs?.due ?? now) <= today24);
@@ -5736,7 +5871,7 @@ function loadGrowthAfterReviewScope(card) {
   const scope = new Map();
   const groupKey = card.siblingKey || card.knowledgePointId;
   if (groupKey) {
-    mergeGrowthCards(scope, loadGrowthCardsWithLogs("c.sibling_key = ? OR c.knowledge_point_id = ?", [groupKey, groupKey]));
+    mergeGrowthCards(scope, loadGrowthCardsWithLogs("effective_sibling_key(c.sibling_key, c.dict_json) = ? OR c.knowledge_point_id = ?", [groupKey, groupKey]));
   }
   const dom = Array.isArray(card.domain) && card.domain.length ? String(card.domain[0]) : null;
   const clauses = [];
@@ -5765,7 +5900,7 @@ function loadGrowthAggregateScope(seedCards) {
   if (groupKeys.size) {
     const keys = [...groupKeys];
     const ph = keys.map(() => "?").join(",");
-    mergeGrowthCards(scope, loadGrowthCardsWithLogs(`c.sibling_key IN (${ph}) OR c.knowledge_point_id IN (${ph})`, [...keys, ...keys]));
+    mergeGrowthCards(scope, loadGrowthCardsWithLogs(`effective_sibling_key(c.sibling_key, c.dict_json) IN (${ph}) OR c.knowledge_point_id IN (${ph})`, [...keys, ...keys]));
   }
   const clauses = [];
   const params = [];
@@ -10791,6 +10926,8 @@ module.exports = {
   getDictCache,
   setDictCache,
   createAssetForItem,
+  referencedAssetPaths,
+  replaceAssetReference,
   sweepOrphanAssetFiles,
   getActiveFsrsConfig,
   getActiveConfigId,

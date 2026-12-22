@@ -48,7 +48,7 @@ function restoreMath(html, math) {
   });
 }
 
-function copyMedia(src, ctx) {
+function copyMedia(src, ctx, kindLabel = "图片") {
   let file = null;
   let itemId = null;
   if (src.startsWith("bookasset://")) {
@@ -58,7 +58,7 @@ function copyMedia(src, ctx) {
     itemId = ctx.libraryItemId;
     file = resolveBookassetPath(ctx.userData, `bookasset://${itemId}/${src}`);
   }
-  if (!file || !itemId || !fs.existsSync(file)) { ctx.warnings.push(`图片未找到或不允许：${src}`); return null; }
+  if (!file || !itemId || !fs.existsSync(file)) { ctx.warnings.push(`${kindLabel}未找到或不允许：${src}`); return null; }
   const name = `nut_${itemId}_${path.basename(file)}`;
   if (!ctx.copied.has(name)) {
     fs.copyFileSync(file, path.join(ctx.mediaDir, name));
@@ -67,8 +67,45 @@ function copyMedia(src, ctx) {
   return name;
 }
 
+// ---------- v49.237 / D409：音频令牌导出 ----------
+// bookasset:// 音频 → 复制进 media + Anki [sound:<file>]；nuispeak: / nuitts://（无本地文件）→ 纯文本标签 + 警告计数。
+const AUDIO_LINK_RE = /\[([^\]\n]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g;
+const BOOKASSET_AUDIO_RE = /^bookasset:\/\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-][A-Za-z0-9._-]{0,254}\.(?:mp3|wav|ogg|m4a))$/i;
+const NUITTS_AUDIO_RE = /^nuitts:\/\/c\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}\.(?:mp3|wav|ogg|m4a)$/i;
+
+function isAudioHref(href) {
+  return /^nuispeak:/.test(href) || BOOKASSET_AUDIO_RE.test(href) || NUITTS_AUDIO_RE.test(href);
+}
+function plainAudioLabel(label, href) {
+  const clean = String(label || "").replace(/^(?:🔊\s*)+/, "").trim();
+  if (clean) return clean;
+  if (href.startsWith("nuispeak:")) {
+    const m = /^nuispeak:[A-Za-z0-9-]+\/([^?]+)/.exec(href);
+    if (m) {
+      try { return decodeURIComponent(m[1]); } catch { return m[1]; }
+    }
+  }
+  return "🔊";
+}
+function replaceAudioTokens(markdown, ctx) {
+  return String(markdown || "").replace(AUDIO_LINK_RE, (whole, label, href) => {
+    if (!isAudioHref(href)) return whole;
+    if (BOOKASSET_AUDIO_RE.test(href)) {
+      const name = copyMedia(href, ctx, "音频");
+      if (name) return `[sound:${name}]`;
+      ctx.warnings.push(`音频未找到或不允许：${href}`);
+      return plainAudioLabel(label, href);
+    }
+    const plain = plainAudioLabel(label, href);
+    ctx.warnings.push(`发音令牌无本地音频，已降级为纯文本：${plain}`);
+    return plain;
+  });
+}
+
 function renderField(markdown, ctx) {
-  const { s, math } = protectMath(markdown);
+  // v49.237 / D409：音频令牌先替换（bookasset → [sound:…]；nuispeak: → 纯文本 + 警告），再走公式保护与 Markdown 渲染
+  const withAudio = replaceAudioTokens(markdown, ctx);
+  const { s, math } = protectMath(withAudio);
   let html = restoreMath(md.render(s), math).trim();
   html = html.replace(/<img src="([^"]*)"/g, (whole, src) => {
     const name = copyMedia(decodeAttr(src), ctx);
@@ -103,15 +140,17 @@ function buildExport(cards, ctx) {
   for (const c of sorted) {
     const local = { ...ctx, libraryItemId: c.libraryItemId || null };
     const extras = div("nut-mnemonic", c.mnemonic ? renderField(c.mnemonic, local) : "") + div("nut-example", c.example ? renderField(c.example, local) : "");
+    // v49.239 / D412：背面原声附件（独立列）并入卡片背面导出（bookasset → [sound:…]；缺失/虚拟令牌降级并记警告）
+    const attachHtml = c.backAttachmentMarkdown ? div("nut-attachment", renderField(c.backAttachmentMarkdown, local)) : "";
     const prefix = div("nut-prefix", c.contextPrefix ? escapeHtml(c.contextPrefix) : "");
     const meta = [tagsOf(c), deckOf(c), `nut-${c.id}`];
     if (c.cardType === "qa") {
-      basic.push(row([prefix + renderField(c.frontMarkdown || c.noteText, local), renderField(c.backMarkdown, local) + extras, ...meta]));
+      basic.push(row([prefix + renderField(c.frontMarkdown || c.noteText, local), renderField(c.backMarkdown, local) + attachHtml + extras, ...meta]));
     } else if (c.cardType === "cloze") {
       const conv = convertCloze(c.frontMarkdown || c.noteText, c.clozeOrds);
       if (conv.masked === 0) { skipped.push([c.id, c.cardType, "没有可识别的挖空"]); continue; }
       const back = (c.backMarkdown && c.backMarkdown.trim() ? renderField(c.backMarkdown, local) : "")
-        + div("nut-hint", conv.hints.length ? escapeHtml("提示：" + conv.hints.join(" / ")) : "") + extras;
+        + attachHtml + div("nut-hint", conv.hints.length ? escapeHtml("提示：" + conv.hints.join(" / ")) : "") + extras;
       cloze.push(row([prefix + renderField(conv.text, local), back, ...meta]));
     } else {
       skipped.push([c.id, c.cardType, c.cardType === "imageOcclusion" ? "图片遮挡卡暂不支持（Phase 2）" : "未知卡片类型"]);
@@ -158,4 +197,4 @@ const README_TEXT = [
   "5. skipped.txt 列出了本次没有导出的卡片（例如图片遮挡卡）及原因。",
 ].join("\n") + "\n";
 
-module.exports = { convertCloze, protectMath, restoreMath, renderField, buildExport, writeExport };
+module.exports = { convertCloze, protectMath, restoreMath, renderField, buildExport, writeExport, replaceAudioTokens, plainAudioLabel };

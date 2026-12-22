@@ -3,7 +3,7 @@
 // 点击或快捷键 K 展开完整面板。面板里露出的任何内容都是被动重现，不写复习记录（§11.5 / 不变量 7）。
 // 默认只占一行；所有展开都由用户触发（§11.7）。
 import "./kg.css";
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useT } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
 import { kgApi, type KpPanelData } from "../../lib/kg";
@@ -12,6 +12,7 @@ import { learnerApi } from "../../lib/learner";
 import { eventBus } from "../../lib/eventbus";
 import EditableField from "../editor/EditableField";
 import MarkdownEditor from "../editor/MarkdownEditor";
+import ReviewInlineEntry, { type InlineEntryDraft, type InlineEntrySuggestion } from "../ReviewInlineEntry";
 import { ExplainInput } from "./EdgePanel";
 
 const RESTATE_GAP_MS = 90 * 86400000;
@@ -125,6 +126,16 @@ export default function KpReviewPanel({ cardId, showBack, onLocate }: { cardId: 
       alive = false;
     };
   }, [menu, pickQuery, data]);
+  const moreRef = useRef<HTMLDivElement>(null);
+  // 知识点选择浮层：外部点击收起（与标签建议面板同语义）
+  useEffect(() => {
+    if (!menu) return;
+    const onDoc = (e: PointerEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) setMenu(null);
+    };
+    document.addEventListener("pointerdown", onDoc, true);
+    return () => document.removeEventListener("pointerdown", onDoc, true);
+  }, [menu]);
 
   // v49.141 / D308：这张卡还没挂到知识点——翻面后给一枚「＋ 知识点」（无 AI 也能挂；翻面前不出现，不打扰答题）
   if (!data) return loaded && showBack ? <AttachChip cardId={cardId} onDone={reload} /> : null;
@@ -370,33 +381,37 @@ export default function KpReviewPanel({ cardId, showBack, onLocate }: { cardId: 
               </button>
             ))}
           </div>
-          <div className="kp-more">
+          <div ref={moreRef} className="kp-more kp-pop-anchor">
             <button className="bar-btn ghost btn-sm" onClick={() => setMenu(menu === "move" ? null : "move")}>{T("移到别的知识点")}</button>
             <button className="bar-btn ghost btn-sm" onClick={() => setMenu(menu === "merge" ? null : "merge")}>{T("与某个知识点合并")}</button>
             <button className="bar-btn ghost btn-sm" onClick={() => setMenu(menu === "contrast" ? null : "contrast")}>{T("标记易混")}</button>
             {onLocate && <button className="bar-btn ghost btn-sm" onClick={() => onLocate(kp.id)}>{T("在图谱中定位")}</button>}
+            {menu && (
+              <div className="kp-picker-pop" role="dialog" aria-label={T("搜索知识点")}>
+                <span className="tag-input-box expanded">
+                  <input
+                    value={pickQuery}
+                    autoFocus
+                    placeholder={T("搜索知识点")}
+                    aria-label={T("搜索知识点")}
+                    onChange={(e) => setPickQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
+                      if (e.key === "Enter" && picks[0]) void doPick(picks[0]);
+                      if (e.key === "Escape") setMenu(null);
+                    }}
+                  />
+                </span>
+                <div className="kp-picker-list" role="listbox" aria-label={T("搜索知识点")}>
+                  {picks.map((p) => (
+                    <button key={p.id} type="button" role="option" aria-selected={false} className="tag-suggest-row" onClick={() => void doPick(p)}>
+                      <span className="tag-suggest-path">{p.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
-          {menu && (
-            <div className="kp-picker">
-              <input
-                value={pickQuery}
-                autoFocus
-                placeholder={T("搜索知识点")}
-                aria-label={T("搜索知识点")}
-                onChange={(e) => setPickQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !isImeComposing(e) && picks[0]) void doPick(picks[0]);
-                }}
-              />
-              <ul>
-                {picks.map((p) => (
-                  <li key={p.id}>
-                    <button className="kp-link" onClick={() => void doPick(p)}>{p.label}</button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
           {note && <div className="kp-note">{note}</div>}
         </div>
       )}
@@ -409,9 +424,14 @@ function AttachChip({ cardId, onDone }: { cardId: string; onDone: () => void }) 
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [picks, setPicks] = useState<{ id: string; label: string }[]>([]);
+  // v49.249 / D422：未挂载知识点改用与标签行共用的内联入口（草稿块左置 → 再次 Enter / 搜索挂载）
   useEffect(() => {
-    if (!open) return;
+    if (!open || !q.trim()) {
+      setPicks([]);
+      return;
+    }
     let alive = true;
+    setPicks([]);
     void knowledgeApi.listPoints({ query: q, status: "active", limit: 8 }).then((r) => {
       if (alive) setPicks((r.points || []).map((p) => ({ id: p.id, label: p.canonicalLabel })));
     });
@@ -419,43 +439,47 @@ function AttachChip({ cardId, onDone }: { cardId: string; onDone: () => void }) 
       alive = false;
     };
   }, [open, q]);
-  const attach = async (label: string, kpId: string | null) => {
+  const trimmed = q.trim();
+  const exact = picks.some((p) => p.label.trim().toLowerCase() === trimmed.toLowerCase());
+  const suggestions: InlineEntrySuggestion[] = trimmed
+    ? [
+        ...picks.map((p) => ({ pick: p.label, id: p.id })),
+        ...(!exact ? [{ pick: trimmed, label: T("新建「{x}」", { x: trimmed }), create: true }] : [])
+      ]
+    : [];
+  const submitAttach = async (drafts: InlineEntryDraft[]) => {
+    const d = drafts[0];
+    if (!d) return;
     const a = (window as unknown as { kgAPI: { attachCards(p: { label: string; kpId: string | null; definition: null; kind: null; cards: { cardId: string; facet: null }[] }): Promise<unknown> } }).kgAPI;
-    await a.attachCards({ label, kpId, definition: null, kind: null, cards: [{ cardId, facet: null }] });
+    await a.attachCards({ label: d.label, kpId: d.id ?? null, definition: null, kind: null, cards: [{ cardId, facet: null }] });
     setOpen(false);
+    setQ("");
     onDone();
   };
-  const exact = picks.some((p) => p.label.trim().toLowerCase() === q.trim().toLowerCase());
   return (
     <div className="kp-panel is-back" data-testid="kp-attach">
-      {!open ? (
-        <button className="kp-facet-btn" onClick={() => setOpen(true)} title={T("把这张卡挂到一个知识点上，它就会出现在知识图谱里")}>{T("＋ 知识点")}</button>
-      ) : (
-        <div className="kp-picker">
-          <input
-            value={q}
-            autoFocus
-            placeholder={T("搜索或输入新知识点名称")}
-            aria-label={T("搜索或输入新知识点名称")}
-            onChange={(e) => setQ(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !isImeComposing(e)) {
-                if (picks[0] && exact) void attach(picks[0].label, picks[0].id);
-                else if (q.trim()) void attach(q.trim(), null);
-              }
-              if (e.key === "Escape") setOpen(false);
-            }}
-          />
-          <ul>
-            {picks.map((p) => (
-              <li key={p.id}><button className="kp-link" onClick={() => void attach(p.label, p.id)}>{p.label}</button></li>
-            ))}
-            {q.trim() && !exact && (
-              <li><button className="kp-link" onClick={() => void attach(q.trim(), null)}>{T("新建「{x}」", { x: q.trim() })}</button></li>
-            )}
-          </ul>
-        </div>
-      )}
+      <div className="kp-attach-row">
+        <ReviewInlineEntry
+          kind="kp"
+          open={open}
+          onOpenChange={(v) => {
+            setOpen(v);
+            setQ("");
+          }}
+          query={q}
+          onQueryChange={setQ}
+          suggestions={suggestions}
+          maxDrafts={1}
+          onSubmit={submitAttach}
+          triggerLabel={T("＋ 知识点")}
+          triggerTitle={T("把这张卡挂到一个知识点上，它就会出现在知识图谱里")}
+          placeholder={T("搜索或输入新知识点名称")}
+          actionLabel={T("搜索")}
+          inputAriaLabel={T("搜索或输入新知识点名称")}
+          listboxLabel={T("搜索知识点")}
+          triggerTestId="kp-attach-add"
+        />
+      </div>
     </div>
   );
 }

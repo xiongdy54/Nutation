@@ -1,3 +1,6 @@
+import { LANGS } from "../lib/tts/accents";
+import { playSrc, setAccentPref, speak, ttsAccentNotice, useTtsPrefs, type TtsVoice } from "../lib/tts/client";
+import { ttsKeyUrl } from "../lib/tts/providerLinks";
 import KgVectorSettings from "./kg/KgVectorSettings";
 import { requestOpenChangelog } from "../lib/changelog";
 import KgAtlasSettings from "./kg/KgAtlasSettings";
@@ -61,13 +64,15 @@ import {
 import { rerankExtractsNow, readMultiSelectKey, MULTI_SELECT_KEYS, DEFAULT_MULTI_SELECT_KEY, type ExtractEngine, type MultiSelectKey } from "../lib/readingWorkflow";
 // v49.8（D182）：界面语言——语言切换区块（sec-language，唯一切换入口）
 import { LANGUAGES, getLocale, setLocale, normalizeLocale, useT, type Locale } from "../lib/i18n";
-import { computeSettingsNotices, latestSaneBackupAt, type SettingsNotice, type SettingsNoticeKind, type SettingsNoticesInput } from "../lib/settingsNotices";
+import { computeSettingsNotices, latestSaneBackupAt, noticeUpdateFields, type SettingsNotice, type SettingsNoticeKind, type SettingsNoticesInput } from "../lib/settingsNotices";
+import { acceptUpdateSnapshot, snapshotFromEvent, updateReasonMessage, updateSourceProgress } from "../lib/updateView";
 // 审计 #12：平滑滚动必须同时尊重系统 prefers-reduced-motion 与应用内动效等级（body.motion-off）——
 // 显式 behavior:"smooth" 会压过 theme.css 的 scroll-behavior:auto !important，只判 matchMedia 不够。
 import { motionPreference } from "../lib/mindmap/v2/animate";
 import { useGenuiAutoCards } from "../lib/genuiSettings";
 import { normalizeGenuiImageRelay, readGenuiImageSettings, type GenuiImageRelay } from "../lib/genuiImageSettings";
 import BufferedInput from "./BufferedInput";
+import TtsVoicePicker from "./TtsVoicePicker";
 
 // C-37：新增 "system"（跟随系统）——theme 存的是解析后的落窗档（accent 默认值按它取），
 // themeMode 是 theme.mode 原始档（按钮高亮按它；"system" 时浅/深两钮都不高亮）。
@@ -210,8 +215,9 @@ function BehaviorSection() {
 }
 
 // ---------- 新信息架构（v48.70 / D114，设计稿 §5）----------
-// 14 项平铺导航收编为 5 组 13 项；组标题为非交互 div，不进 .settings-nav button 查询集；
-// 13 个导航项与 13 个 card-fill 区块一一对应（区块常挂载、无条件卸载，滚动定位一一可达）。
+// 平铺导航按 5 组收编；组标题为非交互 div，不进 .settings-nav button 查询集；
+// 导航项与 card-fill 区块一一对应（区块常挂载、无条件卸载，滚动定位一一可达）。
+// v49.220 / D392：「智能」组新增「发音与朗读」（sec-tts）。
 // v48.81（D125，用户指令）：新增「实验功能」（sec-lab，归「数据与效率」组末位），学习者知识模型
 // 设置自 sec-widgets 迁入——左栏按钮 14 → 15（D114 立约文本记 13 项，DOM 实际计数 14，历史出入以实际为准）；
 // 可达性沿用 92vh + 导航自滚兜底（D116）。
@@ -233,6 +239,7 @@ const SECTION_GROUPS: Array<{ label: string; items: Array<{ id: string; label: s
     items: [
       { id: "ai", label: "AI 服务" },
       { id: "dict", label: "词典与查词" },
+      { id: "tts", label: "发音与朗读" },
       // v49.140 / D307：知识图谱去重的可选向量档
       { id: "kgvector", label: "语义匹配" },
       { id: "kgatlas", label: "知识全谱" }
@@ -2395,6 +2402,8 @@ function LogsSection() {
 // dev＝开发模式；unconfigured＝打包时未写入更新源（占位 slug）；
 // unsupported＝Linux deb/rpm 安装不自更新（C-30，提示走软件包管理器）。
 type UpdateSource = "github" | "store" | "dev" | "unconfigured" | "unsupported";
+type UpdateSiteStatus = "pending" | "ok" | "failed" | "older";
+type UpdateRoute = "github" | "cnb" | null;
 type UpdateStateName =
   | "idle"
   | "checking"
@@ -2422,13 +2431,16 @@ interface UpdateSnapshot {
   info: UpdateInfoLite | null;
   progress: UpdateProgressLite | null;
   error: string | null;
+  revision: number;
+  sources: { github: UpdateSiteStatus; cnb: UpdateSiteStatus };
+  route: UpdateRoute;
+  phase: string;
+  reason: string | null;
+  canInstall: boolean;
 }
 type UpdateEventPayload = {
   type: UpdateStateName;
-  info: UpdateInfoLite | null;
-  progress: UpdateProgressLite | null;
-  error: string | null;
-};
+} & UpdateSnapshot;
 
 // preload 暴露（局部断言，先例＝backupAPI）
 function updateAPI() {
@@ -2438,18 +2450,32 @@ function updateAPI() {
       check: () => Promise<UpdateSnapshot>;
       download: () => Promise<UpdateSnapshot>;
       install: () => Promise<boolean>;
+      openRelease: () => Promise<boolean>;
       onEvent: (cb: (e: UpdateEventPayload) => void) => () => void;
     };
   }).updateAPI!;
 }
 
 const UPDATE_SOURCE_HINT: Record<UpdateSource, string> = {
-  github: "更新由 GitHub Releases 提供；发现新版本后需你确认才会下载与安装。",
+  github: "更新同时检查 GitHub 与 CNB；发现新版本后，下载与重启安装均需你确认。",
   store: "当前版本由 Microsoft Store 安装，更新由商店自动管理，无需手动检查。",
   dev: "开发模式不检查更新。",
   unconfigured: "打包时未写入更新源（发布前需在 electron-builder.yml 填写 GitHub 仓库并重新打包）。",
   unsupported: "当前由系统软件包管理器（deb/rpm）安装，应用内不自更新，请通过软件包管理器更新。"
 };
+
+function routeLabel(route: UpdateRoute): string {
+  return route === "cnb" ? "CNB" : route === "github" ? "GitHub" : "";
+}
+
+function updateReasonText(reason: string | null | undefined, T: ReturnType<typeof useT>): string {
+  return T(updateReasonMessage(reason));
+}
+
+function sourceProgressText(snap: UpdateSnapshot, T: ReturnType<typeof useT>): string {
+  const text = updateSourceProgress(snap);
+  return text ? T(text.key, text.params) : "";
+}
 
 function UpdateSection() {
   const T = useT();
@@ -2461,18 +2487,14 @@ function UpdateSection() {
     const api = updateAPI();
     if (!api) return;
     void api.status().then((s) => {
-      if (alive) setSnap(s);
+      if (alive) setSnap((prev) => acceptUpdateSnapshot(prev, s) as UpdateSnapshot | null);
     });
     void settingsStore.get<unknown>("app", "updateAutoCheck", true).then((v) => {
       if (alive) setAutoOn(v !== false);
     });
     const off = api.onEvent((e) => {
       if (!alive) return;
-      setSnap((prev) =>
-        prev
-          ? { ...prev, state: e.type, info: e.info ?? prev.info, progress: e.progress, error: e.error }
-          : prev
-      );
+      setSnap((prev) => acceptUpdateSnapshot(prev, snapshotFromEvent(e) as UpdateSnapshot) as UpdateSnapshot | null);
     });
     return () => {
       alive = false;
@@ -2484,24 +2506,57 @@ function UpdateSection() {
 
   const isGithub = snap.source === "github";
   const st = snap.state;
+  const checking = st === "checking";
+  const downloading = st === "downloading";
+  const busy = checking || downloading;
+  const routeName = routeLabel(snap.route);
+  let manualOnly = false;
 
   // 状态行（github 渠道下随检查-下载状态机流转；其余渠道只显示说明）
   let statusLine = "";
   if (isGithub) {
-    if (st === "checking") statusLine = T("正在检查更新…");
-    else if (st === "not-available") statusLine = T("已是最新版本。");
-    else if (st === "available") statusLine = T("发现新版本 v{version}，可下载安装。", { version: snap.info?.version ?? "?" });
-    else if (st === "downloading")
-      statusLine =
-        snap.progress?.percent !== undefined && snap.progress.percent !== null
-          ? T("正在下载更新… {pct}%", { pct: snap.progress.percent })
-          : T("正在下载更新…");
-    else if (st === "downloaded")
-      statusLine = T("更新包已就绪（v{version}），重启后自动安装。", { version: snap.info?.version ?? "?" });
-    else if (st === "error") statusLine = T("检查失败：{msg}", { msg: snap.error ?? T("未知错误") });
+    if (st === "checking") {
+      statusLine = sourceProgressText(snap, T) || T("正在同时检查 GitHub 和 CNB…");
+    } else if (st === "not-available") {
+      if (snap.reason === "not-applicable") statusLine = T("暂时没有适用于此设备的更新。");
+      else if (snap.reason === "higher-version-pending") statusLine = T("新版本尚未就绪，请稍后重新检查。");
+      else if (snap.sources.github === "ok" && snap.sources.cnb === "ok") statusLine = T("已是最新版本。");
+      else statusLine = T("该来源暂未发现更新。");
+    } else if (st === "available") {
+      if (!snap.canInstall) {
+        manualOnly = true;
+        statusLine = T("发现新版本 v{version}，请前往发布页手动下载。", { version: snap.info?.version ?? "?" });
+      } else {
+        statusLine = T("发现新版本 v{version}，可下载安装。", { version: snap.info?.version ?? "?" });
+        if (snap.reason === "higher-version-pending") statusLine += T("另一来源的更高版本尚未就绪。");
+      }
+    } else if (st === "downloading") {
+      if (snap.phase === "probing") statusLine = T("正在选择下载线路…");
+      else if (snap.phase === "switching") statusLine = T("已切换到 {route}，正在重新下载", { route: routeName || "GitHub" });
+      else if (snap.phase === "verifying") statusLine = T("正在校验更新包…");
+      else if (routeName) {
+        const pct = snap.progress?.percent;
+        statusLine =
+          pct !== undefined && pct !== null
+            ? T("正在通过 {route} 下载 · {pct}%", { route: routeName, pct: Math.round(pct) })
+            : T("正在通过 {route} 下载…", { route: routeName });
+      } else statusLine = T("正在下载更新…");
+    } else if (st === "downloaded") {
+      if (!snap.canInstall) {
+        manualOnly = true;
+        statusLine = T("发现新版本 v{version}，请前往发布页手动下载。", { version: snap.info?.version ?? "?" });
+      } else {
+        statusLine = T("更新包已就绪（v{version}），请确认重启并安装。", { version: snap.info?.version ?? "?" });
+      }
+    } else if (st === "error") {
+      statusLine = updateReasonText(snap.reason ?? snap.error, T);
+    } else if (!autoOn) {
+      statusLine = T("更新联网已关闭。");
+    }
   }
 
-  const checking = st === "checking";
+  // 非检查/下载阶段：单站失败或另一来源尚未同步只作静默说明，不产生红条
+  const siteNote = isGithub && !busy && st !== "error" ? sourceProgressText(snap, T) : "";
 
   return (
     <SettingsSection id="sec-updates" title={T("软件更新")}>
@@ -2510,11 +2565,14 @@ function UpdateSection() {
       </p>
       {isGithub && (
         <>
+          <p className="form-hint" data-update-dual-source="1">
+            {T("同时检查 GitHub 和 CNB，下载时自动选择线路。")}
+          </p>
           <div className="settings-row">
             <span className="settings-row-label">
               {T("自动检查更新")}
               <SettingsInfo label={T("自动检查更新")}>
-                {T("启动后联网查询 GitHub 最新发布版本（只检查、不下载）；关闭后不再自动检查，随时可在下方手动检查。检查请求不含任何个人数据。")}
+                {T("启动 30 秒后同时查询 GitHub 与 CNB 的最新发布版本（只检查、不下载）；关闭后停止全部更新联网，开启后可手动检查。检查请求不含任何个人数据。")}
               </SettingsInfo>
             </span>
             <div className="seg-tabs seg-tabs-sm" role="group" aria-label={T("自动检查更新")}>
@@ -2539,35 +2597,64 @@ function UpdateSection() {
             </div>
           </div>
           <div className="settings-row">
-            <span className="settings-row-label">{statusLine}</span>
-            {st === "available" ? (
+            <span className="settings-row-label">
+              <span data-update-status="1">{statusLine}</span>
+              {siteNote && (
+                <span className="form-hint" data-update-sources="1">
+                  {siteNote}
+                </span>
+              )}
+            </span>
+            {st === "available" && snap.canInstall ? (
               <button
                 className="btn btn-secondary btn-sm"
                 data-action="download-update"
+                disabled={!autoOn}
                 onClick={() => {
                   void updateAPI().download();
                 }}
               >
                 {T("下载更新")}
               </button>
-            ) : st === "downloaded" ? (
+            ) : st === "downloaded" && snap.canInstall ? (
               <button
                 className="btn btn-secondary btn-sm"
+                data-action="install-update"
                 onClick={() => {
                   void updateAPI().install();
                 }}
               >
                 {T("重启并安装")}
               </button>
-            ) : (
+            ) : manualOnly ? (
+              <button
+                className="btn btn-secondary btn-sm"
+                data-action="open-release"
+                onClick={() => {
+                  void updateAPI().openRelease();
+                }}
+              >
+                {T("打开发布页下载")}
+              </button>
+            ) : st === "error" ? (
               <button
                 className="btn btn-outline btn-sm"
-                disabled={checking || st === "downloading"}
+                disabled={!autoOn}
                 onClick={() => {
                   void updateAPI().check();
                 }}
               >
-                {st === "downloading" ? T("下载中…") : checking ? T("检查中…") : T("检查更新")}
+                {T("重新检查")}
+              </button>
+            ) : (
+              <button
+                className="btn btn-outline btn-sm"
+                disabled={!autoOn || busy}
+                onClick={() => {
+                  void updateAPI().check();
+                }}
+              >
+                {!autoOn ? T("开启后可检查更新") : downloading ? T("下载中…") : checking ? T("检查中…") : T("检查更新")}
               </button>
             )}
           </div>
@@ -2713,9 +2800,11 @@ function noticeText(n: SettingsNotice, T: ReturnType<typeof useT>): string {
     case "update":
       return T("发现新版本 v{version}，可到「软件更新」下载安装。", n.params);
     case "update-ready":
-      return T("更新包已就绪（v{version}），重启后自动安装。", n.params);
+      return T("更新包已就绪（v{version}），请到「软件更新」确认重启并安装。", n.params);
     case "update-error":
-      return T("更新检查出错：{msg}", n.params);
+      return T("更新失败：{reason}", {
+        reason: updateReasonText(String(n.params?.reason ?? ""), T)
+      });
     case "backup-failed":
       return T("自动备份失败：{msg}", n.params);
     case "backup-integrity":
@@ -2758,37 +2847,80 @@ function SettingsNotices() {
 
   useEffect(() => {
     let alive = true;
-    const load = async () => {
-      const input: SettingsNoticesInput = {};
+    const backup: Pick<SettingsNoticesInput, "lastAuto" | "clockSkew" | "latestBackupAt"> = {};
+    let update: { revision: number; state: string | null; version: string | null; reason: string | null } = {
+      revision: -1,
+      state: null,
+      version: null,
+      reason: null
+    };
+    const recompute = () => {
+      if (!alive) return;
+      setNotices(
+        computeSettingsNotices({
+          lastAuto: backup.lastAuto,
+          clockSkew: backup.clockSkew,
+          latestBackupAt: backup.latestBackupAt,
+          updateState: update.state,
+          updateVersion: update.version,
+          updateReason: update.reason
+        })
+      );
+    };
+    const applyUpdate = (snapshot: {
+      revision?: number;
+      state: string;
+      info?: { version?: string } | null;
+      reason?: string | null;
+      error?: string | null;
+    }) => {
+      const fields = noticeUpdateFields(snapshot, update.revision);
+      if (!fields) return;
+      update = {
+        revision: fields.revision,
+        state: fields.updateState,
+        version: fields.updateVersion,
+        reason: fields.updateReason
+      };
+      recompute();
+    };
+    const loadBackup = async () => {
       const bapi = backupAPI();
       if (bapi) {
         // info 与 list 分别取：backupDir 坏掉（不可读/指向文件）时 list 会 reject——
         // 那正是最需要红框（自动备份失败）的场景，不能让一个源拖垮另一个
         const [infoR, listR] = await Promise.allSettled([bapi.info(), bapi.list()]);
         if (infoR.status === "fulfilled") {
-          input.lastAuto = infoR.value.lastAuto ?? null;
-          if (infoR.value.clockSkew) input.clockSkew = infoR.value.clockSkew;
+          backup.lastAuto = infoR.value.lastAuto ?? null;
+          backup.clockSkew = infoR.value.clockSkew;
         }
         if (listR.status === "fulfilled") {
           // D235：建于「未来」的备份（时钟回拨遗留）不算「最近一次备份」，否则「已 N 天没有备份」永不触发
-          input.latestBackupAt = latestSaneBackupAt(listR.value.backups.map((b) => b.createdAt));
+          backup.latestBackupAt = latestSaneBackupAt(listR.value.backups.map((b) => b.createdAt));
         }
       }
+      recompute();
+    };
+    const loadUpdate = async () => {
       const uapi = updateAPI();
       if (uapi) {
         try {
-          const snap = await uapi.status();
-          input.updateState = snap.state;
-          input.updateVersion = snap.info?.version ?? null;
-          input.updateError = snap.error ?? null;
+          applyUpdate(await uapi.status());
         } catch { /* 同上 */ }
       }
-      if (alive) setNotices(computeSettingsNotices(input));
     };
-    void load();
-    const timer = window.setInterval(() => { void load(); }, 60000);
+    const off = updateAPI()?.onEvent((event) => {
+      if (alive) applyUpdate({ ...event, state: event.type });
+    });
+    void loadBackup();
+    void loadUpdate();
+    const timer = window.setInterval(() => {
+      void loadBackup();
+      void loadUpdate();
+    }, 60000);
     return () => {
       alive = false;
+      if (off) off();
       window.clearInterval(timer);
     };
   }, []);
@@ -3138,6 +3270,376 @@ function BackupSection() {
   );
 }
 
+// 云端 / 自定义接口发音配置：密钥仅经主进程加密保存，界面从不读取已保存的明文。
+function TtsSection() {
+  const T = useT();
+  const prefs = useTtsPrefs();
+  const [config, setConfig] = useState<any>(null);
+  const [stats, setStats] = useState<{bytes: number; files: number; limitMB: number} | null>(null);
+  const [key, setKey] = useState("");
+  const [voices, setVoices] = useState<TtsVoice[]>([]);
+  const [voicesBusy, setVoicesBusy] = useState(false);
+  const [voicesNotice, setVoicesNotice] = useState("");
+  const [models, setModels] = useState<Array<{ id: string; name: string }>>([]);
+  const [modelsBusy, setModelsBusy] = useState(false);
+  const [modelsNotice, setModelsNotice] = useState("");
+  const [connection, setConnection] = useState({ baseUrl: "", model: "", voice: "", protocolId: "", protocolVersion: 0 });
+  const [discoverPhase, setDiscoverPhase] = useState<"idle" | "checking" | "identified" | "choose" | "none" | "failed" | "ready" | "stale">("idle");
+  const [discoverNotice, setDiscoverNotice] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const connectionRevision = useRef(0);
+  const hydrated = useRef(false);
+  const hydrateConnection = (value: any) => {
+    const source = value?.httptask?.pending || value?.httptask || {};
+    setConnection({
+      baseUrl: source.baseUrl || "",
+      model: source.model || "",
+      voice: source.voice || "",
+      protocolId: source.protocolId || "",
+      protocolVersion: Number(source.protocolVersion) || 0
+    });
+  };
+  const refresh = async () => {
+    if (!window.ttsAPI) return;
+    const [c, st] = await Promise.all([window.ttsAPI.getConfig(), window.ttsAPI.stats()]);
+    setConfig(c);
+    setStats(st);
+    if (!hydrated.current) {
+      hydrateConnection(c);
+      const active = c.httptask?.pending ? null : c.httptask?.discovery;
+      if (active?.protocolId) setDiscoverPhase(active.fresh ? "ready" : "stale");
+      hydrated.current = true;
+    }
+  };
+  useEffect(() => { void refresh().catch(() => setNotice(T("无法读取发音设置"))); }, []);
+  const update = (patch: Record<string, unknown>, onError?: (message: string) => void): Promise<boolean> => {
+    const job = saveQueue.current.catch(() => undefined).then(async () => {
+      try {
+        if (window.ttsAPI) setConfig(await window.ttsAPI.setConfig(patch));
+        return true;
+      } catch (e) {
+        const message = (e instanceof Error ? e.message : "")
+          .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, "")
+          || T("发音设置保存失败");
+        setNotice(message);
+        onError?.(message);
+        return false;
+      }
+    });
+    saveQueue.current = job.then(() => undefined, () => undefined);
+    return job;
+  };
+  const persistConnection = async (
+    next = connection,
+    includeKey = false,
+    tokenValue = key,
+    onError?: (message: string) => void
+  ): Promise<boolean> => {
+    const revision = connectionRevision.current;
+    const pending: Record<string, unknown> = {
+      baseUrl: next.baseUrl,
+      model: next.model,
+      voice: next.voice,
+      protocolId: next.protocolId
+    };
+    if (next.protocolId) pending.protocolVersion = next.protocolVersion;
+    if (includeKey) pending.key = tokenValue;
+    const saved = await update({ httptask: { pending } }, onError);
+    if (saved && revision === connectionRevision.current) {
+      setConnection(next);
+      if (includeKey) setKey("");
+    }
+    return saved;
+  };
+  const invalidateListState = () => {
+    connectionRevision.current += 1;
+    setModels([]);
+    setVoices([]);
+    setModelsNotice("");
+    setVoicesNotice("");
+    setDiscoverPhase("idle");
+    setDiscoverNotice("");
+  };
+  const editConnection = (patch: Partial<typeof connection>) => {
+    const next = { ...connection, ...patch };
+    if (next.baseUrl !== connection.baseUrl || next.protocolId !== connection.protocolId) invalidateListState();
+    setConnection(next);
+  };
+  const editKey = (value: string) => {
+    if (value !== key) invalidateListState();
+    setKey(value);
+  };
+  const detectConnection = async () => {
+    const revision = connectionRevision.current;
+    setDiscoverPhase("checking");
+    setDiscoverNotice("");
+    if (!await persistConnection(connection, Boolean(key.trim()), key, setDiscoverNotice)) {
+      setDiscoverPhase("failed");
+      return;
+    }
+    if (revision !== connectionRevision.current) return;
+    let result;
+    try {
+      result = await withTimeout(window.ttsAPI!.discover("httptask"), 35000, T("检测接口"));
+    } catch (error) {
+      setDiscoverPhase("failed");
+      setDiscoverNotice(error instanceof Error ? error.message : T("检测失败"));
+      return;
+    }
+    if (revision !== connectionRevision.current) return;
+    if (!result.ok) {
+      setDiscoverPhase("failed");
+      setDiscoverNotice(result.message || result.code);
+      return;
+    }
+    if (result.status === "matched" && result.matches.length === 1) {
+      const match = result.matches[0];
+      const next = { ...connection, protocolId: match.id, protocolVersion: match.version };
+      setConnection(next);
+      if (!await persistConnection(next)) {
+        setDiscoverPhase("failed");
+        return;
+      }
+      setDiscoverPhase("identified");
+      setDiscoverNotice(T("已识别接口：{name}", { name: match.displayName }));
+      return;
+    }
+    if (result.status === "multiple") {
+      setDiscoverPhase("choose");
+      setDiscoverNotice(T("发现多个匹配接口，请选择一种内置接口类型。"));
+      return;
+    }
+    setDiscoverPhase("none");
+    setDiscoverNotice(result.message || T("未发现受支持的异步任务协议。"));
+  };
+  const loadModels = async () => {
+    const revision = connectionRevision.current;
+    setModelsBusy(true);
+    setModelsNotice("");
+    try {
+      if (!connection.protocolId) throw new Error(T("请先检测接口，或选择一种内置接口类型。"));
+      if (!await persistConnection(connection, Boolean(key.trim()), key, setModelsNotice)) return;
+      if (revision !== connectionRevision.current) return;
+      const result = await withTimeout(window.ttsAPI!.listModels("httptask"), 35000, T("加载模型"));
+      if (revision !== connectionRevision.current) return;
+      if (!result.ok) throw new Error(result.message || result.code);
+      setModels(result.models);
+      setModelsNotice(result.models.length
+        ? T("已加载 {count} 个模型。", { count: result.models.length })
+        : T("服务未返回可选模型，请手工输入。"));
+    } catch (error) {
+      setModelsNotice(T("加载模型失败：{message}", { message: error instanceof Error ? error.message : T("加载失败") }));
+    } finally {
+      setModelsBusy(false);
+    }
+  };
+  const loadVoices = async () => {
+    const revision = connectionRevision.current;
+    setVoicesBusy(true);
+    setVoicesNotice("");
+    try {
+      if (!connection.protocolId) throw new Error(T("请先检测接口，或选择一种内置接口类型。"));
+      if (!await persistConnection(connection, Boolean(key.trim()), key, setVoicesNotice)) return;
+      if (revision !== connectionRevision.current) return;
+      const result = await withTimeout(window.ttsAPI!.listVoices("httptask"), 35000, T("加载音色"));
+      if (revision !== connectionRevision.current) return;
+      if (!result.ok) throw new Error(result.message || result.code);
+      setVoices(result.voices);
+      setVoicesNotice(result.voices.length
+        ? T("已加载 {count} 个音色。", { count: result.voices.length })
+        : T("服务未返回可选音色，请手工输入。"));
+    } catch (error) {
+      setVoicesNotice(T("加载音色失败：{message}", { message: error instanceof Error ? error.message : T("加载失败") }));
+    } finally {
+      setVoicesBusy(false);
+    }
+  };
+  const activateConnection = async (): Promise<boolean> => {
+    if (!await persistConnection(connection, Boolean(key.trim()), key, setDiscoverNotice)) return false;
+    const activated = await update({ httptask: { activate: true } }, (message) => setDiscoverNotice(message));
+    if (!activated) {
+      setDiscoverPhase("failed");
+      return false;
+    }
+    setKey("");
+    setDiscoverPhase("identified");
+    setDiscoverNotice(T("连接已保存并使用，可测试发音。"));
+    return true;
+  };
+  const cancelDraft = async () => {
+    if (!await update({ httptask: { pending: null } })) return;
+    invalidateListState();
+    const active = config.httptask;
+    setConnection({
+      baseUrl: active?.baseUrl || "",
+      model: active?.model || "",
+      voice: active?.voice || "",
+      protocolId: active?.protocolId || "",
+      protocolVersion: Number(active?.protocolVersion) || 0
+    });
+    setModels([]);
+    setVoices([]);
+    setModelsNotice("");
+    setVoicesNotice("");
+    setDiscoverPhase("idle");
+    setDiscoverNotice(T("已放弃新配置，原连接保持不变。"));
+  };
+  if (!config) return <SettingsSection id="sec-tts" title={T("发音与朗读")}><p>{notice || T("加载中…")}</p></SettingsSection>;
+  const provider = config.provider as "system" | "local" | "httptask" | "gemini" | "azure" | "openai" | "google" | "elevenlabs" | "volc" | "qwen" | "stepfun";
+  const localLike = provider === "local" || provider === "httptask";
+  const cloudProvider = provider !== "system" && !localLike;
+  const asyncProtocols: Array<{ id: string; displayName: string; version: number; supportsModels?: boolean; supportsVoices?: boolean }> = config.asyncProtocols || [];
+  const selectedProtocol = asyncProtocols.find((item) => item.id === connection.protocolId);
+  const protocolSupportsModels = selectedProtocol?.supportsModels !== false;
+  const protocolSupportsVoices = selectedProtocol?.supportsVoices !== false;
+  const hasLegacyTask = Boolean(config.httptask?.profile);
+  const hasDraft = Boolean(config.httptask?.pending);
+  const keyUrl = ttsKeyUrl(provider, config.openai?.baseUrl || "");
+  const accentNotice = ttsAccentNotice(provider, config);
+  const field = (name: string, label: string, placeholder?: string) => <label className="settings-row" key={`${provider}-${name}`}><span className="settings-row-label">{T(label)}</span><input id={`tts-${provider}-${name}`} key={`${provider}-${name}-${config[provider]?.[name]}`} defaultValue={config[provider]?.[name] || ""} placeholder={placeholder ? T(placeholder) : undefined} onBlur={e => { if (e.target.value !== config[provider]?.[name]) void update({ [provider]: { [name]: e.target.value } }); }} /></label>;
+  const note = (text: string) => <p key={`${provider}-note-${text}`}>{T(text)}</p>;
+  return <SettingsSection id="sec-tts" title={T("发音与朗读")}>
+    <label className="settings-row"><span className="settings-row-label">{T("语音服务")}</span><select value={provider} onChange={e => { setKey(""); invalidateListState(); void update({ provider: e.target.value }); }}>
+      <option value="system">{T("系统语音")}</option>
+      <optgroup label={T("自定义接口")}><option value="local">{T("OpenAI 兼容 TTS（同步）")}</option><option value="httptask">{T("HTTP 异步任务 TTS（提交 / 轮询）")}</option></optgroup>
+      <optgroup label={T("国际服务")}><option value="gemini">Gemini</option><option value="azure">Azure</option><option value="openai">OpenAI / {T("兼容服务")}</option><option value="google">Google Cloud</option><option value="elevenlabs">ElevenLabs</option></optgroup>
+      <optgroup label={T("国内服务")}><option value="volc">{T("豆包 Seed TTS 3.0")}</option><option value="qwen">{T("阿里云百炼 Qwen TTS")}</option><option value="stepfun">{T("阶跃星辰 StepAudio 3")}</option></optgroup>
+    </select></label>
+    {accentNotice && note(accentNotice)}
+    {note("语言自动识别可能有误，可手动切换。口音效果取决于语音服务。")}
+    {provider !== "system" && <>
+      {provider === "local" && <>
+        {note("同步单请求接口：每次合成直接向兼容 OpenAI 的音频接口返回音频；软件不会下载模型或启动外部程序。")}
+        {note("服务地址只允许 localhost、127.0.0.1 或 ::1；请先在外部程序中加载所需模型。")}
+        {field("baseUrl", "服务地址", "http://127.0.0.1:8080/v1")}
+        {field("model", "模型标识", "例如：voxcpm2")}
+        {field("voice", "音色", "留空则不发送")}
+      </>}
+      {provider === "httptask" && <>
+        {hasLegacyTask && <p role="status">{T("旧版自定义协议连接仍可使用；完成并启用新连接前不会覆盖它。")}</p>}
+        {note("填写服务地址和必要令牌，再点击“检测接口”。打开设置页不会自动联网。")}
+        {note("检测只读取接口能力，不发送朗读文字。协议识别成功后可分别加载模型与音色，也可手工输入。")}
+        {note("文字会发送到所配置的服务及其上游；是否离线或在本机运行取决于该服务。")}
+        <label className="settings-row"><span className="settings-row-label">{T("服务地址")}</span><input id="tts-httptask-baseUrl" value={connection.baseUrl} placeholder="https://api.example.com" onChange={e => editConnection({ baseUrl: e.target.value })} onBlur={() => void persistConnection()} /></label>
+        <div className="settings-row">
+          <label className="settings-row-label" htmlFor="tts-key">{T("访问令牌")}</label>
+          <input id="tts-key" type="password" autoComplete="off" value={key} onChange={e => editKey(e.target.value)} placeholder={(config.httptask?.pending?.hasKey || config.httptask?.hasKey) ? T("已保存；输入新令牌可替换") : T("输入服务提供的访问令牌")} />
+          <button type="button" disabled={!key.trim()} onClick={() => void persistConnection(connection, true, key, setDiscoverNotice).then(saved => { if (saved) invalidateListState(); })}>{T("保存")}</button>
+          {(config.httptask?.pending?.hasKey || config.httptask?.hasKey) && <button type="button" onClick={() => void persistConnection(connection, true, "", setDiscoverNotice).then(saved => { if (saved) invalidateListState(); })}>{T("删除")}</button>}
+        </div>
+        <div className="settings-row">
+          <button type="button" disabled={discoverPhase === "checking"} onClick={() => void detectConnection()}>{discoverPhase === "checking" ? T("检测中…") : T("检测接口")}</button>
+          {hasDraft && <button type="button" onClick={() => void cancelDraft()}>{T("放弃新配置")}</button>}
+          {discoverNotice && <span role="status">{discoverNotice}</span>}
+        </div>
+        <label className="settings-row"><span className="settings-row-label">{T("接口类型")}</span><select id="tts-httptask-protocol" value={connection.protocolId} onChange={e => {
+          const selected = asyncProtocols.find((item) => item.id === e.target.value);
+          const next = { ...connection, protocolId: selected?.id || "", protocolVersion: selected?.version || 0 };
+          invalidateListState();
+          setConnection(next);
+          void persistConnection(next);
+        }}>
+          <option value="">{T("自动检测")}</option>
+          {asyncProtocols.map((item) => <option key={item.id} value={item.id}>{item.displayName}</option>)}
+        </select></label>
+        <p className="form-hint">{T("接口类型由应用内置并经过固定契约验证；未识别的服务会明确提示不支持。")}</p>
+        {protocolSupportsModels ? <div className="settings-row">
+          <label className="settings-row-label" htmlFor="tts-httptask-model">{T("模型")}</label>
+          <TtsVoicePicker
+            id="tts-httptask-model"
+            key={`httptask-model-${connection.model}-${models.length}`}
+            defaultValue={connection.model}
+            placeholder={T("选择加载结果，或手工输入模型标识")}
+            voices={models.map((model) => ({ id: model.id, name: model.name, locale: "", gender: "" }))}
+            showDetails={false}
+            toggleLabel={T("模型")}
+            onCommit={value => {
+              const next = { ...connection, model: value };
+              setConnection(next);
+              void persistConnection(next);
+            }}
+          />
+          <button type="button" disabled={modelsBusy || !connection.protocolId} onClick={() => void loadModels()}>{modelsBusy ? T("加载中…") : T("加载模型")}</button>
+        </div> : <p className="form-hint">{T("该接口不需要模型。")}</p>}
+        {modelsNotice && <p role="status">{modelsNotice}</p>}
+        <div className="settings-row">
+          <label className="settings-row-label" htmlFor="tts-httptask-voice">{T("音色")}</label>
+          <TtsVoicePicker
+            id="tts-httptask-voice"
+            key={`httptask-voice-${connection.voice}-${voices.length}`}
+            defaultValue={connection.voice}
+            placeholder={T("选择加载结果，或手工输入音色标识")}
+            voices={voices}
+            toggleLabel={T("音色")}
+            onCommit={value => {
+              const next = { ...connection, voice: value };
+              setConnection(next);
+              void persistConnection(next);
+            }}
+          />
+          {protocolSupportsVoices && <button type="button" disabled={voicesBusy || !connection.protocolId} onClick={() => void loadVoices()}>{voicesBusy ? T("加载中…") : T("加载音色")}</button>}
+        </div>
+        {voicesNotice && <p role="status">{voicesNotice}</p>}
+        <div className="settings-row">
+          <button type="button" onClick={() => void activateConnection()}>{T("保存并使用")}</button>
+          {discoverPhase === "choose" && <span role="status">{T("请选择一种内置接口类型。")}</span>}
+        </div>
+      </>}
+      {cloudProvider && <>
+        {keyUrl && <p className="form-hint"><a href={keyUrl} target="_blank" rel="noreferrer">{T("获取 API Key")}</a></p>}
+        {provider === "openai" && !keyUrl && <p className="form-hint">{T("请到所选兼容服务商的控制台获取 API Key。")}</p>}
+      </>}
+      {provider !== "httptask" && <div className="settings-row"><label className="settings-row-label" htmlFor="tts-key">{localLike ? T("访问令牌（可选）") : "API Key"}</label><input id="tts-key" type="password" autoComplete="off" value={key} onChange={e => setKey(e.target.value)} placeholder={config[provider]?.hasKey ? T(localLike ? "已保存；输入新令牌可替换" : "已保存；输入新 Key 可替换") : T(localLike ? "服务要求鉴权时填写" : "输入 API Key")} /><button type="button" disabled={!key.trim()} onClick={() => { void update({ [provider]: { key: key.trim() } }).then(saved => { if (saved) setKey(""); }); }}>{T("保存")}</button>{config[provider]?.hasKey && <button type="button" onClick={() => void update({ [provider]: { key: "" } })}>{T("删除")}</button>}</div>}
+      <p>{config.encryptionStrength === "secure" ? T("密钥由系统密钥库加密保存。") : T("系统密钥库不可用，密钥仅在本次运行中保留。")}</p>
+      {cloudProvider && <>
+        {(provider === "gemini" || provider === "openai") && <label className="check-inline"><input type="checkbox" checked={!!config[provider].reuseAi} onChange={e => void update({ [provider]: { reuseAi: e.target.checked } })} />{T("复用 AI 服务中的同厂商 Key（可用时）")}</label>}
+        {provider === "gemini" && field("model", "模型")}
+        {provider === "azure" && field("region", "区域")}
+        {provider === "openai" && <>{field("baseUrl", "服务地址")}{field("model", "模型")}{field("voice", "音色")}</>}
+        {provider === "elevenlabs" && <>{note("音色留空时按语言、口音与性别自动选择；也可填写 ElevenLabs 音色 ID。")}{field("model", "模型")}{field("voice", "音色", "留空自动选择")}</>}
+        {provider === "volc" && <>{note("火山引擎控制台创建 API Key；音色需属于 Seed TTS 3.0。")}{field("model", "模型")}{field("voice", "音色", "留空自动选择")}</>}
+        {provider === "qwen" && <>{note("阿里云百炼控制台获取 API Key 与工作空间 ID；模型使用 Qwen-Audio-TTS。")}{field("workspaceId", "工作空间 ID", "llm-…")}{field("region", "区域", "cn-beijing")}{field("model", "模型")}{field("voice", "音色", "留空自动选择")}{!config.qwen?.workspaceId && <p role="status">{T("使用阿里云百炼前必须填写工作空间 ID。")}</p>}</>}
+        {provider === "stepfun" && <>{note("阶跃星辰控制台创建 API Key；单次最多 1000 字符。")}{field("model", "模型")}{field("voice", "音色", "留空自动选择")}</>}
+        <label className="settings-row"><span className="settings-row-label">{T("声音")}</span><select value={config.gender} onChange={e => void update({ gender: e.target.value })}><option value="female">{T("女声")}</option><option value="male">{T("男声")}</option></select></label>
+      </>}
+    </>}
+    <div className="settings-row"><button type="button" disabled={busy} onClick={async () => {
+      setBusy(true); setNotice("");
+      try {
+        if (provider === "system") { void speak("Hello, this is a pronunciation test.", { lang: "en" }); setNotice(T("正在播放测试语音")); }
+        else {
+          if (provider === "httptask") {
+            if (!await activateConnection()) return;
+          } else {
+            const typedKey = key.trim();
+            if (typedKey) {
+              if (!await update({ [provider]: { key: typedKey } })) throw new Error(T("发音设置保存失败"));
+              setKey("");
+            }
+          }
+          if (provider === "local") {
+            const valueOf = (name: string) => (document.getElementById(`tts-local-${name}`) as HTMLInputElement | null)?.value ?? config.local?.[name] ?? "";
+            if (!await update({ local: { baseUrl: valueOf("baseUrl"), model: valueOf("model"), voice: valueOf("voice") } })) {
+              throw new Error(T("发音设置保存失败"));
+            }
+          }
+          const result = await withTimeout(window.ttsAPI!.test(provider), provider === "httptask" ? 130000 : 45000, T("测试"));
+          if (!result.ok) throw new Error(result.message || result.code);
+          setNotice(T("正在播放测试语音"));
+          if (!await playSrc(result.src, undefined, result.src, result.provider === "local" ? "local" : "cloud")) throw new Error(T("无法播放测试音频"));
+        }
+      } catch (e) { setNotice(e instanceof Error ? e.message : T("测试失败")); } finally { setBusy(false); void refresh(); }
+    }}>{busy ? T("测试中…") : T("测试发音")}</button>{notice && <span role="status">{notice}</span>}</div>
+    <h4>{T("默认口音")}</h4>
+    {LANGS.filter(l => l.variants.length > 1).map(l => <label className="settings-row" key={l.lang}><span className="settings-row-label">{T(l.name)}</span><select value={l.variants.some(v => v.id === prefs.accents[l.lang]) ? prefs.accents[l.lang] : l.defaultVariant} onChange={e => setAccentPref(l.lang, e.target.value)}>{l.variants.map(v => <option key={v.id} value={v.id}>{T(v.label)}</option>)}</select></label>)}
+    <h4>{T("音频缓存")}</h4><p>{stats ? `${stats.files} · ${(stats.bytes / 1048576).toFixed(1)} MB` : "—"}</p>
+    <label className="settings-row"><span className="settings-row-label">{T("缓存上限（MB）")}</span><input type="number" min={50} max={4000} key={config.cacheLimitMB} defaultValue={config.cacheLimitMB} onBlur={e => { const n = Number(e.target.value); if (n >= 50 && n <= 4000) void update({ cacheLimitMB: n }); else { e.target.value = String(config.cacheLimitMB); setNotice(T("缓存上限须为 50–4000 MB")); } }} /></label>
+    <button type="button" onClick={() => void window.ttsAPI?.clearCache().then(refresh).catch(() => setNotice(T("清空缓存失败")))}>{T("清空音频缓存")}</button>
+  </SettingsSection>;
+}
+
 // ---------- 词典与查词（v32，D31；v48.70/D114 由「词典/下载」改名）----------
 const DICT_LOCAL_IMPORT_ID = "__local_import__"; // 与主进程 dict:importFile 的进度通道 id 一致
 function DictSection() {
@@ -3287,10 +3789,10 @@ function DictSection() {
       <div className="settings-row">
         <span className="settings-row-label">
           {T("发音来源")}
-          <SettingsInfo label={T("发音来源")}>{T("TTS＝离线可用（Windows 需语言语音包）；在线＝真人音频，缺失时回落 TTS。")}</SettingsInfo>
+          <SettingsInfo label={T("发音来源")}>{T("TTS＝优先使用「发音与朗读」的云端服务，失败或未配置时回退系统语音（Windows 需语言语音包）；在线＝真人音频，缺失时回落 TTS。")}</SettingsInfo>
         </span>
         <div className="seg-tabs" role="radiogroup" aria-label={T("发音来源")}>
-          <button className={audioSource === "tts" ? "active" : ""} onClick={() => changeAudioSource("tts")}>{T("系统 TTS")}</button>
+          <button className={audioSource === "tts" ? "active" : ""} onClick={() => changeAudioSource("tts")}>{T("TTS（云端优先）")}</button>
           <button className={audioSource === "online" ? "active" : ""} onClick={() => changeAudioSource("online")}>{T("在线音频")}</button>
         </div>
       </div>
@@ -4023,7 +4525,7 @@ export default function SettingsPanel({
   const backdrop = useOverlayBackdrop(panelRef, requestClose);
 
   // 滚动时同步左导航高亮（v45 引入的收敛修正全部继承：scroll + scrollend + 220ms 尾随测一次）。
-  // v48.70（D114）：13 个导航项与 13 个区块一一对应（SECTION_GROUPS 生成 navIds），
+  // v48.70（D114）：导航项与区块一一对应（SECTION_GROUPS 生成 navIds；v49.220 / D392 起为 14 项），
   // 不再需要「跳过无导航节」的特判；子块 id（sec-learningday/sec-siblingbury/sec-global）
   // 挂在 div 上、不带 .settings-section 类，天然不进测量集。
   // 审计 #52：原实现每个 scroll 事件都重跑 querySelectorAll + getComputedStyle + 对**全部**区块
@@ -4262,6 +4764,7 @@ export default function SettingsPanel({
             {/* 智能 */}
             <AISection />
             <DictSection />
+            <TtsSection />
             <KgVectorSettings />
             <SourceTermsSection />
             <KgAtlasSettings />

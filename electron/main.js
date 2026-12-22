@@ -56,6 +56,7 @@ app.setAppUserModelId(NUTATION_APP_ID);
 const annotationRange = require("./annotationRange");
 // C-08：bookasset:// 路径解析（纯函数，越界/非法 id 返回 null）
 const { resolveBookassetPath } = require("./bookassetPath");
+const assetRemote = require("./assetRemote");
 // C-09：权限请求默认拒绝（仅剪贴板写入放行），创建任何窗口前安装
 const { installPermissionHandlers } = require("./permissions");
 // C-28（D-09）：关闭窗口收托盘的取值归一（显式 true/false 尊重；未设置按平台默认，linux 关）
@@ -270,6 +271,8 @@ const {
 protocol.registerSchemesAsPrivileged([
   { scheme: "bookasset", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
   { scheme: "nuiimg", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+  // D392：云端 TTS 音频缓存（只读 userData/cache/tts，文件名＝内容哈希）
+  { scheme: "nuitts", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
   // M6-2 修订（v28）：pdf.js 的 cMap/标准字体资源——file:// 页面里 fetch file:// 会被 Chromium 拦截
   // （导致字形数据加载失败→白轮廓无文字+重试风暴），走特权协议供渲染进程与 worker fetch
   // 扫描页的 JPX/JBIG2 WASM 与 fallback decoder 由 PDF.js 通过 pdfres 从阅读页加载；
@@ -295,6 +298,36 @@ ipcMain.handle("genui:imageResolve", (_e, input) => genuiImage.resolve(input || 
 ipcMain.handle("genui:imageToAsset", (_e, input) => genuiImage.toAsset(input || {}, dbModule.createAssetForItem));
 ipcMain.handle("genui:imageDataUrl", (_e, src) => genuiImage.dataUrl(src));
 ipcMain.handle("genui:imageClearCache", () => genuiImage.clearCache());
+
+// D392：发音（云端 TTS + 系统 TTS 兜底）。Key 只在主进程；渲染层拿到的是 nuitts:// 缓存地址。
+const { createTtsService } = require("./ttsService");
+const tts = createTtsService({
+  userData: app.getPath("userData"),
+  fetch: (url, init) => net.fetch(url, init),
+  vault: require("./keyVault"),
+  aiPresetKey: (preset) => require("./ai").getPresetKey(preset)
+});
+ipcMain.handle("tts:getConfig", () => tts.getConfig());
+ipcMain.handle("tts:setConfig", (_e, partial) => tts.setConfig(partial || {}));
+ipcMain.handle("tts:synthesize", (_e, input, opts) =>
+  tts.synthesize(input || {}, { cacheOnly: !!(opts && opts.cacheOnly), regenerate: !!(opts && opts.regenerate) && !(opts && opts.cacheOnly) })
+);
+// 重新生成发音：把全库对旧固化音频的引用改指新资产（卡片 / 摘录 / 批注 / 日记；旧资产文件保留）
+ipcMain.handle("tts:replaceAsset", (_e, input) => {
+  try {
+    return { ok: true, ...dbModule.replaceAssetReference(input && input.from, input && input.to) };
+  } catch (e) {
+    return { ok: false, error: e && e.message ? e.message : String(e) };
+  }
+});
+ipcMain.handle("tts:pin", (_e, input) => tts.pin(input || {}, dbModule.createAssetForItem));
+ipcMain.handle("tts:test", (_e, provider) => tts.test(typeof provider === "string" ? provider : undefined));
+ipcMain.handle("tts:discover", (_e, provider) => tts.discover(typeof provider === "string" ? provider : ""));
+ipcMain.handle("tts:listModels", (_e, provider) => tts.listModels(typeof provider === "string" ? provider : ""));
+ipcMain.handle("tts:listVoices", (_e, provider) => tts.listVoices(typeof provider === "string" ? provider : ""));
+ipcMain.handle("tts:clearCache", () => tts.clearCache());
+ipcMain.handle("tts:stats", () => tts.stats());
+app.on("before-quit", () => tts.flushIndex());
 
 ipcMain.handle("settings:get", (_e, scope, key) => {
   const all = readSettings();
@@ -389,6 +422,13 @@ ipcMain.handle("settings:set", (_e, scope, key, value) => {
   if (!all[scope]) all[scope] = {};
   all[scope][key] = value;
   writeSettings(all);
+  if (scope === "app" && key === "updateAutoCheck") {
+    try {
+      updater.onSettingChanged(key, value);
+    } catch {
+      /* 更新器尚未初始化或已停止时不影响设置本身 */
+    }
+  }
   if (scope === "app" && key === "behavior") {
     try { behavior.setBehaviorConfig(value); } catch { /* BDI 失败不影响设置本身 */ }
   }
@@ -1074,6 +1114,22 @@ ipcMain.handle("assets:saveImage", (_e, ownerKey, ext, base64, kind) => {
   }
 });
 
+// v49.237 / D409：本地音频文件落盘（MarkdownEditor / ClozeField / 批注的「插入音频」与粘贴 / 拖放）。
+// 扩展名限 mp3|wav|ogg|m4a，≤10MB（createAssetForItem 内守卫）；kind 决定文件名前缀 aud-。
+ipcMain.handle("assets:saveAudio", (_e, ownerKey, ext, base64, kind) => {
+  try {
+    const cleanExt = String(ext || "").toLowerCase().replace(/^\./, "");
+    if (!["mp3", "wav", "ogg", "m4a"].includes(cleanExt)) return { error: "不支持的音频格式" };
+    const buf = Buffer.from(String(base64 || ""), "base64");
+    return dbModule.createAssetForItem(String(ownerKey), String(kind || "audio"), cleanExt, buf);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+// v49.237 / D409：用户内容里遗留的 http(s) 媒体（粘贴 / 导入的远程图片 / 音频）→ 主进程下载并固化本地资产
+ipcMain.handle("assets:fetchRemote", (_e, ownerKey, url, kind) => assetRemote.fetchRemote({ ownerKey, url, kind }, dbModule.createAssetForItem));
+
 // D122 窗口内截图：截取**发起请求的窗口**内的视口矩形（CSS px，webContents.capturePage 按 DIP 取）。
 // 能截到 foliate iframe / PDF canvas 这类渲染层 DOM 读不到像素的内核；矩形夹进窗口内容区，越界/空 ⇒ null。
 // D265（v49.99）：原阅读器工具栏截图入口退役，改由侧栏制卡台「图片挖空」消费（截阅读区/摘录卡面，不隐藏窗口）。
@@ -1109,6 +1165,8 @@ const backupOpts = () => ({
   // 批次 C（D-TEST-18）：已软删书的 id 交给备份侧，打包时跳过它们的 assets 目录。
   // backup.js 不 require db 层（它的依赖注入一直是 opts.*），所以在这里塞进来。
   deletedItemIds: new Set(dbModule.listDeletedItemIds()),
+  // v49.237 / D410：已软删书目目录里仍被未删除卡片 / 摘录 / 批注 / 日记引用的文件照常打包
+  referencedAssetPaths: dbModule.referencedAssetPaths(),
   appVersion: app.getVersion(),
   // C-38c（审计）：设备 ID 与库 schema 版本进备份 meta（信息性；device.json 本身不进备份清单）
   deviceId: getDeviceId(app.getPath("userData")),
@@ -1418,6 +1476,8 @@ ipcMain.handle("dict:removeSource", async (_e, id) => {
 });
 ipcMain.handle("dict:cacheGet", (_e, providerId, language, word) => dbModule.getDictCache(String(providerId), String(language), String(word)));
 ipcMain.handle("dict:cacheSet", (_e, providerId, language, word, entry) => dbModule.setDictCache(String(providerId), String(language), String(word), entry));
+// v49.237 / D410：在线词典音频固化——主进程下载（仅 HTTPS 词典源、audio/*、≤10MB）→ assets(kind="dict-audio")
+ipcMain.handle("dict:fetchAudio", async (_e, url, ownerKey) => dictStore.fetchAudio({ url, ownerKey }, dbModule.createAssetForItem));
 
 // 词典文件/目录 → 词条行（下载与手动导入共用路由）：.csv(ECDICT)/.u8(CC-CEDICT)/.gz(嗅探：kaikki JSONL/JMdict XML/ECDICT CSV)
 // /.zip(内含 db/u8/csv)/.db/.sqlite(jamdict schema 探测 → ECDICT)/.jsonl(kaikki)/StarDict 三件套目录/.dsl
@@ -2683,6 +2743,14 @@ app.whenReady().then(async () => {
     return image ? new Response(image.bytes, { headers: { "content-type": image.mime, "x-content-type-options": "nosniff" } }) : new Response(null, { status: 404 });
   });
   setTimeout(() => genuiImage.maintainCache(), 5000).unref?.();
+  // D392：TTS 缓存音频（损坏 / 非音频 / 越界路径一律 404）
+  protocol.handle("nuitts", (request) => {
+    const clip = tts.readClip(request.url);
+    return clip
+      ? new Response(clip.bytes, { headers: { "content-type": clip.mime, "content-length": String(clip.bytes.length), "accept-ranges": "none", "x-content-type-options": "nosniff" } })
+      : new Response(null, { status: 404 });
+  });
+  setTimeout(() => tts.maintainCache(), 8000).unref?.();
 
   // M6-2 修订（v28）：pdfres:// 协议——供 pdf.js 加载 cMap/标准字体/ICC/JSXX-wasm 四类资源
   // （host=cmaps|standard_fonts|iccs|wasm，path=文件名；缺 icc/wasm 时渲染任务会卡死在 loading 态）。
@@ -2940,6 +3008,7 @@ function startDevServerWatchdog() {
 // （before-quit 早于窗口关闭；prepareQuit 置 quitting 标记，否则捕获窗口的 close 会被拦成隐藏）
 app.on("before-quit", () => {
   appQuitting = true;
+  updater.shutdown();
   quickCapture.prepareQuit();
   workbenchWindow.prepareQuit();
   tray.destroy();

@@ -26,6 +26,7 @@ export function buildTextIndex(root: Node): TextIndex {
       let p = n.parentElement;
       while (p) {
         if (SKIP.has(p.tagName.toUpperCase())) return 2; // FILTER_REJECT
+        if (p.classList?.contains("nui-ruby-rt")) return 2; // PDF 注音块（furigana.ts）：canonical 已剔除
         p = p.parentElement;
       }
       return 1; // FILTER_ACCEPT

@@ -1,7 +1,7 @@
 // D299：组件复制——同时写入 text/plain（Markdown，任意编辑器/Anki/制卡面板可用）与 text/html（富文本，
 // Word/飞书/Notion 等粘贴保留表格与公式），HTML 根元素携带 data-nui（base64 JSON），
 // 将来制卡面板粘贴可据此无损还原为原生组件（任务卡 T-G5）。
-import { blockToMarkdown, fmtSci, parseUIBlock, type TreeNode, type UIBlock } from "./spec";
+import { blockToMarkdown, fmtSci, PARSE_KIND_LABEL, PARSE_KINDS, parseUIBlock, type TreeNode, type UIBlock } from "./spec";
 import type { ImageResolveResult } from "./imageAPI";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
@@ -47,8 +47,8 @@ export function blockToHtml(b: UIBlock, formulaHtml?: string, image?: { src: str
     case "quiz":
       body = `<p>${esc(b.question)}</p><ol type="A">${b.options.map((o, i) => `<li>${esc(o)}${i === b.answer ? " ✓" : ""}</li>`).join("")}</ol>${b.explain ? `<p>${esc(b.explain)}</p>` : ""}`;
       break;
-    case "pronounce":
-      body = `<ul>${b.items.map((i) => `<li><strong>${esc(i.text)}</strong>${i.ipa ? ` /${esc(i.ipa)}/` : ""}${i.meaning ? `：${esc(i.meaning)}` : ""}</li>`).join("")}</ul>`;
+    case "speech":
+      body = `<ul>${b.items.map((i) => `<li>${esc(i.text)}</li>`).join("")}</ul>`;
       break;
     case "glossary":
       body = `<dl>${b.terms.map((t) => `<dt><strong>${esc(t.term)}</strong>${t.alias ? `（${esc(t.alias)}）` : ""}</dt><dd>${esc(t.def)}</dd>`).join("")}</dl>`;
@@ -66,6 +66,19 @@ export function blockToHtml(b: UIBlock, formulaHtml?: string, image?: { src: str
       break;
     case "breakdown":
       body = `<blockquote>${esc(b.sentence)}</blockquote><ul>${b.parts.map((p) => `<li><strong>${esc(p.role)}</strong>：${esc(p.text)}${p.note ? ` —— ${esc(p.note)}` : ""}</li>`).join("")}</ul>`;
+      break;
+    case "parse":
+      body = `<blockquote>${esc(b.sentence)}</blockquote>${b.gloss ? `<p>${esc(b.gloss)}</p>` : ""}${PARSE_KINDS.map((k) => {
+        const rows = b.items.filter((i) => i.kind === k);
+        if (!rows.length) return "";
+        return `<p><strong>${esc(PARSE_KIND_LABEL[k])}</strong></p><ul>${rows
+          .map((i) => {
+            const meta = [i.reading, i.pos].filter(Boolean).join(" · ");
+            const extra = [i.rule, i.steps?.join(" → "), i.warn].filter(Boolean).join("；");
+            return `<li><strong>${esc(i.form ?? i.text)}</strong>${meta ? `（${esc(meta)}）` : ""}：${esc(i.meaning)}${extra ? `（${esc(extra)}）` : ""}</li>`;
+          })
+          .join("")}</ul>`;
+      }).join("")}`;
       break;
     case "html":
       body = `<pre>${esc(b.html)}</pre>`;

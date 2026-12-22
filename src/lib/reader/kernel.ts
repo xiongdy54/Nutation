@@ -22,6 +22,8 @@ export interface ReaderSelection {
   pageIndex?: number;
   /** 选区起点附近的原文片段（文本级兜底锚点，约 ≤60 字） */
   anchorText: string;
+  /** 选区含注音时的 ruby 形式（<ruby>汉字<rt>读音</rt></ruby>）；text 恒为剔除注音后的正文 */
+  rubyText?: string;
 }
 
 /** 宿主视口坐标（UI 专用，非语义数据） */

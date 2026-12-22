@@ -52,6 +52,21 @@ contextBridge.exposeInMainWorld("genuiImageAPI", {
   clearCache: () => ipcRenderer.invoke("genui:imageClearCache")
 });
 
+// D392：发音（云端 TTS + 缓存 + 制卡固化）。永不下发 Key；音频以 nuitts:// 地址给出
+contextBridge.exposeInMainWorld("ttsAPI", {
+  getConfig: () => ipcRenderer.invoke("tts:getConfig"),
+  setConfig: (partial) => ipcRenderer.invoke("tts:setConfig", partial),
+  synthesize: (input, opts) => ipcRenderer.invoke("tts:synthesize", input, opts),
+  pin: (input) => ipcRenderer.invoke("tts:pin", input),
+  replaceAsset: (input) => ipcRenderer.invoke("tts:replaceAsset", input),
+  test: (provider) => ipcRenderer.invoke("tts:test", provider),
+  discover: (provider) => ipcRenderer.invoke("tts:discover", provider),
+  listModels: (provider) => ipcRenderer.invoke("tts:listModels", provider),
+  listVoices: (provider) => ipcRenderer.invoke("tts:listVoices", provider),
+  clearCache: () => ipcRenderer.invoke("tts:clearCache"),
+  stats: () => ipcRenderer.invoke("tts:stats")
+});
+
 contextBridge.exposeInMainWorld("windowAPI", {
   minimize: () => ipcRenderer.send("win:minimize"),
   maximize: () => ipcRenderer.send("win:maximize"),
@@ -95,6 +110,7 @@ contextBridge.exposeInMainWorld("updateAPI", {
   check: () => ipcRenderer.invoke("update:check"),
   download: () => ipcRenderer.invoke("update:download"),
   install: () => ipcRenderer.invoke("update:install"),
+  openRelease: () => ipcRenderer.invoke("update:open-release"),
   onEvent: (cb) => {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on("update:event", handler);
@@ -283,6 +299,10 @@ contextBridge.exposeInMainWorld("similarityAPI", {
 contextBridge.exposeInMainWorld("assetsAPI", {
   pickOcclusionImage: (ownerKey) => ipcRenderer.invoke("assets:pickOcclusionImage", ownerKey),
   saveImage: (ownerKey, ext, base64, kind) => ipcRenderer.invoke("assets:saveImage", ownerKey, ext, base64, kind),
+  // v49.237 / D409：本地音频文件落盘（mp3|wav|ogg|m4a，≤10MB）
+  saveAudio: (ownerKey, ext, base64, kind) => ipcRenderer.invoke("assets:saveAudio", ownerKey, ext, base64, kind),
+  // v49.237 / D409：远程 http(s) 媒体经主进程下载并落资产（仅 HTTPS 公网、≤10MB、禁重定向）
+  fetchRemote: (ownerKey, url, kind) => ipcRenderer.invoke("assets:fetchRemote", ownerKey, url, kind),
   // D122 阅读器「截图」：截取本窗口内的视口矩形 → PNG dataURL（进入图片挖空编辑器）
   captureRegion: (rect) => ipcRenderer.invoke("reader-capture:region", rect),
   // D123 修订 3：整屏框选截图（取消/失败 ⇒ null）
@@ -321,6 +341,8 @@ contextBridge.exposeInMainWorld("dictAPI", {
   removeSource: (id) => ipcRenderer.invoke("dict:removeSource", id),
   cacheGet: (providerId, language, word) => ipcRenderer.invoke("dict:cacheGet", providerId, language, word),
   cacheSet: (providerId, language, word, entry) => ipcRenderer.invoke("dict:cacheSet", providerId, language, word, entry),
+  // v49.237 / D410：在线词典音频经主进程下载固化（返回 { assetPath } 或 { error }）
+  fetchAudio: (url, ownerKey) => ipcRenderer.invoke("dict:fetchAudio", url, ownerKey),
   pickFile: () => ipcRenderer.invoke("dict:pickFile"),
   importFile: (filePath) => ipcRenderer.invoke("dict:importFile", filePath),
   download: (item) => ipcRenderer.invoke("dict:download", item),

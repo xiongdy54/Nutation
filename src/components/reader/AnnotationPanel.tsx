@@ -17,6 +17,9 @@ import { annotColorCss } from "../AnnotationEditor";
 import ReadMarkdown from "../editor/ReadMarkdown";
 import { IconEllipsis } from "../icons";
 import { useT } from "../../lib/i18n";
+// v49.237 / D409：批注列表就地编辑（Tier 2）媒体插入 / 粘贴 / 实时预览
+import { buildAudioMarkdown, buildNuispeakHref, hasAudioToken } from "../../lib/media/audioToken";
+import { clipboardMediaToMarkdown, isAudioMedia, isImageMedia, isMediaFile, mediaLangTag, saveMediaFile } from "../../lib/media/insert";
 
 export interface AnnotItem {
   id: string;
@@ -107,6 +110,57 @@ export default function AnnotationPanel({
   const [menuPos, setMenuPos] = useState<{ top: number; right: number; up: boolean } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const boxRef = useRef<HTMLElement | null>(null);
+  const editTaRef = useRef<HTMLTextAreaElement | null>(null);
+  const editImgRef = useRef<HTMLInputElement | null>(null);
+  const editAudioRef = useRef<HTMLInputElement | null>(null);
+  const editCaretRef = useRef<[number, number] | null>(null);
+  useLayoutEffect(() => {
+    const el = editTaRef.current;
+    if (!el || !editCaretRef.current) return;
+    const [s, e] = editCaretRef.current;
+    editCaretRef.current = null;
+    try { el.focus({ preventScroll: true }); el.setSelectionRange(s, e); } catch { /* 忽略 */ }
+  }, [draft, editingId]);
+  const insertEditAtCaret = (md: string) => {
+    const el = editTaRef.current;
+    const start = el ? el.selectionStart : draft.length;
+    const end = el ? el.selectionEnd : draft.length;
+    editCaretRef.current = [start + md.length, start + md.length];
+    setDraft(draft.slice(0, start) + md + draft.slice(end));
+  };
+  const onEditPickFiles = async (files: FileList | null, kind: "image" | "audio") => {
+    if (!files || !files.length) return;
+    const parts: string[] = [];
+    for (const f of Array.from(files)) {
+      if (kind === "image" && !isImageMedia(f)) continue;
+      if (kind === "audio" && !isAudioMedia(f)) continue;
+      const md = await saveMediaFile(f, "workbench-assets");
+      if (md) parts.push(md);
+    }
+    if (parts.length) insertEditAtCaret(parts.join(" "));
+  };
+  const insertEditPronounce = () => {
+    const el = editTaRef.current;
+    if (!el) return;
+    const selected = draft.slice(el.selectionStart, el.selectionEnd).trim();
+    if (!selected) return;
+    const href = buildNuispeakHref(mediaLangTag(selected), selected);
+    if (!href) return;
+    insertEditAtCaret(buildAudioMarkdown(selected, href));
+  };
+  const onEditPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const hasFiles = Array.from(cd.files || []).some(isMediaFile);
+    const html = cd.getData("text/html") || "";
+    const hasDataImg = !hasFiles && /<img\b[^>]*src\s*=\s*["']data:image\//i.test(html);
+    if (!hasFiles && !hasDataImg) return;
+    e.preventDefault();
+    void (async () => {
+      const parts = await clipboardMediaToMarkdown(cd, "workbench-assets");
+      if (parts.length) insertEditAtCaret(parts.join(" "));
+    })();
+  };
 
   // 开单（R4.2）：选单改 **fixed 视口定位**——阅读器侧栏的轨（overflow:hidden 开合动画）与列表
   // 滚动容器（overflow:auto）都会把 absolute 选单裁掉/盖住（条目靠可视区底部时实测）。
@@ -243,25 +297,89 @@ export default function AnnotationPanel({
                 </div>
                 {/* 「没写批注就不显示批注行」（R33）：纯高亮与无批注条目只留引文 */}
                 {editingId === it.id ? (
-                  <textarea
-                    className="annot-edit"
-                    data-annot-edit
-                    rows={3}
-                    value={draft}
-                    autoFocus
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={(e) => setDraft(e.target.value)}
-                    onBlur={() => commitEdit(it)}
-                    onKeyDown={(e) => {
-                      if (isImeComposing(e)) return; // 组字中的 Esc / Ctrl+Enter 属于输入法，不提交/不取消编辑
-                      // C-34c：Esc＝先保存再退出（commitEdit 含收起），与 AnnotationEditor 的「Esc 保存并收起」
-                      // 语义对齐（编辑契约 docs/EDIT-CONTRACT.md）——此前是「放弃」，静默丢改动。
-                      if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
-                        e.preventDefault();
-                        commitEdit(it);
-                      }
-                    }}
-                  />
+                  <>
+                    <textarea
+                      ref={editTaRef}
+                      className="annot-edit"
+                      data-annot-edit
+                      rows={3}
+                      value={draft}
+                      autoFocus
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => setDraft(e.target.value)}
+                      onBlur={() => commitEdit(it)}
+                      onPaste={onEditPaste}
+                      onKeyDown={(e) => {
+                        if (isImeComposing(e)) return; // 组字中的 Esc / Ctrl+Enter 属于输入法，不提交/不取消编辑
+                        // C-34c：Esc＝先保存再退出（commitEdit 含收起），与 AnnotationEditor 的「Esc 保存并收起」
+                        // 语义对齐（编辑契约 docs/EDIT-CONTRACT.md）——此前是「放弃」，静默丢改动。
+                        if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
+                          e.preventDefault();
+                          commitEdit(it);
+                        }
+                      }}
+                    />
+                    {/* v49.237 / D409：就地编辑媒体插入（图片 / 音频文件 / 朗读选中文字）+ 实时预览 */}
+                    <div className="annot-media-bar">
+                      <button
+                        type="button"
+                        className="annot-media-btn"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => { e.stopPropagation(); editImgRef.current?.click(); }}
+                        title={T("插入图片")}
+                      >
+                        {T("插入图片")}
+                      </button>
+                      <button
+                        type="button"
+                        className="annot-media-btn"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => { e.stopPropagation(); editAudioRef.current?.click(); }}
+                        title={T("插入音频")}
+                      >
+                        {T("插入音频")}
+                      </button>
+                      <button
+                        type="button"
+                        className="annot-media-btn"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => { e.stopPropagation(); insertEditPronounce(); }}
+                        title={T("朗读选中文字生成发音令牌")}
+                      >
+                        {T("朗读选中")}
+                      </button>
+                    </div>
+                    <input
+                      ref={editImgRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/gif,image/webp"
+                      multiple
+                      hidden
+                      data-noedit
+                      onChange={(e) => {
+                        const files = e.target.files;
+                        e.target.value = "";
+                        void onEditPickFiles(files, "image");
+                      }}
+                    />
+                    <input
+                      ref={editAudioRef}
+                      type="file"
+                      accept="audio/mpeg,audio/wav,audio/ogg,audio/mp4,.mp3,.wav,.ogg,.m4a"
+                      hidden
+                      data-noedit
+                      onChange={(e) => {
+                        const files = e.target.files;
+                        e.target.value = "";
+                        void onEditPickFiles(files, "audio");
+                      }}
+                    />
+                    {(hasAudioToken(draft) || /!\[[^\]]*\]\(/.test(draft)) && (
+                      <div className="annot-editor-preview" data-annot-preview role="group" aria-label={T("预览")}>
+                        <ReadMarkdown text={draft} />
+                      </div>
+                    )}
+                  </>
                 ) : it.comment ? (
                   /* D223：批注显示走 ReadMarkdown（批注可写 markdown/mermaid；p→div 承载块级子元素） */
                   <div

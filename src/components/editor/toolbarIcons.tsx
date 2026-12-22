@@ -143,3 +143,20 @@ export const IconHeading = () => (
     <path d="m11.5 8.5 1.5 2 1.5-2" {...S} />
   </Svg>
 );
+
+/** v49.237 / D409：插入图片（画框 + 山形） */
+export const IconImage = () => (
+  <Svg>
+    <rect x="2.5" y="3.5" width="11" height="9" {...S} />
+    <circle cx="6" cy="6.6" r="1" {...S} />
+    <path d="m4 11.5 3-3 2.2 2.2 1.8-1.6 2.5 2.4" {...S} />
+  </Svg>
+);
+
+/** v49.237 / D409：插入音频（扬声器 + 声波） */
+export const IconAudio = () => (
+  <Svg>
+    <path d="M3 6.2h2.2L8 3.6v8.8L5.2 9.8H3z" {...S} />
+    <path d="M10.2 6a2.8 2.8 0 0 1 0 4M12 4.4a5 5 0 0 1 0 7.2" {...S} />
+  </Svg>
+);
