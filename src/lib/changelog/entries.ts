@@ -11,7 +11,7 @@ import type { ChangelogEntry } from "./index";
 export const CHANGELOG: ChangelogEntry[] = [
   {
     version: "0.0.19",
-    date: "2026-12-23",
+    date: "2026-12-24",
     items: [
       {
         kind: "new",
