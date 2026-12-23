@@ -28,6 +28,8 @@ function normalizeInput(input) {
     subject: input.subject.trim(), kind: input.kind, alias: input.alias?.trim(),
     view: typeof input.view === "string" && Object.hasOwn(sources.VIEW_PROPERTIES, input.view) ? input.view : undefined,
     lang: ["zh", "zht", "zh-TW", "en", "ja"].includes(input.lang) ? input.lang : "zh",
+    // D424：名牌肖像——节点已由 person:resolve 定位（不是模型给的编号），直接按节点取图；只读缓存时不走这条（它可能联网查节点）
+    ...(input.kind === "person" && !input.cacheOnly && /^Q[1-9]\d*$/.test(input.qid || "") ? { qid: input.qid } : {}),
   };
 }
 

@@ -1,10 +1,10 @@
-import { LANGS } from "../lib/tts/accents";
-import { playSrc, setAccentPref, speak, ttsAccentNotice, useTtsPrefs, type TtsVoice } from "../lib/tts/client";
+import { LANGS, baseLangOf, type LangSpeech } from "../lib/tts/accents";
+import { ensureClip, playSrc, setAccentPref, speak, ttsAccentNotice, ttsProviderReady, useTtsPrefs, type TtsLangRule, type TtsModel, type TtsVoice } from "../lib/tts/client";
 import { ttsKeyUrl } from "../lib/tts/providerLinks";
 import KgVectorSettings from "./kg/KgVectorSettings";
 import { requestOpenChangelog } from "../lib/changelog";
 import KgAtlasSettings from "./kg/KgAtlasSettings";
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { isImeComposing } from "../lib/ime";
 import { SKINS } from "../skins";
 import { aiGateway, aiConfigUsable, type AIConfig, type AiPresetMeta, type LocalDetectResult } from "../lib/ai";
@@ -38,13 +38,21 @@ import { DEFAULT_READER_FONT_SIZE, normalizeReaderSettings, type CustomThemeEntr
 import type { DashLayoutV2, WidgetSize } from "./dashboard/layout";
 import { DICT_CATALOG, type DictCatalogItem } from "../lib/dictCatalog";
 import { DEFAULT_POPUP_FIELDS } from "../lib/dictClient";
+import { languageLabel } from "../lib/dict";
 import { FIELD_LABELS } from "./DictPanel";
 import { eventBus } from "../lib/eventbus";
 // v48.114（D159）：`import { memoryApi, ... } from "../lib/memory"` 随 MemorySection 摘除（lib/memory.ts 保留）
 import { useDialogA11y } from "../lib/dialogA11y";
 import { useDismiss } from "../lib/useDismiss";
 import { useOverlayBackdrop } from "../lib/overlayDismiss";
-import { IconGithub } from "./icons";
+import {
+  IconCheck,
+  IconClose,
+  IconGithub,
+  IconRegenerate,
+  IconSettingsNav,
+  IconVolume
+} from "./icons";
 import SettingsInfo from "./SettingsInfo";
 // v48.80（D124 / 设计稿 §11.6）：学习者知识模型设置子块（sec-learner）
 import { learnerApi, learnerSettings } from "../lib/learner";
@@ -116,9 +124,11 @@ function LanguageSection() {
   const [locale, setLocaleState] = useState<Locale>(getLocale());
   return (
     <SettingsSection id="sec-language" title={T("语言")}>
-      <h4>{T("界面语言")}</h4>
-      <div className="settings-row">
-        <select
+<SettingsGroup>
+<div className="settings-row"><div className="settings-cell-label"><span className="settings-row-label">{T("界面语言")}<SettingsInfo label={T("界面语言")}>
+          {T("切换后立即生效：界面文字、图表、悬停提示与 AI 输出语言同步更新。")}
+        </SettingsInfo></span></div>
+<div className="settings-cell-controls"><select
           value={locale}
           onChange={(e) => {
             const v = normalizeLocale(e.target.value);
@@ -131,10 +141,9 @@ function LanguageSection() {
               {l.name}
             </option>
           ))}
-        </select>
-      </div>
-      <p className="form-hint">{T("切换后立即生效：界面文字、图表、悬停提示与 AI 输出语言同步更新。")}</p>
-    </SettingsSection>
+        </select></div></div>
+</SettingsGroup>
+</SettingsSection>
   );
 }
 
@@ -180,37 +189,42 @@ function BehaviorSection() {
     void refresh();
   }
   return (
-    <SettingsSection id="sec-behavior" title={T("学习行为数据（仅保存在本机）")}>
-      <h4>{T("学习行为数据")}</h4>
-      <div className="settings-row">
-        <span>{T("记录学习行为")}</span>
+    <SettingsSection id="sec-behavior" title={T("学习行为数据（仅保存在本机）")} info={<SettingsInfo label={T("学习行为数据")}>
+          {T("用于将来按你的学习习惯提供个性化功能。数据只保存在本机，从不上传。只分析本应用内可观测行为，不检测其他应用或真实注意力。")}
+        </SettingsInfo>}>
+<SettingsGroup>
+<div className="settings-row">
+        <div className="settings-cell-label"><span>{T("记录学习行为")}</span></div>
+<div className="settings-cell-controls">
         <div className="seg-tabs seg-tabs-sm" role="group" aria-label={T("记录学习行为")}>
           <button className={cfg.enabled ? "active" : ""} onClick={() => void update({ enabled: true })}>{T("开")}</button>
           <button className={!cfg.enabled ? "active" : ""} onClick={() => void update({ enabled: false })}>{T("关")}</button>
-        </div>
+        </div></div>
       </div>
-      <p className="form-hint">{T("用于将来按你的学习习惯提供个性化功能。数据只保存在本机，从不上传。只分析本应用内可观测行为，不检测其他应用或真实注意力。")}</p>
-      <p className="form-hint" data-bdi-stats>{T("已记录 {n} 条事件 / {m} 条派生行", { n: stat?.events || 0, m: stat?.daily || 0 })}</p>
-      <div className="settings-row">
-        <span>{T("保留原始记录")}</span>
+<p className="form-hint" data-bdi-stats>{T("已记录 {n} 条事件 / {m} 条派生行", { n: stat?.events || 0, m: stat?.daily || 0 })}</p>
+<div className="settings-row">
+        <div className="settings-cell-label"><span>{T("保留原始记录")}</span></div>
+<div className="settings-cell-controls">
         <select value={String(cfg.retentionDays)} onChange={(e) => void update({ retentionDays: Number(e.target.value) })}>
           <option value="90">{T("3 个月")}</option>
           <option value="365">{T("1 年")}</option>
           <option value="730">{T("2 年")}</option>
           <option value="0">{T("永久")}</option>
-        </select>
+        </select></div>
       </div>
-      <div className="settings-row">
-        <span>{T("记录搜索词与查词")}</span>
-        <input type="checkbox" checked={cfg.recordQueryText} onChange={(e) => void update({ recordQueryText: e.target.checked })} />
+<div className="settings-row">
+        <div className="settings-cell-label"><span>{T("记录搜索词与查词")}</span></div>
+<div className="settings-cell-controls">
+        <input type="checkbox" checked={cfg.recordQueryText} onChange={(e) => void update({ recordQueryText: e.target.checked })} /></div>
       </div>
-      <div className="settings-row">
-        <button className="btn btn-outline btn-sm" onClick={async () => { try { const r = await api?.export?.({}); setNote(r && r.ok ? T("已导出") : T("导出未完成")); } catch { setNote(T("导出未完成")); } }}>{T("导出（JSONL）")}</button>
+<div className="settings-row">
+        <div className="settings-cell-controls"><button className="btn btn-outline btn-sm" onClick={async () => { try { const r = await api?.export?.({}); setNote(r && r.ok ? T("已导出") : T("导出未完成")); } catch { setNote(T("导出未完成")); } }}>{T("导出（JSONL）")}</button>
         <button className="btn btn-outline btn-sm" onClick={async () => { if (!window.confirm(T("确定清除已记录的搜索词与查词原文吗？"))) return; try { const r = await api?.clearQueryText?.(); setNote(r && r.ok ? T("已清除查询原文") : T("清除未完成")); await refresh(); } catch { setNote(T("清除未完成")); } }}>{T("清除查询原文")}</button>
-        <button className="btn btn-outline btn-sm" onClick={async () => { if (!window.confirm(T("确定清除全部行为数据吗？") + " " + T("清除后不会恢复；评分、卡片等业务数据不受影响。"))) return; try { const r = await api?.purge?.(); setNote(r && r.ok ? T("已清除全部行为数据") : T("清除未完成")); await refresh(); } catch { setNote(T("清除未完成")); } }}>{T("清除全部行为数据")}</button>
+        <button className="btn btn-outline btn-sm" onClick={async () => { if (!window.confirm(T("确定清除全部行为数据吗？") + " " + T("清除后不会恢复；评分、卡片等业务数据不受影响。"))) return; try { const r = await api?.purge?.(); setNote(r && r.ok ? T("已清除全部行为数据") : T("清除未完成")); await refresh(); } catch { setNote(T("清除未完成")); } }}>{T("清除全部行为数据")}</button></div>
       </div>
-      {note && <p className="form-hint" data-bdi-note>{note}</p>}
-    </SettingsSection>
+{note && <p className="form-hint" data-bdi-note>{note}</p>}
+</SettingsGroup>
+</SettingsSection>
   );
 }
 
@@ -242,6 +256,8 @@ const SECTION_GROUPS: Array<{ label: string; items: Array<{ id: string; label: s
       { id: "tts", label: "发音与朗读" },
       // v49.140 / D307：知识图谱去重的可选向量档
       { id: "kgvector", label: "语义匹配" },
+      // v49.253 / D426：原文术语分析（sec-sourceterms）原本只在长页中可滚到，分页后补入左栏保持可达
+      { id: "sourceterms", label: "原文术语分析" },
       { id: "kgatlas", label: "知识全谱" }
       // v48.114（D159）：「用户记忆」（sec-memory）随功能暂时移除——重实装时按 §6.7 回插本项
     ]
@@ -283,37 +299,67 @@ function SourceTermsSection() {
   ];
   return (
     <SettingsSection id="sec-sourceterms" title={T("原文术语分析")}>
-      <div className="settings-row">
-        <span className="settings-row-label">{T("何时分析")}</span>
+<SettingsGroup>
+<div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
+          {T("何时分析")}
+          <SettingsInfo label={T("何时分析")}>
+            {mode === "off"
+              ? T("不分析。知识图谱只显示你自己制卡的知识点。")
+              : mode === "full"
+                ? T("打开一本书就分析全书（仍跳过叙事、背景等低密度章节），AI 用量较大。")
+                : T("读到哪里分析到哪里；只记录原文讲了或用到的术语，顺带提到的不记。")}
+          </SettingsInfo>
+        </span></div>
+<div className="settings-cell-controls">
         <div className="seg-tabs seg-tabs-sm" role="group" aria-label={T("原文术语分析")} data-source-terms-mode={mode}>
           {OPTIONS.map((o) => (
             <button key={o.value} className={mode === o.value ? "active" : ""} aria-pressed={mode === o.value} onClick={() => pick(o.value)}>
               {o.label}
             </button>
           ))}
-        </div>
+        </div></div>
       </div>
-      <p className="form-hint">
-        {mode === "off"
-          ? T("不分析。知识图谱只显示你自己制卡的知识点。")
-          : mode === "full"
-            ? T("打开一本书就分析全书（仍跳过叙事、背景等低密度章节），AI 用量较大。")
-            : T("读到哪里分析到哪里；只记录原文讲了或用到的术语，顺带提到的不记。")}
-      </p>
-    </SettingsSection>
+</SettingsGroup>
+</SettingsSection>
   );
 }
 
-// card-fill 区块容器（设计稿 §6.1/§7 薄壳）：h3 是 scrollIntoView 后的聚焦目标
+// card-fill 区块容器（设计稿 §6.1/§7 薄壳）：h3 是分页切换后的聚焦目标
 // （tabindex=-1，屏幕阅读器可达），info 为挂在标题上的可选 ⓘ 说明。
+// v49.253 / D426：children 统一包进 .settings-section-body（单页卡片体）——
+// 只加一层表现层包裹，不改任何区块内部结构、状态与副作用。
+/** 滑块已选段的比例（0–1），由 CSS 画出轨道填充 */
+function rangeFill(value: number, min: number, max: number): CSSProperties {
+  return { "--fill": Math.min(1, Math.max(0, (value - min) / (max - min))) } as CSSProperties;
+}
+
 function SettingsSection({ id, title, info, children }: { id: string; title: string; info?: ReactNode; children: ReactNode }) {
   return (
     <section className="settings-section card-fill" id={id}>
-      <h3 tabIndex={-1}>
-        {title}
-        {info}
-      </h3>
-      {children}
+      <div className="settings-page-head">
+        <h3 tabIndex={-1}>
+          {title}
+          {info}
+        </h3>
+      </div>
+      <div className="settings-groups">{children}</div>
+    </section>
+  );
+}
+
+// v49.253 / D426：对齐样张 group() 原语——外置 caption（可选）+ 独立卡片（无内容不渲染空卡片）
+function SettingsGroup({ id, title, info, className = "", children }: { id?: string; title?: ReactNode; info?: ReactNode; className?: string; children?: ReactNode }) {
+  const hasBody = children !== undefined && children !== null && children !== false;
+  return (
+    <section id={id} className={`settings-group${className ? " " + className : ""}`}>
+      {title !== undefined && title !== null && title !== "" ? (
+        <h4 className="settings-group-label">
+          <span>{title}</span>
+          {info}
+        </h4>
+      ) : null}
+      {hasBody ? <div className="settings-card">{children}</div> : null}
     </section>
   );
 }
@@ -374,14 +420,10 @@ function DashboardSection() {
       {!loaded ? (
         <SkeletonBlock h={120} />
       ) : (
-        <>
-          <h4>
-            {T("统计组件")}
-            <SettingsInfo label={T("统计组件")}>
+        <SettingsGroup title={T("统计组件")} info={<SettingsInfo label={T("统计组件")}>
               {T("宽幅＝通栏一行；窄幅＝半幅，相邻窄幅自动两两成行。拖动组件标题栏可交换位置。")}
-            </SettingsInfo>
-          </h4>
-          <div className="widget-list">
+            </SettingsInfo>}>
+<div className="widget-list">
             {WIDGETS.map((w) => (
               <div key={w.id} className="widget-toggle">
                 <label className="widget-toggle-main">
@@ -409,11 +451,11 @@ function DashboardSection() {
               </div>
             ))}
           </div>
-          {/* sec-dashreset 撤销（D114）：「恢复默认排列与宽度」收编为本节一行 */}
-          <div className="settings-row">
-            <button className="btn btn-secondary btn-sm" onClick={resetLayout}>{T("恢复默认排列与宽度")}</button>
+{/* sec-dashreset 撤销（D114）：「恢复默认排列与宽度」收编为本节一行 */}
+<div className="settings-row settings-row-end">
+            <div className="settings-cell-controls"><button className="btn btn-secondary btn-sm" onClick={resetLayout}>{T("恢复默认排列与宽度")}</button></div>
           </div>
-        </>
+</SettingsGroup>
       )}
     </SettingsSection>
   );
@@ -440,13 +482,13 @@ function LearnerBlock() {
   }, []);
 
   return (
-    <>
-      <h4>{S.settings.title}</h4>
-      <div className="settings-row">
-        <span className="settings-row-label">
+    <SettingsGroup title={S.settings.title}>
+<div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {S.settings.enabledLabel}
           <SettingsInfo label={S.settings.enabledLabel}>{S.settings.enabledInfo}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <div className="seg-tabs seg-tabs-sm" role="group" aria-label={S.settings.enabledLabel}>
           <button
             className={enabled === true ? "active" : ""}
@@ -466,16 +508,18 @@ function LearnerBlock() {
           >
             {S.settings.off}
           </button>
-        </div>
+        </div></div>
       </div>
-      {enabled !== false && (
+{enabled !== false && (
         <>
           <div className="settings-row">
-            <span className="settings-row-label">{S.settings.nativeLangs}</span>
-            <NativeLangsPicker value={nativeLangs} onChange={(next) => { setNativeLangs(next); void learnerSettings.write({ nativeLangs: next }); }} />
+            <div className="settings-cell-label"><span className="settings-row-label">{S.settings.nativeLangs}</span></div>
+<div className="settings-cell-controls">
+            <NativeLangsPicker value={nativeLangs} onChange={(next) => { setNativeLangs(next); void learnerSettings.write({ nativeLangs: next }); }} /></div>
           </div>
           <div className="settings-row">
-            <span className="settings-row-label">{S.settings.recCount}</span>
+            <div className="settings-cell-label"><span className="settings-row-label">{S.settings.recCount}</span></div>
+<div className="settings-cell-controls">
             <input
               type="number"
               min={3}
@@ -486,10 +530,10 @@ function LearnerBlock() {
                 setRecCount(n);
                 void learnerSettings.write({ recCount: n });
               }}
-            />
+            /></div>
           </div>
           <div className="settings-row">
-            <button className="btn btn-secondary btn-sm" onClick={() => setTracksOpen(true)}>
+            <div className="settings-cell-controls"><button className="btn btn-secondary btn-sm" onClick={() => setTracksOpen(true)}>
               {S.settings.manageTracks}
             </button>
             <button
@@ -501,12 +545,12 @@ function LearnerBlock() {
               }}
             >
               {rebuilding ? S.tracks.rebuilding : S.settings.rebuild}
-            </button>
+            </button></div>
           </div>
         </>
       )}
-      {tracksOpen && <TracksDialog onClose={() => setTracksOpen(false)} />}
-    </>
+{tracksOpen && <TracksDialog onClose={() => setTracksOpen(false)} />}
+</SettingsGroup>
   );
 }
 
@@ -516,12 +560,13 @@ function GenuiSettingsRow() {
   const [on, setOn] = useGenuiAutoCards();
   return (
     <div className="settings-row">
-      <span className="settings-row-label">
+      <div className="settings-cell-label"><span className="settings-row-label">
         {T("追问中自动识别制卡意图")}
         <SettingsInfo label={T("追问中自动识别制卡意图")}>
           {T("自由追问里说「顺便帮我制卡」「帮我记住」时，回答结束后自动给出待勾选确认的制卡建议（不会直接入库）。明确的说法本地即可识别；语气含糊时会多一次 AI 判断。")}
         </SettingsInfo>
-      </span>
+      </span></div>
+<div className="settings-cell-controls">
       <div className="seg-tabs seg-tabs-sm" role="group" aria-label={T("追问中自动识别制卡意图")}>
         <button className={on ? "active" : ""} onClick={() => setOn(true)}>
           {T("开启")}
@@ -529,7 +574,7 @@ function GenuiSettingsRow() {
         <button className={!on ? "active" : ""} onClick={() => setOn(false)}>
           {T("关闭")}
         </button>
-      </div>
+      </div></div>
     </div>
   );
 }
@@ -589,23 +634,25 @@ function GenuiImageSettingsRows() {
     <>
       {toggles.map(({ label, info, on, change }) => (
         <div className="settings-row" key={label}>
-          <span className="settings-row-label">
+          <div className="settings-cell-label"><span className="settings-row-label">
             {label}
             <SettingsInfo label={label}>{info}</SettingsInfo>
-          </span>
+          </span></div>
+<div className="settings-cell-controls">
           <div className="seg-tabs seg-tabs-sm" role="group" aria-label={label}>
             <button type="button" className={on ? "active" : ""} aria-pressed={on} onClick={() => change(true)}>{T("开启")}</button>
             <button type="button" className={!on ? "active" : ""} aria-pressed={!on} onClick={() => change(false)}>{T("关闭")}</button>
-          </div>
+          </div></div>
         </div>
       ))}
       <div className="settings-row">
-        <span className="settings-row-label">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("图片中继服务")}
           <SettingsInfo label={T("图片中继服务")}>
             {T("维基共享资源直连不通时，经公开中继服务取图（默认 images.weserv.nl；可换成 Photon 或自建地址）。")}
           </SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <Dropdown
           title={T("图片中继服务")}
           value={relayDraft !== null ? "custom" : relayMode}
@@ -614,23 +661,21 @@ function GenuiImageSettingsRows() {
             if (value === "custom") setRelayDraft(draft);
             else if (value === "weserv" || value === "photon" || value === "off") saveRelay(value);
           }}
-        />
+        /></div>
       </div>
       {(relayDraft !== null || relayMode === "custom") && (
-        <div className="form-field">
-          <label htmlFor="genui-image-relay-template">{T("自定义图片中继地址")}</label>
-          <div className="settings-row settings-row-wrap">
+        <div className="settings-row"><div className="settings-cell-label"><label className="settings-row-label" htmlFor="genui-image-relay-template">{T("自定义图片中继地址")}</label></div>
+<div className="settings-cell-controls"><div className="settings-inline-group">
             <input
               id="genui-image-relay-template"
               value={draft}
               placeholder={T("https://…/{url}")}
               onChange={(event) => setRelayDraft(event.target.value)}
             />
-            <button type="button" className="btn btn-secondary btn-sm" disabled={!customRelay.startsWith("https://") || customRelay === settings.relay} onClick={() => saveRelay(customRelay)}>
+            <button type="button" className="btn btn-outline btn-sm" disabled={!customRelay.startsWith("https://") || customRelay === settings.relay} onClick={() => saveRelay(customRelay)}>
               {T("保存")}
             </button>
-          </div>
-        </div>
+          </div></div></div>
       )}
     </>
   );
@@ -685,11 +730,16 @@ function MindmapSettingsBlock({ models }: { models: string[] }) {
   const filtered = model.trim() ? models.filter((m) => m.toLowerCase().includes(model.trim().toLowerCase())) : models;
   return (
     <div id="sec-mindmap">
-      <h4>{T("材料导图")}</h4>
-      {ready && (
+<SettingsGroup title={T("材料导图")}>
+{ready && (
         <>
           <div className="form-field" ref={boxRef}>
-            <label>{T("导图模型")}</label>
+            <label>
+              {T("导图模型")}
+              <SettingsInfo label={T("导图模型")}>
+                {T("留空则使用上方「模型名」。导图框架与深挖不需要深度思考，推荐速度快的非推理模型，如 deepseek-ai/DeepSeek-V4.1-Flash；服务商地址与 Key 沿用上方配置。")}
+              </SettingsInfo>
+            </label>
             <div className="model-select">
               <input
                 className="mono"
@@ -730,13 +780,13 @@ function MindmapSettingsBlock({ models }: { models: string[] }) {
                 </div>
               )}
             </div>
-            <p className="form-hint">{T("留空则使用上方「模型名」。导图框架与深挖不需要深度思考，推荐速度快的非推理模型，如 deepseek-ai/DeepSeek-V4.1-Flash；服务商地址与 Key 沿用上方配置。")}</p>
           </div>
           <div className="settings-row">
-            <span className="settings-row-label">
+            <div className="settings-cell-label"><span className="settings-row-label">
               {T("并发数")}
               <SettingsInfo label={T("并发数")}>{T("同时进行的导图请求数（1–8，默认 4）；遇到限流会自动降档。")}</SettingsInfo>
-            </span>
+            </span></div>
+<div className="settings-cell-controls">
             <input
               className="mono input-num"
               type="number"
@@ -745,13 +795,14 @@ function MindmapSettingsBlock({ models }: { models: string[] }) {
               value={concurrency}
               onChange={(e) => setConcurrency(Math.max(1, Math.min(8, Math.round(Number(e.target.value)) || 4)))}
               onBlur={() => void save("mindmapConcurrency", concurrency)}
-            />
+            /></div>
           </div>
           <div className="settings-row">
-            <span className="settings-row-label">
+            <div className="settings-cell-label"><span className="settings-row-label">
               {T("悬停预取")}
               <SettingsInfo label={T("悬停预取")}>{T("鼠标停在可深挖节点上时提前在后台深挖，点开即得；每日调用次数有上限。")}</SettingsInfo>
-            </span>
+            </span></div>
+<div className="settings-cell-controls">
             <div className="seg-tabs seg-tabs-sm" role="group" aria-label={T("悬停预取开关")}>
               <button
                 className={prefetch.enabled ? "active" : ""}
@@ -773,10 +824,11 @@ function MindmapSettingsBlock({ models }: { models: string[] }) {
               >
                 {T("关")}
               </button>
-            </div>
+            </div></div>
           </div>
           <div className="settings-row">
-            <span>{T("每日预取上限")}</span>
+            <div className="settings-cell-label"><span>{T("每日预取上限")}</span></div>
+<div className="settings-cell-controls">
             <input
               className="mono input-num"
               type="number"
@@ -787,13 +839,14 @@ function MindmapSettingsBlock({ models }: { models: string[] }) {
               onChange={(e) => setPrefetch({ ...prefetch, dailyLimit: Math.max(0, Math.floor(Number(e.target.value)) || 0) })}
               onBlur={() => void save("mindmapPrefetch", prefetch)}
             />
-            <span>{T("次")}</span>
+            <span className="settings-unit">{T("次")}</span></div>
           </div>
           <div className="settings-row">
-            <span className="settings-row-label">
+            <div className="settings-cell-label"><span className="settings-row-label">
               {T("选中节点自动讲解")}
               <SettingsInfo label={T("选中节点自动讲解")}>{T("选中节点时自动请求一次「作者在这里做什么」的讲解（消耗一次调用，结果缓存）。")}</SettingsInfo>
-            </span>
+            </span></div>
+<div className="settings-cell-controls">
             <div className="seg-tabs seg-tabs-sm" role="group" aria-label={T("选中节点自动讲解开关")}>
               <button
                 className={explainAuto ? "active" : ""}
@@ -813,12 +866,13 @@ function MindmapSettingsBlock({ models }: { models: string[] }) {
               >
                 {T("关")}
               </button>
-            </div>
+            </div></div>
           </div>
         </>
       )}
-      {savedTick % 2 === 1 && <p className="ai-test-ok settings-saved">{T("已保存。")}</p>}
-    </div>
+{savedTick % 2 === 1 && <p className="ai-test-ok settings-saved">{T("已保存。")}</p>}
+</SettingsGroup>
+</div>
   );
 }
 
@@ -977,7 +1031,8 @@ function AISection() {
 
   return (
     <SettingsSection id="sec-ai" title={T("AI 服务")}>
-      {GROUP_ORDER.map((g) => {
+<SettingsGroup className="settings-group-presets">
+{GROUP_ORDER.map((g) => {
         const items = presets.filter((p) => (p.group || "official") === g);
         if (items.length === 0) return null;
         return (
@@ -998,20 +1053,11 @@ function AISection() {
           </div>
         );
       })}
-
-      {presetMeta?.keyUrl && (
-        <p className="form-hint">
-          {T("在")}{" "}
-          <a href={presetMeta.keyUrl} target="_blank" rel="noreferrer">
-            {presetMeta.name}
-          </a>{" "}
-          {T("创建 Key。")}{presetMeta.hint}
-        </p>
-      )}
-
-      {cfg.preset === "local" && (
-        <div className="settings-row settings-row-wrap">
-          <button className="btn btn-outline btn-sm" disabled={busy !== ""} onClick={handleDetectLocal}>
+</SettingsGroup>
+<SettingsGroup>
+{cfg.preset === "local" && (
+        <div className="settings-row settings-row-wrap settings-row-end">
+          <div className="settings-cell-controls"><button className="btn btn-outline btn-sm" disabled={busy !== ""} onClick={handleDetectLocal}>
             {busy === "detect" ? T("检测中…") : T("检测本地服务")}
           </button>
           {localDetect && (
@@ -1020,11 +1066,10 @@ function AISection() {
                 ? T("已检测到 {name}", { name: localDetect.runtimeName || T("本地服务") })
                 : (localDetect.message || T("未检测到本地模型服务"))}
             </span>
-          )}
+          )}</div>
         </div>
       )}
-
-      <div className="ai-fields">
+<div className="ai-fields">
         {cfg.preset === "custom" && (
           <div className="form-field">
             <label>{T("Base URL（OpenAI 兼容，含 /v1）")}</label>
@@ -1056,7 +1101,18 @@ function AISection() {
         )}
 
         <div className="form-field" ref={modelsRef}>
-          <label>{T("模型名")}</label>
+          <label>
+            {T("模型名")}
+            {presetMeta?.keyUrl && (
+              <SettingsInfo label={T("模型名")}>
+                {T("在")}{" "}
+                <a href={presetMeta.keyUrl} target="_blank" rel="noreferrer">
+                  {presetMeta.name}
+                </a>{" "}
+                {T("创建 Key。")}{presetMeta.hint}
+              </SettingsInfo>
+            )}
+          </label>
           <div className="model-select">
             <input
               className="mono"
@@ -1109,7 +1165,16 @@ function AISection() {
 
         {/* D331：思考模式对所有模型生效（按服务 / 模型自动选参数写法）；思考吃光额度时引擎自动放大额度重试一次 */}
         <div className="form-field">
-          <label>{T("思考模式")}</label>
+          <label>
+            {T("思考模式")}
+            <SettingsInfo label={T("思考模式")}>
+              {(cfg.thinking || "auto") === "off"
+                ? T("尽量关闭模型的思考过程：更快、更省，适合生成导图和制卡。个别模型无法关闭时会自动忽略。")
+                : (cfg.thinking || "auto") === "on"
+                  ? T("让模型先思考再回答：更慢，但复杂内容更准确。会自动为思考预留额外的输出额度。")
+                  : T("保持模型自己的默认行为。不论哪种模式，若思考用光了输出额度而没有给出结果，都会自动加大额度重试一次。")}
+            </SettingsInfo>
+          </label>
           <div className="seg-tabs">
             {[
               { id: "auto", label: T("自动") },
@@ -1121,13 +1186,6 @@ function AISection() {
               </button>
             ))}
           </div>
-          <p className="form-hint">
-            {(cfg.thinking || "auto") === "off"
-              ? T("尽量关闭模型的思考过程：更快、更省，适合生成导图和制卡。个别模型无法关闭时会自动忽略。")
-              : (cfg.thinking || "auto") === "on"
-                ? T("让模型先思考再回答：更慢，但复杂内容更准确。会自动为思考预留额外的输出额度。")
-                : T("保持模型自己的默认行为。不论哪种模式，若思考用光了输出额度而没有给出结果，都会自动加大额度重试一次。")}
-          </p>
         </div>
 
         {((cfg.thinking || "auto") === "on" || ((cfg.thinking || "auto") === "auto" && /glm-5\.[2-9]/i.test(cfg.model))) && (
@@ -1167,8 +1225,7 @@ function AISection() {
           </div>
         )}
       </div>
-
-      <div className="settings-row settings-row-wrap">
+<div className="settings-toolbar settings-toolbar-end">
         <button className="btn btn-primary btn-sm" disabled={busy !== ""} onClick={handleSave}>
           {busy === "save" ? T("保存中…") : T("保存配置")}
         </button>
@@ -1179,14 +1236,15 @@ function AISection() {
           {busy === "models" ? T("拉取中…") : T("拉取模型列表")}
         </button>
       </div>
-
-      {(busy === "test" || busy === "models" || busy === "save") && <SkeletonBlock h={32} />}
-      {notice && <p className={notice.ok ? "ai-test-ok" : "ai-test-fail"}>{notice.text}</p>}
-
-      <GenuiSettingsRow />
-      <GenuiImageSettingsRows />
-      <MindmapSettingsBlock models={models} />
-    </SettingsSection>
+{(busy === "test" || busy === "models" || busy === "save") && <SkeletonBlock h={32} />}
+{notice && <p className={notice.ok ? "ai-test-ok" : "ai-test-fail"}>{notice.text}</p>}
+</SettingsGroup>
+<SettingsGroup>
+<GenuiSettingsRow />
+<GenuiImageSettingsRows />
+</SettingsGroup>
+<MindmapSettingsBlock models={models} />
+</SettingsSection>
   );
 }
 
@@ -1227,19 +1285,19 @@ function LearningDayBlock() {
     window.setTimeout(() => setSavedTick((t) => t + 1), 2000);
   }
   return (
-    <>
-      <h4>{T("学习日")}</h4>
-      <div className="settings-row">
-        <span className="settings-row-label">
+    <SettingsGroup title={T("学习日")}>
+<div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("新一天从")}
           <SettingsInfo label={T("新一天从")}>{T("凌晨的学习计入前一天。仅影响统计与热力图，不影响 FSRS 复习间隔。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         {cutoff !== null && (
           <Dropdown value={String(cutoff)} options={options} align="left" onChange={update} title={T("学习日切点")} />
-        )}
+        )}</div>
       </div>
-      {savedTick % 2 === 1 && <p className="ai-test-ok settings-saved">{T("已保存，统计口径即时生效。")}</p>}
-    </>
+{savedTick % 2 === 1 && <p className="ai-test-ok settings-saved">{T("已保存，统计口径即时生效。")}</p>}
+</SettingsGroup>
   );
 }
 
@@ -1271,30 +1329,30 @@ function SiblingBuryBlock() {
     window.setTimeout(() => setSavedTick((t) => t + 1), 2000);
   }
   return (
-    <>
-      <h4>
-        {T("同源卡延后")}
-        <SettingsInfo label={T("同源卡延后")}>{T("同源组同日只放行一张，防互相泄题；不改调度，次日自动解封，仍可在卡片浏览页主动复习。")}</SettingsInfo>
-      </h4>
-      {cfg && (
+    <SettingsGroup title={T("同源卡延后")} info={<><SettingsInfo label={T("同源卡延后")}>{T("同源组同日只放行一张，防互相泄题；不改调度，次日自动解封，仍可在卡片浏览页主动复习。")}</SettingsInfo></>}>
+{cfg && (
         <>
           <div className="settings-row">
-            <span>{T("同源卡延后")}</span>
+            <div className="settings-cell-label"><span>{T("同源卡延后")}</span></div>
+<div className="settings-cell-controls">
             <div className="seg-tabs seg-tabs-sm" role="group" aria-label={T("同源卡延后开关")}>
               <button className={cfg.enabled ? "active" : ""} onClick={() => update({ enabled: true })}>{T("开")}</button>
               <button className={!cfg.enabled ? "active" : ""} onClick={() => update({ enabled: false })}>{T("关")}</button>
-            </div>
+            </div></div>
           </div>
           <div className="settings-row">
-            <span>{T("新卡同源延后")}</span>
-            <input type="checkbox" checked={cfg.newCards} onChange={(e) => update({ newCards: e.target.checked })} />
+            <div className="settings-cell-label"><span>{T("新卡同源延后")}</span></div>
+<div className="settings-cell-controls">
+            <input type="checkbox" checked={cfg.newCards} onChange={(e) => update({ newCards: e.target.checked })} /></div>
           </div>
           <div className="settings-row">
-            <span>{T("复习卡同源延后")}</span>
-            <input type="checkbox" checked={cfg.reviewCards} onChange={(e) => update({ reviewCards: e.target.checked })} />
+            <div className="settings-cell-label"><span>{T("复习卡同源延后")}</span></div>
+<div className="settings-cell-controls">
+            <input type="checkbox" checked={cfg.reviewCards} onChange={(e) => update({ reviewCards: e.target.checked })} /></div>
           </div>
           <div className="settings-row">
-            <span>{T("同源组每日放行")}</span>
+            <div className="settings-cell-label"><span>{T("同源组每日放行")}</span></div>
+<div className="settings-cell-controls">
             <input
               className="mono input-num"
               type="number"
@@ -1303,13 +1361,14 @@ function SiblingBuryBlock() {
               value={cfg.perDay}
               onChange={(e) => update({ perDay: Math.max(1, Math.min(20, Number(e.target.value) || 1)) })}
             />
-            <span>{T("张")}</span>
+            <span className="settings-unit">{T("张")}</span></div>
           </div>
           <div className="settings-row settings-row-wrap">
-            <span className="settings-row-label">
+            <div className="settings-cell-label"><span className="settings-row-label">
               {T("短材料阈值")}
               <SettingsInfo label={T("短材料阈值")}>{T("该字符数以内才按「同一次选区」建组（长选区各卡锚定不同知识点，不延后）。")}</SettingsInfo>
-            </span>
+            </span></div>
+<div className="settings-cell-controls">
             <input
               className="mono input-num input-num-md"
               type="number"
@@ -1318,12 +1377,12 @@ function SiblingBuryBlock() {
               step={50}
               value={cfg.sourceTextLimit}
               onChange={(e) => update({ sourceTextLimit: Math.max(50, Number(e.target.value) || 300) })}
-            />
+            /></div>
           </div>
         </>
       )}
-      {savedTick % 2 === 1 && <p className="ai-test-ok settings-saved">{T("已保存，队列即时生效。")}</p>}
-    </>
+{savedTick % 2 === 1 && <p className="ai-test-ok settings-saved">{T("已保存，队列即时生效。")}</p>}
+</SettingsGroup>
   );
 }
 
@@ -1332,8 +1391,15 @@ function SiblingBuryBlock() {
 function CardTagsSection() {
   const T = useT();
   return (
-    <SettingsSection id="sec-cardtags" title={T("卡面与标签")}>
-      <WorkbenchBlock />
+    <SettingsSection
+      id="sec-cardtags"
+      title={T("卡面与标签")}
+      info={
+        <SettingsInfo label={T("制卡台")}>
+          {T("手动制卡、AI 制卡、AI 解释都在制卡台里；顶栏「制卡台」按钮或 Ctrl+K 开合。制卡台固定在右侧，正文让位 400px，窗口大小不变。")}
+        </SettingsInfo>
+      }
+    >
       <CardFaceBlock />
       <TagsBlock />
     </SettingsSection>
@@ -1342,20 +1408,10 @@ function CardTagsSection() {
 
 // 制卡台（v48.79 / D123；v49.104 / D270）：固定右侧内推、窗口大小不变；放置选择退役
 //（D270 迁移兼容：app.workbenchPlacement 键留在旧库，渲染层零消费）。
-function WorkbenchBlock() {
-  const T = useT();
-  return (
-    <>
-      <h4>
-        {T("制卡台")}
-        <SettingsInfo label={T("制卡台")}>
-          {T("手动制卡、AI 制卡、AI 解释都在制卡台里；顶栏「制卡台」按钮或 Ctrl+K 开合。制卡台固定在右侧，正文让位 400px，窗口大小不变。")}
-        </SettingsInfo>
-      </h4>
-    </>
-  );
-}
-
+// ---------- 标签功能总开关（v48.63，D107）：一键开启/关闭全部标签入口与展示 ----------
+// 覆盖：手动制卡标签行、AI 制卡的批注标签继承（批 F 的 AI 建议标签届时同受此开关）、
+// 复习页标签区与快捷打标、浏览器批量打标/去标、卡详情标签区、筛选牌组构建器标签条件。
+// 只隐藏入口与展示——已存标签数据零改动，重新打开即恢复；查询 tag: 与已存 scope 照常生效。
 // 卡面信息密度（v48.61，D104/D94 设计稿 §3.5）：背面辅助字段三开关
 // 纯显示开关：关闭即不渲染对应块；不改卡内数据、不影响 CardLint。作用于复习页背面与卡详情预览（同一组件）。
 function CardFaceBlock() {
@@ -1381,29 +1437,36 @@ function CardFaceBlock() {
     window.setTimeout(() => setSavedTick((t) => t + 1), 2000);
   }
   return (
-    <>
-      <h4>
-        {T("卡面信息密度")}
+    <SettingsGroup
+      title={T("卡面信息密度")}
+      info={
         <SettingsInfo label={T("卡面信息密度")}>{T("关闭即不渲染对应块；不改卡内数据，也不影响制卡时的质检。")}</SettingsInfo>
-      </h4>
+      }
+    >
       {cfg && (
         <>
           <div className="settings-row">
-            <span>{T("显示助记")}</span>
-            <input type="checkbox" data-cf-mnemonic checked={cfg.mnemonic} onChange={(e) => update({ mnemonic: e.target.checked })} />
+            <div className="settings-cell-label"><span className="settings-row-label">{T("显示助记")}</span></div>
+            <div className="settings-cell-controls">
+              <input type="checkbox" data-cf-mnemonic checked={cfg.mnemonic} onChange={(e) => update({ mnemonic: e.target.checked })} />
+            </div>
           </div>
           <div className="settings-row">
-            <span>{T("显示例子")}</span>
-            <input type="checkbox" data-cf-example checked={cfg.example} onChange={(e) => update({ example: e.target.checked })} />
+            <div className="settings-cell-label"><span className="settings-row-label">{T("显示例子")}</span></div>
+            <div className="settings-cell-controls">
+              <input type="checkbox" data-cf-example checked={cfg.example} onChange={(e) => update({ example: e.target.checked })} />
+            </div>
           </div>
           <div className="settings-row">
-            <span>{T("显示来源")}</span>
-            <input type="checkbox" data-cf-source checked={cfg.sourceRef} onChange={(e) => update({ sourceRef: e.target.checked })} />
+            <div className="settings-cell-label"><span className="settings-row-label">{T("显示来源")}</span></div>
+            <div className="settings-cell-controls">
+              <input type="checkbox" data-cf-source checked={cfg.sourceRef} onChange={(e) => update({ sourceRef: e.target.checked })} />
+            </div>
           </div>
         </>
       )}
       {savedTick % 2 === 1 && <p className="ai-test-ok settings-saved">{T("已保存，卡面即时生效。")}</p>}
-    </>
+    </SettingsGroup>
   );
 }
 
@@ -1427,22 +1490,22 @@ function TagsBlock() {
     window.setTimeout(() => setSavedTick((t) => t + 1), 2000);
   }
   return (
-    <>
-      <h4>{T("标签功能")}</h4>
-      {enabled !== null && (
+    <SettingsGroup title={T("标签功能")}>
+{enabled !== null && (
         <div className="settings-row">
-          <span className="settings-row-label">
+          <div className="settings-cell-label"><span className="settings-row-label">
             {T("启用标签功能")}
             <SettingsInfo label={T("启用标签功能")}>{T("关闭隐藏全部标签入口与展示（AI 标签建议同停）；已存标签数据原样保留，重开即恢复。")}</SettingsInfo>
-          </span>
+          </span></div>
+<div className="settings-cell-controls">
           <div className="seg-tabs seg-tabs-sm" role="group" aria-label={T("标签功能开关")} data-testid="tags-enabled-toggle">
             <button className={enabled ? "active" : ""} data-tags-on onClick={() => update(true)}>{T("开")}</button>
             <button className={!enabled ? "active" : ""} data-tags-off onClick={() => update(false)}>{T("关")}</button>
-          </div>
+          </div></div>
         </div>
       )}
-      {savedTick % 2 === 1 && <p className="ai-test-ok settings-saved">{T("已保存，各界面即时生效。")}</p>}
-    </>
+{savedTick % 2 === 1 && <p className="ai-test-ok settings-saved">{T("已保存，各界面即时生效。")}</p>}
+</SettingsGroup>
   );
 }
 
@@ -1493,27 +1556,30 @@ function ExtractReviewSection() {
   }
   return (
     <SettingsSection id="sec-extracts" title={T("摘录复习")}>
-      {cfg && (
+<SettingsGroup>
+{cfg && (
         <>
           {/* v49.61 / D232：「并入复习队列」开关改为二选一的「复习方式」（存储键不变：app.extracts.mergeIntoReview） */}
           <div className="settings-row">
-            <span className="settings-row-label">
+            <div className="settings-cell-label"><span className="settings-row-label">
               {T("复习方式")}
               <SettingsInfo label={T("复习方式")}>
                 {T("分开处理：闪卡在「复习」页、摘录在顶栏「摘录」页各自连续处理，两页各自撤销。混合复习：到期摘录按混编规则穿插在「复习」页里与闪卡一起处理，Z 依次撤销最近的评分或摘录操作（与摘录页同一条撤销链）；「摘录」页仍可单独处理摘录。切换不写任何调度状态。")}
               </SettingsInfo>
-            </span>
+            </span></div>
+<div className="settings-cell-controls">
             <div className="seg-tabs seg-tabs-sm" role="group" aria-label={T("复习方式")} data-review-mode>
               <button className={!cfg.mergeIntoReview ? "active" : ""} data-mode="separate" onClick={() => void update({ mergeIntoReview: false })}>{T("分开处理")}</button>
               <button className={cfg.mergeIntoReview ? "active" : ""} data-mode="mixed" onClick={() => void update({ mergeIntoReview: true })}>{T("混合复习（SuperMemo 式）")}</button>
-            </div>
+            </div></div>
           </div>
           {cfg.mergeIntoReview && (
             <div className="settings-row" data-interleave-row>
-              <span className="settings-row-label">
+              <div className="settings-cell-label"><span className="settings-row-label">
                 {T("混编规则")}
                 <SettingsInfo label={T("混编规则")}>{T("切换不写任何调度状态：未放行的摘录仍在库内到期，切换后立即可见。")}</SettingsInfo>
-              </span>
+              </span></div>
+<div className="settings-cell-controls">
               <Dropdown
                 value={cfg.interleave}
                 align="left"
@@ -1522,16 +1588,17 @@ function ExtractReviewSection() {
                   { value: "by-due", label: T("按到期时间自然混排") }
                 ]}
                 onChange={(v) => void update({ interleave: v as InterleaveMode })}
-              />
+              /></div>
             </div>
           )}
           <div className="settings-row">
-            <span className="settings-row-label">
+            <div className="settings-cell-label"><span className="settings-row-label">
               {T("摘录推送引擎")}
               <SettingsInfo label={T("摘录推送引擎")}>
                 {T("实验引擎按本地因子（优先级/逾期/搁置/同书连击）排序并给逐条可验证理由；AI 重排只影响处理顺序、经本地裁决过滤；{note}。切回 SuperMemo 无损。", { note: frontierNote })}
               </SettingsInfo>
-            </span>
+            </span></div>
+<div className="settings-cell-controls">
             <Dropdown
               value={cfg.engine}
               align="left"
@@ -1540,25 +1607,27 @@ function ExtractReviewSection() {
                 { value: "ai-next-extract", label: EXTRACT_ENGINE_LABEL["ai-next-extract"] }
               ]}
               onChange={(v) => void update({ engine: v as ExtractEngine })}
-            />
+            /></div>
           </div>
           {cfg.engine === "ai-next-extract" && (
             <>
               {/* 实验标识句按契约保留行内（D114 §9）；完整语义入「摘录推送引擎」tooltip */}
               <p className="form-hint">{T("实验功能 · 早期开发阶段。")}</p>
               <div className="settings-row">
-                <span>{T("AI 重排")}</span>
+                <div className="settings-cell-label"><span>{T("AI 重排")}</span></div>
+<div className="settings-cell-controls">
                 <button className="btn btn-outline btn-sm" data-rerank-now disabled={busyRerank} onClick={() => void runRerank()}>
                   {T("立即重排（对当前到期批）")}
-                </button>
+                </button></div>
               </div>
               {rerankNote && <p className="form-hint">{rerankNote}</p>}
             </>
           )}
         </>
       )}
-      {savedTick % 2 === 1 && <p className="ai-test-ok settings-saved">{T("已保存，队列即时生效。")}</p>}
-    </SettingsSection>
+{savedTick % 2 === 1 && <p className="ai-test-ok settings-saved">{T("已保存，队列即时生效。")}</p>}
+</SettingsGroup>
+</SettingsSection>
   );
 }
 
@@ -1596,24 +1665,24 @@ function LimitsSection() {
     }
   }
   const num = (label: string, key: keyof Limits, hint: string, tip?: ReactNode) => (
-    <div className="settings-row settings-row-wrap" key={key}>
-      {tip ? (
-        <span className="settings-row-label">
-          {label}
-          {tip}
-        </span>
-      ) : (
-        <span>{label}</span>
-      )}
-      <input
-        className="mono input-num input-num-md"
-        type="number"
-        min={0}
-        max={9999}
-        value={limits ? Number(limits[key]) : 0}
-        onChange={(e) => void save({ [key]: Math.max(0, Math.min(9999, Number(e.target.value) || 0)) } as Partial<Limits>)}
-      />
-      <span className="form-hint">{hint}</span>
+    <div className="settings-row" key={key}>
+      <div className="settings-cell-label"><span className="settings-row-label">
+        {label}
+        <SettingsInfo label={label}>
+          <p>{hint}</p>
+          {tip ? <p>{tip}</p> : null}
+        </SettingsInfo>
+      </span></div>
+      <div className="settings-cell-controls">
+        <input
+          className="mono input-num input-num-md"
+          type="number"
+          min={0}
+          max={9999}
+          value={limits ? Number(limits[key]) : 0}
+          onChange={(e) => void save({ [key]: Math.max(0, Math.min(9999, Number(e.target.value) || 0)) } as Partial<Limits>)}
+        />
+      </div>
     </div>
   );
   return (
@@ -1626,29 +1695,29 @@ function LimitsSection() {
         </SettingsInfo>
       }
     >
-      {limits && (
+<SettingsGroup>
+{limits && (
         <>
           {num(T("每日新卡片上限"), "newCardsPerDay", T("首次作答的卡片张数"))}
           {num(
             T("每日卡片复习上限"),
             "cardReviewsPerDay",
             T("卡片作答总次数（新卡与复习卡共用）"),
-            <SettingsInfo label={T("每日卡片复习上限")}>
-              {T("硬边界：不得低于新卡上限的 5 倍；低于 10 倍时给出提示（Anki 经验：20 张新卡约 200 次复习/日）。")}
-            </SettingsInfo>
+            T("硬边界：不得低于新卡上限的 5 倍；低于 10 倍时给出提示（Anki 经验：20 张新卡约 200 次复习/日）。")
           )}
           {num(T("每日新摘录上限"), "newExtractsPerDay", T("新引入的摘录条数"))}
           {num(T("每日摘录处理上限"), "extractReviewsPerDay", T("到期摘录的处理条数"))}
           <div className="settings-row">
-            <span className="settings-row-label">
+            <div className="settings-cell-label"><span className="settings-row-label">
               {T("复习上限用尽后仍发新卡与新摘录")}
               <SettingsInfo label={T("复习上限用尽后仍发新卡与新摘录")}>{T("关闭（默认）＝防积压的结构闸：复习额度用尽即停发新卡与新摘录。")}</SettingsInfo>
-            </span>
+            </span></div>
+<div className="settings-cell-controls">
             <input
               type="checkbox"
               checked={limits.ignoreReviewLimitForNew}
               onChange={(e) => void save({ ignoreReviewLimitForNew: e.target.checked })}
-            />
+            /></div>
           </div>
           {state && (
             <p className="form-hint">
@@ -1663,10 +1732,11 @@ function LimitsSection() {
           )}
         </>
       )}
-      {errors.length > 0 && <p className="ai-test-err">{errors.join(T("；"))}</p>}
-      {errors.length === 0 && advisory.length > 0 && <p className="form-hint">{T("提示：")}{advisory.join(T("；"))}</p>}
-      {savedTick % 2 === 1 && <p className="ai-test-ok settings-saved">{T("已保存，队列即时生效。")}</p>}
-    </SettingsSection>
+{errors.length > 0 && <p className="ai-test-err">{errors.join(T("；"))}</p>}
+{errors.length === 0 && advisory.length > 0 && <p className="form-hint">{T("提示：")}{advisory.join(T("；"))}</p>}
+{savedTick % 2 === 1 && <p className="ai-test-ok settings-saved">{T("已保存，队列即时生效。")}</p>}
+</SettingsGroup>
+</SettingsSection>
   );
 }
 
@@ -1758,16 +1828,16 @@ function FSRSSection() {
 
   return (
     <SettingsSection id="sec-fsrs" title={T("FSRS 参数优化")}>
-      {stats && (
-        <p className="form-hint">
-          {T("复习记录 {n} 条", { n: stats.reviewCount })}
-          {stats.enough ? T("，可优化") : T("（建议 {min}+ 条后再优化）", { min: stats.minRecommended })}
-        </p>
-      )}
-      <p className="form-hint">{T("当前参数：")}{activeSource === "optimizer" ? T("优化权重") : T("默认参数")}</p>
-
-      <div className="settings-row settings-row-wrap">
-        <button className="btn btn-primary btn-sm" disabled={busy} onClick={handleTrain}>
+<SettingsGroup>
+<div className="settings-row">
+        <div className="settings-cell-label">
+          {stats && <span className="settings-row-label">
+            {T("复习记录 {n} 条", { n: stats.reviewCount })}
+            {stats.enough ? T("，可优化") : T("（建议 {min}+ 条后再优化）", { min: stats.minRecommended })}
+          </span>}
+          <span className="form-hint">{T("当前参数：")}{activeSource === "optimizer" ? T("优化权重") : T("默认参数")}</span>
+        </div>
+        <div className="settings-cell-controls"><button className="btn btn-primary btn-sm" disabled={busy} onClick={handleTrain}>
           {busy ? T("训练中… {pct}%", { pct: progress !== null ? progress : "" }) : T("开始优化")}
         </button>
         {trainedW && (
@@ -1779,17 +1849,17 @@ function FSRSSection() {
           <button className="btn btn-outline btn-sm" onClick={handleReset}>
             {T("恢复默认")}
           </button>
-        )}
+        )}</div>
       </div>
-
-      {metrics && (
+{metrics && (
         <p className="form-hint">
           logLoss <span className="mono">{metrics.logLoss.toFixed(4)}</span> · RMSE{" "}
           <span className="mono">{metrics.rmseBins.toFixed(4)}</span>
         </p>
       )}
-      {notice && <p className={notice.ok ? "ai-test-ok" : "ai-test-fail"}>{notice.text}</p>}
-    </SettingsSection>
+{notice && <p className={notice.ok ? "ai-test-ok" : "ai-test-fail"}>{notice.text}</p>}
+</SettingsGroup>
+</SettingsSection>
   );
 }
 
@@ -1897,12 +1967,13 @@ function ReaderSection() {
   const a = cfg.appearance;
   return (
     <SettingsSection id="sec-reader" title={T("阅读")}>
-      <h4>{T("阅读外观")}</h4>
-      <div className="settings-row">
-        <span className="settings-row-label">
+<SettingsGroup title={T("阅读外观")}>
+<div className="settings-row settings-row-stack">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("主题预设")}
           <SettingsInfo label={T("主题预设")}>{T("与阅读器顶栏「主题」菜单读写同一份设置。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <div className="seg-tabs">
           {(["auto", "paper", "sepia", "forestNight", "dark", "custom"] as const).map((t) => (
             <button
@@ -1918,26 +1989,29 @@ function ReaderSection() {
               {t === "auto" ? T("跟随应用") : t === "paper" ? T("纸白") : t === "sepia" ? T("雨林日") : t === "forestNight" ? T("雨林夜") : t === "dark" ? T("暗夜") : T("自定义")}
             </button>
           ))}
-        </div>
+        </div></div>
       </div>
-      {a.theme === "custom" && (
+{a.theme === "custom" && (
         <div className="settings-row">
-          <span>{T("自定义色")}</span>
+          <div className="settings-cell-label"><span>{T("自定义色")}</span></div>
+<div className="settings-cell-controls">
           <input type="color" value={a.bgColor || "#fafaf8"} onChange={(e) => save({ ...cfg, appearance: { ...a, bgColor: e.target.value } })} title={T("背景色")} />
-          <input type="color" value={a.fgColor || "#1a1a1a"} onChange={(e) => save({ ...cfg, appearance: { ...a, fgColor: e.target.value } })} title={T("文字色")} />
+          <input type="color" value={a.fgColor || "#1a1a1a"} onChange={(e) => save({ ...cfg, appearance: { ...a, fgColor: e.target.value } })} title={T("文字色")} /></div>
         </div>
       )}
-      <div className="settings-row">
-        <span>{T("字号（{n}px）", { n: a.fontSize ?? DEFAULT_READER_FONT_SIZE })}</span>
+<div className="settings-row">
+        <div className="settings-cell-label"><span>{T("字号（{n}px）", { n: a.fontSize ?? DEFAULT_READER_FONT_SIZE })}</span></div>
+<div className="settings-cell-controls">
         <input
           type="range"
           min={12}
           max={32}
           value={a.fontSize ?? DEFAULT_READER_FONT_SIZE}
+          style={rangeFill(a.fontSize ?? DEFAULT_READER_FONT_SIZE, 12, 32)}
           onChange={(e) => save({ ...cfg, appearance: { ...a, fontSize: Number(e.target.value) } })}
-        />
+        /></div>
       </div>
-      <div className="form-field">
+<div className="form-field">
         <label>{T("正文字体")}</label>
         {/* v49.167 / D337：BufferedInput——此前每个击键（含拼音字母）都写库并广播设置变更 */}
         <BufferedInput
@@ -1947,71 +2021,78 @@ function ReaderSection() {
           onValueChange={(v) => save({ ...cfg, appearance: { ...a, fontFamily: v } })}
         />
       </div>
-      <div className="settings-row" data-reader-setting="ignorePublisherFont">
-        <span className="settings-row-label">
+<div className="settings-row" data-reader-setting="ignorePublisherFont">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("忽略出版方字体")}
           <SettingsInfo label={T("忽略出版方字体")}>{T("开启后正文使用应用字体与常规字重；出版方内嵌字体与字重不再生效，标题、强调与代码保留语义样式。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <input
           type="checkbox"
           checked={a.ignorePublisherFont === true}
           onChange={(e) => save({ ...cfg, appearance: { ...a, ignorePublisherFont: e.target.checked } })}
-        />
+        /></div>
       </div>
-      {/* D130 R3 P2/P3：行距（既有字段接 UI）+ 页边距 + 版心宽度——与阅读器快捷菜单读写同一字段；
+{/* D130 R3 P2/P3：行距（既有字段接 UI）+ 页边距 + 版心宽度——与阅读器快捷菜单读写同一字段；
           数值显示 mono + tabular-nums（.mono 的 font-feature-settings "tnum"），拖动时数字宽度不跳动 */}
-      <div className="settings-row" data-reader-setting="lineHeight">
-        <span className="settings-row-label">
+<div className="settings-row" data-reader-setting="lineHeight">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("行距（")}
           <span className="mono">{a.lineHeight ?? 1.7}</span>
           {T("）")}
           <SettingsInfo label={T("行距")}>{T("正文行距（1.2–2.4）。摘录卡面行高恒跟随本设置（既有契约）；PDF 为固定版式，不适用。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <input
           type="range"
           min={1.2}
           max={2.4}
           step={0.1}
           value={a.lineHeight ?? 1.7}
+          style={rangeFill(a.lineHeight ?? 1.7, 1.2, 2.4)}
           onChange={(e) => save({ ...cfg, appearance: { ...a, lineHeight: Number(e.target.value) } })}
-        />
+        /></div>
       </div>
-      <div className="settings-row" data-reader-setting="margin">
-        <span className="settings-row-label">
+<div className="settings-row" data-reader-setting="margin">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("页边距（")}
           <span className="mono">{a.margin ?? 48}px</span>
           {T("）")}
           <SettingsInfo label={T("页边距")}>{T("分页/对开模式的上下边带（0–120px）；滚动模式的排版余白由版心宽度承担；PDF 不适用。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <input
           type="range"
           min={0}
           max={120}
           step={4}
           value={a.margin ?? 48}
+          style={rangeFill(a.margin ?? 48, 0, 120)}
           onChange={(e) => save({ ...cfg, appearance: { ...a, margin: Number(e.target.value) } })}
-        />
+        /></div>
       </div>
-      <div className="settings-row" data-reader-setting="measure">
-        <span className="settings-row-label">
+<div className="settings-row" data-reader-setting="measure">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("版心宽度（")}
           <span className="mono">{a.maxInlineSize ?? 720}px</span>
           {T("）")}
           <SettingsInfo label={T("版心宽度")}>{T("滚动模式正文列最大宽度（480–1200px）＝「页边距」在滚动模式的对应物；720px ≈ 每行 42 个全角字。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <input
           type="range"
           min={480}
           max={1200}
           step={20}
           value={a.maxInlineSize ?? 720}
+          style={rangeFill(a.maxInlineSize ?? 720, 480, 1200)}
           onChange={(e) => save({ ...cfg, appearance: { ...a, maxInlineSize: Number(e.target.value) } })}
-        />
+        /></div>
       </div>
-
-      {/* D130 R3 P1：我的主题管理（行 hover 出操作、hairline 分隔；删除走就地二次确认，焦点默认落「取消」） */}
-      <h4>我的主题</h4>
-      {(cfg.customThemes ?? []).length > 0 ? (
+{/* D130 R3 P1：我的主题管理（行 hover 出操作、hairline 分隔；删除走就地二次确认，焦点默认落「取消」） */}
+</SettingsGroup>
+<SettingsGroup title="我的主题">
+{(cfg.customThemes ?? []).length > 0 ? (
         <div className="reader-theme-manage-list" data-reader-theme-manage-list>
           {(cfg.customThemes ?? []).map((t: CustomThemeEntry) => (
             <div className="reader-theme-manage-row" key={t.id} data-reader-theme-id={t.id}>
@@ -2069,13 +2150,14 @@ function ReaderSection() {
       ) : (
         <p className="reader-theme-empty">{T("在阅读器里把自定义色保存为主题后，会出现在这里。")}</p>
       )}
-
-      <h4>{T("选区与批注")}</h4>
-      <div className="settings-row">
-        <span className="settings-row-label">
+</SettingsGroup>
+<SettingsGroup title={T("选区与批注")}>
+<div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("多段选择修饰键")}
           <SettingsInfo label={T("多段选择修饰键")}>{T("按住它再选不相邻段＝加选；重复选＝移出；Esc 清空。Alt+Z/C/E/X/D 等纯键盘组合不受影响。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <Dropdown
           value={multiKey ?? DEFAULT_MULTI_SELECT_KEY}
           align="left"
@@ -2084,13 +2166,14 @@ function ReaderSection() {
             label: k === "Meta" ? T("Meta（macOS 的 Command）") : k
           }))}
           onChange={(v) => saveMultiKey(v as MultiSelectKey)}
-        />
+        /></div>
       </div>
-      <div className="settings-row">
-        <span className="settings-row-label">
+<div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("默认标注形式")}
           <SettingsInfo label={T("默认标注形式")}>{T("底色＝高亮填充；下划线＝批注色线。都可在选区浮条里直接切换。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <div className="seg-tabs">
           {([["highlight", "高亮"], ["underline", "下划线"]] as const).map(([id, label]) => (
             <button
@@ -2102,13 +2185,14 @@ function ReaderSection() {
               {T(label)}
             </button>
           ))}
-        </div>
+        </div></div>
       </div>
-      <div className="settings-row">
-        <span className="settings-row-label">
+<div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("批注色板")}
           <SettingsInfo label={T("批注色板")}>{T("勾选的颜色与顺序＝调色排里出现的颜色与顺序；点色即执行当前模式的动作。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <div className="annot-palette-pick" data-annot-palette>
           {ANNOT_COLORS.map((c) => {
             const on = annot.annotatePalette.includes(c);
@@ -2125,13 +2209,14 @@ function ReaderSection() {
               />
             );
           })}
-        </div>
+        </div></div>
       </div>
-      <div className="settings-row">
-        <span className="settings-row-label">
+<div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("自定义取色")}
           <SettingsInfo label={T("自定义取色")}>{T("调色排末位是否显示「自定义…」入口。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <div className="seg-tabs">
           {([[true, "显示"], [false, "隐藏"]] as const).map(([id, label]) => (
             <button
@@ -2143,13 +2228,14 @@ function ReaderSection() {
               {T(label)}
             </button>
           ))}
-        </div>
+        </div></div>
       </div>
-      <div className="settings-row">
-        <span className="settings-row-label">
+<div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("批注栏默认筛选")}
           <SettingsInfo label={T("批注栏默认筛选")}>{T("批注栏打开时的初始筛选；栏顶段控与本键同一份设置。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <div className="seg-tabs">
           {([["all", "全部"], ["extract", "摘录"], ["highlight", "高亮"]] as const).map(([id, label]) => (
             <button
@@ -2161,14 +2247,15 @@ function ReaderSection() {
               {T(label)}
             </button>
           ))}
-        </div>
+        </div></div>
       </div>
-      {/* D122/D266：选区浮条六个动作的呈现——文字（默认，全条无图标）或图标（全条无文字） */}
-      <div className="settings-row">
-        <span className="settings-row-label">
+{/* D122/D266：选区浮条六个动作的呈现——文字（默认，全条无图标）或图标（全条无文字） */}
+<div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("选区浮条按钮样式")}
           <SettingsInfo label={T("选区浮条按钮样式")}>{T("文字＝六个动作全部写文字、浮条里没有图标；图标＝六个动作全部用图标（悬停显示名称）、没有文字标签。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <div className="seg-tabs">
           {([["text", "文字"], ["icon", "图标"]] as const).map(([id, label]) => (
             <button
@@ -2184,19 +2271,20 @@ function ReaderSection() {
               {T(label)}
             </button>
           ))}
-        </div>
+        </div></div>
       </div>
-
-      <h4>{T("摘录卡编辑器")}</h4>
-      {/* D95 §E：编辑器富文本工具栏开关（v48.114 / D160 全局化：MarkdownEditor 组件内读键 ⇒ 全部带工具条的
+</SettingsGroup>
+<SettingsGroup title={T("摘录卡编辑器")}>
+{/* D95 §E：编辑器富文本工具栏开关（v48.114 / D160 全局化：MarkdownEditor 组件内读键 ⇒ 全部带工具条的
           编辑宿主一并生效——摘录卡、书架粘贴导入等；关＝整行不渲染，markdown 语法输入不受影响） */}
-      <div className="settings-row">
-        <span className="settings-row-label">
+<div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("编辑器富文本工具栏")}
           <SettingsInfo label={T("编辑器富文本工具栏")}>
             {T("全局生效：摘录卡、书架「添加书籍」粘贴导入等所有 Markdown 编辑面的底部工具条。编辑时选中文字即可加粗/标题/列表/公式等；关闭后仍可用 markdown 语法输入与快捷键。")}
           </SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <label className="widget-toggle-main">
           <input
             type="checkbox"
@@ -2205,14 +2293,15 @@ function ReaderSection() {
             onChange={(e) => saveExtract({ ...ext, extractEditorToolbar: e.target.checked })}
           />
           <span>{T("编辑时显示")}</span>
-        </label>
+        </label></div>
       </div>
-      {/* D95 v1.4→§K.3：工具栏形态——dock（钉底/钉顶）/悬浮＝选区锚定弹层 */}
-      <div className="settings-row">
-        <span className="settings-row-label">
+{/* D95 v1.4→§K.3：工具栏形态——dock（钉底/钉顶）/悬浮＝选区锚定弹层 */}
+<div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("工具栏形态")}
           <SettingsInfo label={T("工具栏形态")}>{T("悬浮＝工具条弹层锚定当前选中的文字；关闭＝随文档流固定在顶部或底部。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <label className="widget-toggle-main">
           <input
             type="checkbox"
@@ -2221,14 +2310,15 @@ function ReaderSection() {
             onChange={(e) => saveExtract({ ...ext, extractEditorToolbarFloat: e.target.checked })}
           />
           <span>{T("悬浮于选中文字")}</span>
-        </label>
+        </label></div>
       </div>
-      {/* §K.2：dock 态钉底/钉顶（悬浮态优先于本键；钉顶时工具条吸顶并让开吸顶头带） */}
-      <div className="settings-row">
-        <span className="settings-row-label">
+{/* §K.2：dock 态钉底/钉顶（悬浮态优先于本键；钉顶时工具条吸顶并让开吸顶头带） */}
+<div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("工具栏固定位置（非悬浮时）")}
           <SettingsInfo label={T("工具栏固定位置")}>{T("开启＝钉顶（吸顶并让开吸顶头带）；关闭＝钉底。悬浮形态优先于本键。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <label className="widget-toggle-main">
           <input
             type="checkbox"
@@ -2237,11 +2327,12 @@ function ReaderSection() {
             onChange={(e) => saveExtract({ ...ext, extractEditorToolbarTop: e.target.checked })}
           />
           <span>{T("固定在顶部")}</span>
-        </label>
+        </label></div>
       </div>
-      {/* D95 §F.2：摘录卡字号——默认跟随阅读界面，可独立自定义字号/字体（行高恒跟随） */}
-      <div className="settings-row">
-        <span>{T("摘录卡字号")}</span>
+{/* D95 §F.2：摘录卡字号——默认跟随阅读界面，可独立自定义字号/字体（行高恒跟随） */}
+<div className="settings-row">
+        <div className="settings-cell-label"><span>{T("摘录卡字号")}</span></div>
+<div className="settings-cell-controls">
         <label className="widget-toggle-main">
           <input
             type="checkbox"
@@ -2250,12 +2341,13 @@ function ReaderSection() {
             onChange={(e) => saveExtract({ ...ext, extractFaceFontFollow: e.target.checked })}
           />
           <span>{T("跟随阅读界面字号/字体")}</span>
-        </label>
+        </label></div>
       </div>
-      {!ext.extractFaceFontFollow && (
+{!ext.extractFaceFontFollow && (
         <>
           <div className="settings-row">
-            <span>{T("摘录卡字号（{n}px）", { n: ext.extractFaceFontSize })}</span>
+            <div className="settings-cell-label"><span>{T("摘录卡字号（{n}px）", { n: ext.extractFaceFontSize })}</span></div>
+<div className="settings-cell-controls">
             <input
               type="range"
               min={10}
@@ -2263,7 +2355,7 @@ function ReaderSection() {
               data-testid="setting-extract-font-size"
               value={ext.extractFaceFontSize}
               onChange={(e) => saveExtract({ ...ext, extractFaceFontSize: Number(e.target.value) })}
-            />
+            /></div>
           </div>
           <div className="form-field">
             <label>{T("摘录卡字体")}</label>
@@ -2277,7 +2369,8 @@ function ReaderSection() {
           </div>
         </>
       )}
-    </SettingsSection>
+</SettingsGroup>
+</SettingsSection>
   );
 }
 
@@ -2382,17 +2475,24 @@ function LogsSection() {
     }
   }
   return (
-    <SettingsSection id="sec-logs" title={T("日志")}>
-      <p className="form-hint">
-        {T("软件运行与错误信息记录在本地日志文件中（只含时间、错误消息与运行状态，不含书籍内容）。遇到问题时，可将日志文件发送给开发者协助排查。")}
-      </p>
-      <div className="settings-row">
-        <button className="btn btn-outline btn-sm" onClick={openFolder}>
+    <SettingsSection
+      id="sec-logs"
+      title={T("日志")}
+      info={
+        <SettingsInfo label={T("日志")}>
+          {T("软件运行与错误信息记录在本地日志文件中（只含时间、错误消息与运行状态，不含书籍内容）。遇到问题时，可将日志文件发送给开发者协助排查。")}
+        </SettingsInfo>
+      }
+    >
+<SettingsGroup>
+<div className="settings-row">
+        <div className="settings-cell-controls"><button className="btn btn-outline btn-sm" onClick={openFolder}>
           {T("打开日志文件夹")}
-        </button>
+        </button></div>
       </div>
-      {notice && <p className={notice.ok ? "ai-test-ok" : "ai-test-fail"}>{notice.text}</p>}
-    </SettingsSection>
+{notice && <p className={notice.ok ? "ai-test-ok" : "ai-test-fail"}>{notice.text}</p>}
+</SettingsGroup>
+</SettingsSection>
   );
 }
 
@@ -2560,21 +2660,23 @@ function UpdateSection() {
 
   return (
     <SettingsSection id="sec-updates" title={T("软件更新")}>
-      <p className="form-hint">
+<SettingsGroup>
+<p className="form-hint">
         {T("当前版本 v{version}。", { version: snap.currentVersion })}{T(UPDATE_SOURCE_HINT[snap.source])}
       </p>
-      {isGithub && (
+{isGithub && (
         <>
           <p className="form-hint" data-update-dual-source="1">
             {T("同时检查 GitHub 和 CNB，下载时自动选择线路。")}
           </p>
           <div className="settings-row">
-            <span className="settings-row-label">
+            <div className="settings-cell-label"><span className="settings-row-label">
               {T("自动检查更新")}
               <SettingsInfo label={T("自动检查更新")}>
                 {T("启动 30 秒后同时查询 GitHub 与 CNB 的最新发布版本（只检查、不下载）；关闭后停止全部更新联网，开启后可手动检查。检查请求不含任何个人数据。")}
               </SettingsInfo>
-            </span>
+            </span></div>
+<div className="settings-cell-controls">
             <div className="seg-tabs seg-tabs-sm" role="group" aria-label={T("自动检查更新")}>
               <button
                 className={autoOn ? "active" : ""}
@@ -2594,17 +2696,18 @@ function UpdateSection() {
               >
                 {T("关闭")}
               </button>
-            </div>
+            </div></div>
           </div>
           <div className="settings-row">
-            <span className="settings-row-label">
+            <div className="settings-cell-label"><span className="settings-row-label">
               <span data-update-status="1">{statusLine}</span>
               {siteNote && (
                 <span className="form-hint" data-update-sources="1">
                   {siteNote}
                 </span>
               )}
-            </span>
+            </span></div>
+<div className="settings-cell-controls">
             {st === "available" && snap.canInstall ? (
               <button
                 className="btn btn-secondary btn-sm"
@@ -2656,11 +2759,12 @@ function UpdateSection() {
               >
                 {!autoOn ? T("开启后可检查更新") : downloading ? T("下载中…") : checking ? T("检查中…") : T("检查更新")}
               </button>
-            )}
+            )}</div>
           </div>
         </>
       )}
-    </SettingsSection>
+</SettingsGroup>
+</SettingsSection>
   );
 }
 
@@ -2688,13 +2792,13 @@ function GenuiImageCacheRow() {
   }
 
   return (
-    <div className="settings-row settings-row-wrap">
-      <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void clearCache()}>
+    <div className="settings-row settings-row-wrap settings-row-end">
+      <div className="settings-cell-controls"><button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void clearCache()}>
         {T("清除图片缓存")}
       </button>
       <span className="form-hint" role="status">
         {result === "failed" ? T("未能清除图片缓存。") : result !== null ? T("已清除 {n} 张图片缓存。", { n: result }) : null}
-      </span>
+      </span></div>
     </div>
   );
 }
@@ -2753,10 +2857,17 @@ function AboutSection() {
   }, []);
 
   return (
-    <SettingsSection id="sec-about" title={T("关于")}>
-      {/* v49.126 / D293：项目主页与应用名同行（右端对齐，窄窗自动换行到下一行仍靠右）。
-          地址是用户数据（仓库名不译），可见文本去掉协议前缀。 */}
-      <div className="about-head">
+    <SettingsSection
+      id="sec-about"
+      title={T("关于")}
+      info={
+        <SettingsInfo label={T("关于")}>
+          {T("本地优先的桌面渐进阅读学习软件：你的数据全部保存在本机，不上传开发者服务器；核心功能离线可用，在线功能（AI 服务、在线配图、在线知识全谱、检查更新）可单独开关，关闭即零请求。")}
+        </SettingsInfo>
+      }
+    >
+<SettingsGroup>
+<div className="about-head">
         <span className="about-name">
           <span>{"Nutation"}{version ? T(" · 版本 v{version}", { version }) : ""}</span>
           {/* v49.173 / D343：更新日志常驻入口（面板由 App 持有，叠在设置之上） */}
@@ -2769,12 +2880,13 @@ function AboutSection() {
           <span>{REPO_URL.replace(/^https?:\/\//, "")}</span>
         </a>
       </div>
-      <p className="form-hint">
-        {T("本地优先的桌面渐进阅读学习软件：你的数据全部保存在本机，不上传开发者服务器；核心功能离线可用，在线功能（AI 服务、在线配图、在线知识全谱、检查更新）可单独开关，关闭即零请求。")}
-      </p>
-      <h4>{T("开源许可")}</h4>
-      <p className="form-hint">{T("本应用构建于以下开源项目之上，感谢原作者与贡献者。")}</p>
-      <ul className="oss-list">
+</SettingsGroup>
+<SettingsGroup title={T("开源许可")} info={<><SettingsInfo label={T("开源许可")}>
+          {T("本应用构建于以下开源项目之上，感谢原作者与贡献者。")}
+          {" "}
+          {T("清单覆盖运行时直接依赖；各组件的完整许可证文本与版权声明，以其官方发布页为准。")}
+        </SettingsInfo></>}>
+<ul className="oss-list">
         {OSS_ITEMS.map((it) => (
           <li key={it.name}>
             {/* 主行（名称 + 许可证两端对齐）+ meta 说明行——书架图注/批注条目同款两行语言 */}
@@ -2786,11 +2898,11 @@ function AboutSection() {
           </li>
         ))}
       </ul>
-      <p className="form-hint oss-tail">
-        {T("清单覆盖运行时直接依赖；各组件的完整许可证文本与版权声明，以其官方发布页为准。")}
-      </p>
-      <GenuiImageCacheRow />
-    </SettingsSection>
+</SettingsGroup>
+<SettingsGroup>
+<GenuiImageCacheRow />
+</SettingsGroup>
+</SettingsSection>
   );
 }
 
@@ -2838,7 +2950,7 @@ const NOTICE_TARGETS: Partial<Record<SettingsNoticeKind, { sectionId: string; fl
   "clock-skew": { sectionId: "sec-backup", flashAction: "open-backup-dir" }
 };
 
-function SettingsNotices() {
+function SettingsNotices({ onJump }: { onJump?: (sectionId: string) => void }) {
   const T = useT();
   const [notices, setNotices] = useState<SettingsNotice[]>([]);
   // 关闭＝本会话内忽略该条（重开设置页即复位；条件本身未消除，下轮打开仍会提示）
@@ -2958,11 +3070,16 @@ function SettingsNotices() {
   const handle = (n: SettingsNotice) => {
     const t = NOTICE_TARGETS[n.kind];
     if (!t) return;
-    const sec = document.getElementById(t.sectionId);
-    if (!sec) return;
-    const reduce = motionPreference() === "off";
-    sec.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
-    if (t.flashAction) startFlash(t.flashAction);
+    // v49.253 / D426：分页模式下目标节可能不在当前页——先切页，等可见后再滚动与闪烁
+    onJump?.(t.sectionId);
+    const reveal = () => {
+      const sec = document.getElementById(t.sectionId);
+      if (!sec) return;
+      const reduce = motionPreference() === "off";
+      sec.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+      if (t.flashAction) startFlash(t.flashAction);
+    };
+    requestAnimationFrame(() => requestAnimationFrame(reveal));
   };
 
   const visible = notices.filter((n) => !dismissed.has(n.kind));
@@ -3136,7 +3253,8 @@ function BackupSection() {
 
   return (
     <SettingsSection id="sec-backup" title={T("数据备份与恢复")}>
-      {info && (
+<SettingsGroup>
+{info && (
         <p className="form-hint">
           {T("当前数据：")}{T("{n} 本书", { n: info.counts.items })} ·{" "}
           {T("{n} 张卡", { n: info.counts.cards })} ·{" "}
@@ -3145,8 +3263,7 @@ function BackupSection() {
           <span className="mono">{fmtBytes(info.assetBytes)}</span>）
         </p>
       )}
-
-      <div className="backup-toolbar">
+<div className="backup-toolbar settings-toolbar">
         <button className="btn btn-primary btn-sm" disabled={busy !== "" || restored} data-action="backup-now" onClick={doBackup}>
           {busy === "backup" ? T("备份中…") : T("立即备份")}
         </button>
@@ -3157,31 +3274,38 @@ function BackupSection() {
         <button className="btn btn-outline btn-sm" data-action="open-backup-dir" onClick={() => backupAPI().openDir()}>{T("打开备份文件夹")}</button>
         <button className="btn btn-outline btn-sm" onClick={changeDir}>{T("更改备份位置")}</button>
       </div>
-      {list && (
+{list && (
         <p className="form-hint settings-block">
           {T("备份位置：")}<span className="mono">{list.backupDir}</span>
         </p>
       )}
-
-      <div className="backup-toolbar settings-block">
-        <span className="backup-row-title">{T("每日首次启动自动备份")}</span>
-        <div className="seg-tabs seg-tabs-sm" role="group" aria-label={T("自动备份开关")}>
-          <button className={autoOn ? "active" : ""} onClick={() => toggleAuto(true)}>{T("开")}</button>
-          <button className={!autoOn ? "active" : ""} onClick={() => toggleAuto(false)}>{T("关")}</button>
+<div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">{T("每日首次启动自动备份")}</span></div>
+        <div className="settings-cell-controls">
+          <div className="seg-tabs seg-tabs-sm" role="group" aria-label={T("自动备份开关")}>
+            <button className={autoOn ? "active" : ""} onClick={() => toggleAuto(true)}>{T("开")}</button>
+            <button className={!autoOn ? "active" : ""} onClick={() => toggleAuto(false)}>{T("关")}</button>
+          </div>
         </div>
-        <span className="backup-row-title">{T("保留")}</span>
-        <input
-          className="mono input-num"
-          type="number"
-          min={1}
-          max={90}
-          value={keep}
-          onChange={(e) => changeKeep(Number(e.target.value))}
-        />
-        <span className="backup-row-title">{T("份（超出删最旧）")}</span>
       </div>
+      <div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">{T("保留")}<SettingsInfo label={T("保留")}>{T("超出份数时自动删除最旧的备份。")}</SettingsInfo></span></div>
+        <div className="settings-cell-controls">
+          <input
+            className="mono input-num input-num-md"
+            type="number"
+            min={1}
+            max={90}
+            value={keep}
+            onChange={(e) => changeKeep(Number(e.target.value))}
+          />
+          <span className="settings-unit">{T("份")}</span>
+        </div>
+      </div>
+</SettingsGroup>
 
-      {confirmFile && (
+<SettingsGroup>
+{confirmFile && (
         <div className="restore-confirm">
           <p className="restore-confirm-title">{T("确认恢复")}</p>
           <p className="form-hint">
@@ -3198,22 +3322,20 @@ function BackupSection() {
             )}
           </p>
           <div className="settings-row">
-            <button className="btn btn-danger btn-sm" disabled={busy !== ""} onClick={doRestore}>
+            <div className="settings-cell-controls"><button className="btn btn-danger btn-sm" disabled={busy !== ""} onClick={doRestore}>
               {busy === "restore" ? T("恢复中…") : T("确认恢复")}
             </button>
-            <button className="btn btn-secondary btn-sm" onClick={() => setConfirmFile(null)} autoFocus>{T("取消")}</button>
+            <button className="btn btn-secondary btn-sm" onClick={() => setConfirmFile(null)} autoFocus>{T("取消")}</button></div>
           </div>
         </div>
       )}
-
-      {notice && <p className={notice.ok ? "ai-test-ok" : "ai-test-fail"}>{notice.text}</p>}
-      {restored && (
+{notice && <p className={notice.ok ? "ai-test-ok" : "ai-test-fail"}>{notice.text}</p>}
+{restored && (
         <div className="settings-row settings-block">
-          <button className="btn btn-primary btn-sm" onClick={() => backupAPI().relaunch()}>{T("重启应用")}</button>
+          <div className="settings-cell-controls"><button className="btn btn-primary btn-sm" onClick={() => backupAPI().relaunch()}>{T("重启应用")}</button></div>
         </div>
       )}
-
-      {list && list.backups.length > 0 && (
+{list && list.backups.length > 0 && (
         <div className="backup-list">
           {list.backups.map((b) => (
             <div className="backup-row" key={b.path}>
@@ -3241,36 +3363,132 @@ function BackupSection() {
           ))}
         </div>
       )}
-
-      <div className="settings-row settings-block">
-        <button className="btn btn-danger-outline btn-sm" disabled={restored} onClick={pickRestoreFile}>
+<div className="settings-row settings-block">
+        <div className="settings-cell-controls"><button className="btn btn-danger-outline btn-sm" disabled={restored} onClick={pickRestoreFile}>
           {T("从备份文件恢复…")}
-        </button>
+        </button></div>
       </div>
+</SettingsGroup>
 
-      {/* C-39（审计）：导出到 Anki Phase 1（TSV + 媒体，单向；图片遮挡卡暂不支持，列入 skipped.txt） */}
-      <div className="backup-toolbar settings-block">
-        <span className="backup-row-title">{T("导出到 Anki")}</span>
-        <button className="btn btn-outline btn-sm" disabled={busy !== ""} onClick={doExportAnki}>
+<SettingsGroup title={T("导出到 Anki")} info={<SettingsInfo label={T("导出到 Anki")}>
+            {T("生成可在 Anki 中导入的文件（问答卡、填空卡与图片；图片遮挡卡暂不支持）。")}
+          </SettingsInfo>}>
+  <div className="settings-toolbar settings-toolbar-end">
+    <button className="btn btn-outline btn-sm" disabled={busy !== ""} onClick={doExportAnki}>
           {busy === "anki" ? T("导出中…") : T("导出到 Anki…")}
         </button>
         {ankiResult && (
           <button className="btn btn-outline btn-sm" onClick={() => backupAPI().openAnkiDir()}>{T("打开文件夹")}</button>
         )}
-      </div>
-      <p className="form-hint">
-        {T("生成可在 Anki 中导入的文件（问答卡、填空卡与图片；图片遮挡卡暂不支持）。")}
-      </p>
-      {ankiResult && (
+  </div>
+  {ankiResult && (
         <p className="form-hint">
           {T("已导出：问答 {basic} 张、填空 {cloze} 张、跳过 {skipped} 张。", { basic: ankiResult.basic, cloze: ankiResult.cloze, skipped: ankiResult.skipped })}
         </p>
       )}
-    </SettingsSection>
+</SettingsGroup>
+</SettingsSection>
   );
 }
 
 // 云端 / 自定义接口发音配置：密钥仅经主进程加密保存，界面从不读取已保存的明文。
+function TtsProviderOptions() {
+  const T = useT();
+  return <>
+      <option value="system">{T("系统语音")}</option>
+      <optgroup label={T("自定义接口")}><option value="local">{T("OpenAI 兼容 TTS（同步）")}</option><option value="httptask">{T("HTTP 异步任务 TTS（提交 / 轮询）")}</option></optgroup>
+      <optgroup label={T("国际服务")}><option value="gemini">Gemini</option><option value="azure">Azure</option><option value="openai">OpenAI / {T("兼容服务")}</option><option value="google">Google Cloud</option><option value="elevenlabs">ElevenLabs</option></optgroup>
+      <optgroup label={T("国内服务")}><option value="volc">{T("豆包 Seed TTS 3.0")}</option><option value="qwen">{T("阿里云百炼 Qwen TTS")}</option><option value="stepfun">{T("阶跃星辰 StepAudio 3")}</option></optgroup>
+  </>;
+}
+
+/** 按语言指定服务 / 模型 / 音色：阅读时识别或选中该语言即自动套用（主进程 synthesize 解析） */
+function TtsLangRules({ config, update }: { config: any; update: (patch: Record<string, unknown>) => Promise<boolean> }) {
+  const T = useT();
+  const rules = (config.byLang ?? {}) as Record<string, TtsLangRule>;
+  const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>(() => window.speechSynthesis?.getVoices() ?? []);
+  const [taskModels, setTaskModels] = useState<TtsModel[]>([]);
+  const [taskVoices, setTaskVoices] = useState<TtsVoice[]>([]);
+  const [busy, setBusy] = useState("");
+  const [status, setStatus] = useState<{ lang: string; text: string } | null>(null);
+  useEffect(() => {
+    const synth = window.speechSynthesis;
+    if (!synth?.addEventListener) return;
+    const sync = () => setSystemVoices(synth.getVoices());
+    sync();
+    synth.addEventListener("voiceschanged", sync);
+    return () => synth.removeEventListener("voiceschanged", sync);
+  }, []);
+  const save = (lang: string, rule: TtsLangRule | null) => { setStatus(null); return update({ byLang: { [lang]: rule } }); };
+  const loadTask = async (lang: string, provider: string) => {
+    setBusy(`load-${lang}`);
+    setStatus(null);
+    try {
+      const [m, v] = await Promise.all([window.ttsAPI!.listModels(provider), window.ttsAPI!.listVoices(provider)]);
+      if (m.ok) setTaskModels(m.models);
+      if (v.ok) setTaskVoices(v.voices);
+      else setStatus({ lang, text: v.message || v.code });
+    } catch (e) {
+      setStatus({ lang, text: e instanceof Error ? e.message : T("加载失败") });
+    } finally { setBusy(""); }
+  };
+  const test = async (l: LangSpeech) => {
+    setBusy(`test-${l.lang}`);
+    setStatus(null);
+    try {
+      // 用该语言对自身的称呼作试听文本（日本語 / français…）
+      const text = new Intl.DisplayNames([l.lang], { type: "language" }).of(l.lang) || l.lang;
+      const r = await ensureClip(text, { lang: l.lang, kind: "sentence" });
+      if (r.ok) {
+        if (!await playSrc(r.src, undefined, r.src, r.provider === "local" ? "local" : "cloud")) throw new Error(T("无法播放测试音频"));
+      } else if (r.code === "system") void speak(text, { lang: l.lang, kind: "sentence" });
+      else throw new Error(r.message || r.code);
+    } catch (e) {
+      setStatus({ lang: l.lang, text: e instanceof Error ? e.message : T("测试失败") });
+    } finally { setBusy(""); }
+  };
+  return <SettingsGroup title={T("各语言的模型与音色")}>
+  <div className="tts-lang-head" aria-hidden="true">
+    <span>{T("语音服务")}</span>
+    <span>{T("模型")}</span>
+    <span>{T("音色")}</span>
+  </div>
+  {LANGS.filter((l) => rules[l.lang]).map((l) => {
+      const rule = rules[l.lang];
+      const id = `tts-lang-${l.lang}`;
+      const models: TtsModel[] = rule.provider === "httptask" ? taskModels : (config.models?.[rule.provider] ?? []).map((m: string) => ({ id: m, name: m }));
+      const voices: TtsVoice[] = rule.provider === "httptask" ? taskVoices
+        : rule.provider === "system" ? systemVoices.filter((v) => baseLangOf(v.lang) === l.lang).map((v) => ({ id: v.name, name: v.name, locale: v.lang, gender: "" }))
+        : [];
+      const hasModel = !["system", "azure", "google"].includes(rule.provider);
+      return <div className="tts-lang-rule" role="group" aria-label={T(l.name)} key={l.lang}>
+          <span className="tts-lang-rule-name">{T(l.name)}</span>
+          <select aria-label={T("语音服务")} value={rule.provider} onChange={(e) => void save(l.lang, { provider: e.target.value, model: "", voice: "" })}><TtsProviderOptions /></select>
+          {hasModel ? <TtsVoicePicker id={`${id}-model`} key={`${rule.provider}-model-${rule.model}`} defaultValue={rule.model} placeholder={T("模型（留空沿用服务设置）")} voices={models.map((m) => ({ ...m, locale: "", gender: "" }))} showDetails={false} toggleLabel={T("模型")} onCommit={(model) => void save(l.lang, { ...rule, model })} /> : <span />}
+          <TtsVoicePicker id={`${id}-voice`} key={`${rule.provider}-voice-${rule.voice}`} defaultValue={rule.voice} placeholder={T("音色（留空沿用服务设置）")} voices={voices} toggleLabel={T("音色")} onCommit={(voice) => void save(l.lang, { ...rule, voice })} />
+          <div className="tts-lang-actions">
+            {rule.provider === "httptask" && <button className="settings-icon-btn" type="button" title={T("加载音色")} aria-label={T("加载音色")} aria-busy={busy === `load-${l.lang}`} disabled={!!busy} onClick={() => void loadTask(l.lang, rule.provider)}><IconRegenerate size={16} /></button>}
+            <button className="settings-icon-btn" type="button" title={T("测试")} aria-label={T("测试")} aria-busy={busy === `test-${l.lang}`} disabled={!!busy} onClick={() => void test(l)}><IconVolume size={16} /></button>
+            <button className="settings-icon-btn" type="button" title={T("移除")} aria-label={T("移除")} onClick={() => void save(l.lang, null)}><IconClose size={16} /></button>
+          </div>
+          {rule.provider !== "system" && !ttsProviderReady(config, rule.provider) && <p role="status">{T("该服务尚未配置：请先在上方「语音服务」选中它并填写连接信息，再切回默认服务。")}</p>}
+          {status?.lang === l.lang && <p role="status">{status.text}</p>}
+        </div>;
+    })}
+  <label className="settings-row">
+    <div className="settings-cell-label"><span className="settings-row-label">
+      {T("添加语言")}
+      <SettingsInfo label={T("添加语言")}>{T("为某种语言单独指定语音服务、模型与音色，朗读该语言时自动使用；未添加的语言沿用上方的默认服务。")}</SettingsInfo>
+    </span></div>
+<div className="settings-cell-controls">
+    <select value="" onChange={(e) => { if (e.target.value) void save(e.target.value, { provider: config.provider, model: "", voice: "" }); }}>
+      <option value="">{T("选择语言")}</option>
+      {LANGS.filter((l) => !rules[l.lang]).map((l) => <option key={l.lang} value={l.lang}>{T(l.name)}</option>)}
+    </select></div>
+  </label>
+</SettingsGroup>;
+}
+
 function TtsSection() {
   const T = useT();
   const prefs = useTtsPrefs();
@@ -3486,7 +3704,11 @@ function TtsSection() {
     setDiscoverPhase("idle");
     setDiscoverNotice(T("已放弃新配置，原连接保持不变。"));
   };
-  if (!config) return <SettingsSection id="sec-tts" title={T("发音与朗读")}><p>{notice || T("加载中…")}</p></SettingsSection>;
+  if (!config) return <SettingsSection id="sec-tts" title={T("发音与朗读")}>
+<SettingsGroup>
+<p>{notice || T("加载中…")}</p>
+</SettingsGroup>
+</SettingsSection>;
   const provider = config.provider as "system" | "local" | "httptask" | "gemini" | "azure" | "openai" | "google" | "elevenlabs" | "volc" | "qwen" | "stepfun";
   const localLike = provider === "local" || provider === "httptask";
   const cloudProvider = provider !== "system" && !localLike;
@@ -3498,114 +3720,26 @@ function TtsSection() {
   const hasDraft = Boolean(config.httptask?.pending);
   const keyUrl = ttsKeyUrl(provider, config.openai?.baseUrl || "");
   const accentNotice = ttsAccentNotice(provider, config);
-  const field = (name: string, label: string, placeholder?: string) => <label className="settings-row" key={`${provider}-${name}`}><span className="settings-row-label">{T(label)}</span><input id={`tts-${provider}-${name}`} key={`${provider}-${name}-${config[provider]?.[name]}`} defaultValue={config[provider]?.[name] || ""} placeholder={placeholder ? T(placeholder) : undefined} onBlur={e => { if (e.target.value !== config[provider]?.[name]) void update({ [provider]: { [name]: e.target.value } }); }} /></label>;
-  const note = (text: string) => <p key={`${provider}-note-${text}`}>{T(text)}</p>;
-  return <SettingsSection id="sec-tts" title={T("发音与朗读")}>
-    <label className="settings-row"><span className="settings-row-label">{T("语音服务")}</span><select value={provider} onChange={e => { setKey(""); invalidateListState(); void update({ provider: e.target.value }); }}>
-      <option value="system">{T("系统语音")}</option>
-      <optgroup label={T("自定义接口")}><option value="local">{T("OpenAI 兼容 TTS（同步）")}</option><option value="httptask">{T("HTTP 异步任务 TTS（提交 / 轮询）")}</option></optgroup>
-      <optgroup label={T("国际服务")}><option value="gemini">Gemini</option><option value="azure">Azure</option><option value="openai">OpenAI / {T("兼容服务")}</option><option value="google">Google Cloud</option><option value="elevenlabs">ElevenLabs</option></optgroup>
-      <optgroup label={T("国内服务")}><option value="volc">{T("豆包 Seed TTS 3.0")}</option><option value="qwen">{T("阿里云百炼 Qwen TTS")}</option><option value="stepfun">{T("阶跃星辰 StepAudio 3")}</option></optgroup>
-    </select></label>
-    {accentNotice && note(accentNotice)}
-    {note("语言自动识别可能有误，可手动切换。口音效果取决于语音服务。")}
-    {provider !== "system" && <>
-      {provider === "local" && <>
-        {note("同步单请求接口：每次合成直接向兼容 OpenAI 的音频接口返回音频；软件不会下载模型或启动外部程序。")}
-        {note("服务地址只允许 localhost、127.0.0.1 或 ::1；请先在外部程序中加载所需模型。")}
-        {field("baseUrl", "服务地址", "http://127.0.0.1:8080/v1")}
-        {field("model", "模型标识", "例如：voxcpm2")}
-        {field("voice", "音色", "留空则不发送")}
-      </>}
-      {provider === "httptask" && <>
-        {hasLegacyTask && <p role="status">{T("旧版自定义协议连接仍可使用；完成并启用新连接前不会覆盖它。")}</p>}
-        {note("填写服务地址和必要令牌，再点击“检测接口”。打开设置页不会自动联网。")}
-        {note("检测只读取接口能力，不发送朗读文字。协议识别成功后可分别加载模型与音色，也可手工输入。")}
-        {note("文字会发送到所配置的服务及其上游；是否离线或在本机运行取决于该服务。")}
-        <label className="settings-row"><span className="settings-row-label">{T("服务地址")}</span><input id="tts-httptask-baseUrl" value={connection.baseUrl} placeholder="https://api.example.com" onChange={e => editConnection({ baseUrl: e.target.value })} onBlur={() => void persistConnection()} /></label>
-        <div className="settings-row">
-          <label className="settings-row-label" htmlFor="tts-key">{T("访问令牌")}</label>
-          <input id="tts-key" type="password" autoComplete="off" value={key} onChange={e => editKey(e.target.value)} placeholder={(config.httptask?.pending?.hasKey || config.httptask?.hasKey) ? T("已保存；输入新令牌可替换") : T("输入服务提供的访问令牌")} />
-          <button type="button" disabled={!key.trim()} onClick={() => void persistConnection(connection, true, key, setDiscoverNotice).then(saved => { if (saved) invalidateListState(); })}>{T("保存")}</button>
-          {(config.httptask?.pending?.hasKey || config.httptask?.hasKey) && <button type="button" onClick={() => void persistConnection(connection, true, "", setDiscoverNotice).then(saved => { if (saved) invalidateListState(); })}>{T("删除")}</button>}
-        </div>
-        <div className="settings-row">
-          <button type="button" disabled={discoverPhase === "checking"} onClick={() => void detectConnection()}>{discoverPhase === "checking" ? T("检测中…") : T("检测接口")}</button>
-          {hasDraft && <button type="button" onClick={() => void cancelDraft()}>{T("放弃新配置")}</button>}
-          {discoverNotice && <span role="status">{discoverNotice}</span>}
-        </div>
-        <label className="settings-row"><span className="settings-row-label">{T("接口类型")}</span><select id="tts-httptask-protocol" value={connection.protocolId} onChange={e => {
-          const selected = asyncProtocols.find((item) => item.id === e.target.value);
-          const next = { ...connection, protocolId: selected?.id || "", protocolVersion: selected?.version || 0 };
-          invalidateListState();
-          setConnection(next);
-          void persistConnection(next);
-        }}>
-          <option value="">{T("自动检测")}</option>
-          {asyncProtocols.map((item) => <option key={item.id} value={item.id}>{item.displayName}</option>)}
-        </select></label>
-        <p className="form-hint">{T("接口类型由应用内置并经过固定契约验证；未识别的服务会明确提示不支持。")}</p>
-        {protocolSupportsModels ? <div className="settings-row">
-          <label className="settings-row-label" htmlFor="tts-httptask-model">{T("模型")}</label>
-          <TtsVoicePicker
-            id="tts-httptask-model"
-            key={`httptask-model-${connection.model}-${models.length}`}
-            defaultValue={connection.model}
-            placeholder={T("选择加载结果，或手工输入模型标识")}
-            voices={models.map((model) => ({ id: model.id, name: model.name, locale: "", gender: "" }))}
-            showDetails={false}
-            toggleLabel={T("模型")}
-            onCommit={value => {
-              const next = { ...connection, model: value };
-              setConnection(next);
-              void persistConnection(next);
-            }}
-          />
-          <button type="button" disabled={modelsBusy || !connection.protocolId} onClick={() => void loadModels()}>{modelsBusy ? T("加载中…") : T("加载模型")}</button>
-        </div> : <p className="form-hint">{T("该接口不需要模型。")}</p>}
-        {modelsNotice && <p role="status">{modelsNotice}</p>}
-        <div className="settings-row">
-          <label className="settings-row-label" htmlFor="tts-httptask-voice">{T("音色")}</label>
-          <TtsVoicePicker
-            id="tts-httptask-voice"
-            key={`httptask-voice-${connection.voice}-${voices.length}`}
-            defaultValue={connection.voice}
-            placeholder={T("选择加载结果，或手工输入音色标识")}
-            voices={voices}
-            toggleLabel={T("音色")}
-            onCommit={value => {
-              const next = { ...connection, voice: value };
-              setConnection(next);
-              void persistConnection(next);
-            }}
-          />
-          {protocolSupportsVoices && <button type="button" disabled={voicesBusy || !connection.protocolId} onClick={() => void loadVoices()}>{voicesBusy ? T("加载中…") : T("加载音色")}</button>}
-        </div>
-        {voicesNotice && <p role="status">{voicesNotice}</p>}
-        <div className="settings-row">
-          <button type="button" onClick={() => void activateConnection()}>{T("保存并使用")}</button>
-          {discoverPhase === "choose" && <span role="status">{T("请选择一种内置接口类型。")}</span>}
-        </div>
-      </>}
-      {cloudProvider && <>
-        {keyUrl && <p className="form-hint"><a href={keyUrl} target="_blank" rel="noreferrer">{T("获取 API Key")}</a></p>}
-        {provider === "openai" && !keyUrl && <p className="form-hint">{T("请到所选兼容服务商的控制台获取 API Key。")}</p>}
-      </>}
-      {provider !== "httptask" && <div className="settings-row"><label className="settings-row-label" htmlFor="tts-key">{localLike ? T("访问令牌（可选）") : "API Key"}</label><input id="tts-key" type="password" autoComplete="off" value={key} onChange={e => setKey(e.target.value)} placeholder={config[provider]?.hasKey ? T(localLike ? "已保存；输入新令牌可替换" : "已保存；输入新 Key 可替换") : T(localLike ? "服务要求鉴权时填写" : "输入 API Key")} /><button type="button" disabled={!key.trim()} onClick={() => { void update({ [provider]: { key: key.trim() } }).then(saved => { if (saved) setKey(""); }); }}>{T("保存")}</button>{config[provider]?.hasKey && <button type="button" onClick={() => void update({ [provider]: { key: "" } })}>{T("删除")}</button>}</div>}
-      <p>{config.encryptionStrength === "secure" ? T("密钥由系统密钥库加密保存。") : T("系统密钥库不可用，密钥仅在本次运行中保留。")}</p>
-      {cloudProvider && <>
-        {(provider === "gemini" || provider === "openai") && <label className="check-inline"><input type="checkbox" checked={!!config[provider].reuseAi} onChange={e => void update({ [provider]: { reuseAi: e.target.checked } })} />{T("复用 AI 服务中的同厂商 Key（可用时）")}</label>}
-        {provider === "gemini" && field("model", "模型")}
-        {provider === "azure" && field("region", "区域")}
-        {provider === "openai" && <>{field("baseUrl", "服务地址")}{field("model", "模型")}{field("voice", "音色")}</>}
-        {provider === "elevenlabs" && <>{note("音色留空时按语言、口音与性别自动选择；也可填写 ElevenLabs 音色 ID。")}{field("model", "模型")}{field("voice", "音色", "留空自动选择")}</>}
-        {provider === "volc" && <>{note("火山引擎控制台创建 API Key；音色需属于 Seed TTS 3.0。")}{field("model", "模型")}{field("voice", "音色", "留空自动选择")}</>}
-        {provider === "qwen" && <>{note("阿里云百炼控制台获取 API Key 与工作空间 ID；模型使用 Qwen-Audio-TTS。")}{field("workspaceId", "工作空间 ID", "llm-…")}{field("region", "区域", "cn-beijing")}{field("model", "模型")}{field("voice", "音色", "留空自动选择")}{!config.qwen?.workspaceId && <p role="status">{T("使用阿里云百炼前必须填写工作空间 ID。")}</p>}</>}
-        {provider === "stepfun" && <>{note("阶跃星辰控制台创建 API Key；单次最多 1000 字符。")}{field("model", "模型")}{field("voice", "音色", "留空自动选择")}</>}
-        <label className="settings-row"><span className="settings-row-label">{T("声音")}</span><select value={config.gender} onChange={e => void update({ gender: e.target.value })}><option value="female">{T("女声")}</option><option value="male">{T("男声")}</option></select></label>
-      </>}
-    </>}
-    <div className="settings-row"><button type="button" disabled={busy} onClick={async () => {
+  const field = (name: string, label: string, placeholder?: string) => <label className="settings-row" key={`${provider}-${name}`}><div className="settings-cell-label"><span className="settings-row-label">{T(label)}</span></div>
+<div className="settings-cell-controls"><input id={`tts-${provider}-${name}`} key={`${provider}-${name}-${config[provider]?.[name]}`} defaultValue={config[provider]?.[name] || ""} placeholder={placeholder ? T(placeholder) : undefined} onBlur={e => { if (e.target.value !== config[provider]?.[name]) void update({ [provider]: { [name]: e.target.value } }); }} /></div></label>;
+  // v49.253 / D426：原逐条 <p> 说明原文收进「语音服务」行 ⓘ 浮层（同一批 T() 键，文案零改动）
+  const voiceNotes: string[] = ["语言自动识别可能有误，可手动切换。口音效果取决于语音服务。"];
+  if (provider === "local") {
+    voiceNotes.push("同步单请求接口：每次合成直接向兼容 OpenAI 的音频接口返回音频；软件不会下载模型或启动外部程序。");
+    voiceNotes.push("服务地址只允许 localhost、127.0.0.1 或 ::1；请先在外部程序中加载所需模型。");
+  }
+  if (provider === "httptask") {
+    voiceNotes.push("填写服务地址和必要令牌，再点击“检测接口”。打开设置页不会自动联网。");
+    voiceNotes.push("检测只读取接口能力，不发送朗读文字。协议识别成功后可分别加载模型与音色，也可手工输入。");
+    voiceNotes.push("文字会发送到所配置的服务及其上游；是否离线或在本机运行取决于该服务。");
+  }
+  if (provider === "elevenlabs") voiceNotes.push("音色留空时按语言、口音与性别自动选择；也可填写 ElevenLabs 音色 ID。");
+  if (provider === "volc") voiceNotes.push("火山引擎控制台创建 API Key；音色需属于 Seed TTS 3.0。");
+  if (provider === "qwen") voiceNotes.push("阿里云百炼控制台获取 API Key 与工作空间 ID；模型使用 Qwen-Audio-TTS。");
+  if (provider === "stepfun") voiceNotes.push("阶跃星辰控制台创建 API Key；单次最多 1000 字符。");
+  voiceNotes.push(config.encryptionStrength === "secure" ? "密钥由系统密钥库加密保存。" : "系统密钥库不可用，密钥仅在本次运行中保留。");
+  // 测试发音与「保存并使用」同在末组的动作行；httptask 的主动作由调用处传入
+  const testRow = (primary?: ReactNode) => <div className="settings-toolbar settings-toolbar-end"><button className="btn btn-outline btn-sm" type="button" disabled={busy} onClick={async () => {
       setBusy(true); setNotice("");
       try {
         if (provider === "system") { void speak("Hello, this is a pronunciation test.", { lang: "en" }); setNotice(T("正在播放测试语音")); }
@@ -3631,13 +3765,137 @@ function TtsSection() {
           if (!await playSrc(result.src, undefined, result.src, result.provider === "local" ? "local" : "cloud")) throw new Error(T("无法播放测试音频"));
         }
       } catch (e) { setNotice(e instanceof Error ? e.message : T("测试失败")); } finally { setBusy(false); void refresh(); }
-    }}>{busy ? T("测试中…") : T("测试发音")}</button>{notice && <span role="status">{notice}</span>}</div>
-    <h4>{T("默认口音")}</h4>
-    {LANGS.filter(l => l.variants.length > 1).map(l => <label className="settings-row" key={l.lang}><span className="settings-row-label">{T(l.name)}</span><select value={l.variants.some(v => v.id === prefs.accents[l.lang]) ? prefs.accents[l.lang] : l.defaultVariant} onChange={e => setAccentPref(l.lang, e.target.value)}>{l.variants.map(v => <option key={v.id} value={v.id}>{T(v.label)}</option>)}</select></label>)}
-    <h4>{T("音频缓存")}</h4><p>{stats ? `${stats.files} · ${(stats.bytes / 1048576).toFixed(1)} MB` : "—"}</p>
-    <label className="settings-row"><span className="settings-row-label">{T("缓存上限（MB）")}</span><input type="number" min={50} max={4000} key={config.cacheLimitMB} defaultValue={config.cacheLimitMB} onBlur={e => { const n = Number(e.target.value); if (n >= 50 && n <= 4000) void update({ cacheLimitMB: n }); else { e.target.value = String(config.cacheLimitMB); setNotice(T("缓存上限须为 50–4000 MB")); } }} /></label>
-    <button type="button" onClick={() => void window.ttsAPI?.clearCache().then(refresh).catch(() => setNotice(T("清空缓存失败")))}>{T("清空音频缓存")}</button>
-  </SettingsSection>;
+    }}>{busy ? T("测试中…") : T("测试发音")}</button>{notice && <span role="status">{notice}</span>}{primary}</div>;
+  const keyRow = <div className="settings-row"><div className="settings-cell-label"><label className="settings-row-label" htmlFor="tts-key">{localLike ? T("访问令牌（可选）") : "API Key"}</label></div>
+<div className="settings-cell-controls"><input id="tts-key" type="password" autoComplete="off" value={key} onChange={e => setKey(e.target.value)} placeholder={config[provider]?.hasKey ? T(localLike ? "已保存；输入新令牌可替换" : "已保存；输入新 Key 可替换") : T(localLike ? "服务要求鉴权时填写" : "输入 API Key")} />{key.trim() && <button className="btn btn-outline btn-sm" type="button" onClick={() => { void update({ [provider]: { key: key.trim() } }).then(saved => { if (saved) setKey(""); }); }}>{T("保存")}</button>}{config[provider]?.hasKey && <button className="btn btn-outline btn-sm" type="button" onClick={() => void update({ [provider]: { key: "" } })}>{T("删除")}</button>}</div></div>;
+  return <SettingsSection id="sec-tts" title={T("发音与朗读")}>
+<SettingsGroup>
+<label className="settings-row">
+      <div className="settings-cell-label"><span className="settings-row-label">
+        {T("语音服务")}
+        <SettingsInfo label={T("语音服务")}>
+          {voiceNotes.map((n) => <p key={n}>{T(n)}</p>)}
+        </SettingsInfo>
+      </span>{accentNotice && <span className="form-hint settings-meta-warn">{accentNotice}</span>}</div>
+<div className="settings-cell-controls">
+      <select value={provider} onChange={e => { setKey(""); invalidateListState(); void update({ provider: e.target.value }); }} className="settings-select-wide">
+        <TtsProviderOptions />
+      </select></div>
+    </label>
+{provider === "system" && testRow()}
+</SettingsGroup>
+      {provider === "httptask" && <>
+<SettingsGroup title={T("连接")}>
+        {hasLegacyTask && <p role="status">{T("旧版自定义协议连接仍可使用；完成并启用新连接前不会覆盖它。")}</p>}
+        <label className="settings-row"><div className="settings-cell-label"><span className="settings-row-label">{T("服务地址")}</span></div>
+<div className="settings-cell-controls"><input id="tts-httptask-baseUrl" value={connection.baseUrl} placeholder="https://api.example.com" onChange={e => editConnection({ baseUrl: e.target.value })} onBlur={() => void persistConnection()} /></div></label>
+        <div className="settings-row">
+          <div className="settings-cell-label"><label className="settings-row-label" htmlFor="tts-key">{T("访问令牌")}</label></div>
+<div className="settings-cell-controls">
+          <input id="tts-key" type="password" autoComplete="off" value={key} onChange={e => editKey(e.target.value)} placeholder={(config.httptask?.pending?.hasKey || config.httptask?.hasKey) ? T("已保存；输入新令牌可替换") : T("输入服务提供的访问令牌")} />
+          {key.trim() && <button className="btn btn-outline btn-sm" type="button" onClick={() => void persistConnection(connection, true, key, setDiscoverNotice).then(saved => { if (saved) invalidateListState(); })}>{T("保存")}</button>}
+          {(config.httptask?.pending?.hasKey || config.httptask?.hasKey) && <button className="btn btn-outline btn-sm" type="button" onClick={() => void persistConnection(connection, true, "", setDiscoverNotice).then(saved => { if (saved) invalidateListState(); })}>{T("删除")}</button>}</div>
+        </div>
+        <div className="settings-row"><div className="settings-cell-label">
+          <span className="settings-row-label"><label htmlFor="tts-httptask-protocol">{T("接口类型")}</label><SettingsInfo label={T("接口类型")}>{T("接口类型由应用内置并经过固定契约验证；未识别的服务会明确提示不支持。")}</SettingsInfo></span>
+          {discoverNotice && <span className="form-hint" role="status">{discoverNotice}</span>}
+          {discoverPhase === "choose" && <span className="form-hint" role="status">{T("请选择一种内置接口类型。")}</span>}
+        </div>
+<div className="settings-cell-controls"><select id="tts-httptask-protocol" value={connection.protocolId} onChange={e => {
+          const selected = asyncProtocols.find((item) => item.id === e.target.value);
+          const next = { ...connection, protocolId: selected?.id || "", protocolVersion: selected?.version || 0 };
+          invalidateListState();
+          setConnection(next);
+          void persistConnection(next);
+        }}>
+          <option value="">{T("自动检测")}</option>
+          {asyncProtocols.map((item) => <option key={item.id} value={item.id}>{item.displayName}</option>)}
+        </select><button className="btn btn-outline btn-sm" type="button" disabled={discoverPhase === "checking"} onClick={() => void detectConnection()}>{discoverPhase === "checking" ? T("检测中…") : T("检测接口")}</button>{hasDraft && <button className="btn btn-outline btn-sm" type="button" onClick={() => void cancelDraft()}>{T("放弃新配置")}</button>}</div></div>
+</SettingsGroup>
+<SettingsGroup title={T("模型与音色")}>
+        {protocolSupportsModels ? <div className="settings-row">
+          <div className="settings-cell-label"><label className="settings-row-label" htmlFor="tts-httptask-model">{T("模型")}</label></div>
+<div className="settings-cell-controls">
+          <TtsVoicePicker
+            id="tts-httptask-model"
+            key={`httptask-model-${connection.model}-${models.length}`}
+            defaultValue={connection.model}
+            placeholder={T("选择加载结果，或手工输入模型标识")}
+            voices={models.map((model) => ({ id: model.id, name: model.name, locale: "", gender: "" }))}
+            showDetails={false}
+            toggleLabel={T("模型")}
+            onCommit={value => {
+              const next = { ...connection, model: value };
+              setConnection(next);
+              void persistConnection(next);
+            }}
+          />
+          <button className="btn btn-outline btn-sm" type="button" disabled={modelsBusy || !connection.protocolId} onClick={() => void loadModels()}>{modelsBusy ? T("加载中…") : T("加载模型")}</button></div>
+        </div> : <p className="form-hint">{T("该接口不需要模型。")}</p>}
+        {modelsNotice && <p role="status">{modelsNotice}</p>}
+        <div className="settings-row">
+          <div className="settings-cell-label"><label className="settings-row-label" htmlFor="tts-httptask-voice">{T("音色")}</label></div>
+<div className="settings-cell-controls">
+          <TtsVoicePicker
+            id="tts-httptask-voice"
+            key={`httptask-voice-${connection.voice}-${voices.length}`}
+            defaultValue={connection.voice}
+            placeholder={T("选择加载结果，或手工输入音色标识")}
+            voices={voices}
+            toggleLabel={T("音色")}
+            onCommit={value => {
+              const next = { ...connection, voice: value };
+              setConnection(next);
+              void persistConnection(next);
+            }}
+          />
+          {protocolSupportsVoices && <button className="btn btn-outline btn-sm" type="button" disabled={voicesBusy || !connection.protocolId} onClick={() => void loadVoices()}>{voicesBusy ? T("加载中…") : T("加载音色")}</button>}</div>
+        </div>
+        {voicesNotice && <p role="status">{voicesNotice}</p>}
+        {testRow(<button type="button" className="btn btn-primary btn-sm" onClick={() => void activateConnection()}>{T("保存并使用")}</button>)}
+</SettingsGroup>
+      </>}
+      {provider === "local" && <>
+<SettingsGroup title={T("连接")}>
+        {field("baseUrl", "服务地址", "http://127.0.0.1:8080/v1")}
+        {keyRow}
+</SettingsGroup>
+<SettingsGroup title={T("模型与音色")}>
+        {field("model", "模型标识", "例如：voxcpm2")}
+        {field("voice", "音色", "留空则不发送")}
+        {testRow()}
+</SettingsGroup>
+      </>}
+      {cloudProvider && <>
+<SettingsGroup title={T("连接")} info={keyUrl ? <a className="settings-group-link" href={keyUrl} target="_blank" rel="noreferrer">{T("获取 API Key")}</a> : undefined}>
+        {provider === "openai" && field("baseUrl", "服务地址")}
+        {keyRow}
+        {provider === "openai" && !keyUrl && <p className="form-hint">{T("请到所选兼容服务商的控制台获取 API Key。")}</p>}
+        {(provider === "gemini" || provider === "openai") && <label className="check-inline"><input type="checkbox" checked={!!config[provider].reuseAi} onChange={e => void update({ [provider]: { reuseAi: e.target.checked } })} />{T("复用 AI 服务中的同厂商 Key（可用时）")}</label>}
+        {provider === "qwen" && field("workspaceId", "工作空间 ID", "llm-…")}
+        {provider === "qwen" && !config.qwen?.workspaceId && <p role="status">{T("使用阿里云百炼前必须填写工作空间 ID。")}</p>}
+        {provider === "azure" && field("region", "区域")}
+        {provider === "qwen" && field("region", "区域", "cn-beijing")}
+</SettingsGroup>
+<SettingsGroup title={provider === "azure" || provider === "google" ? T("音色") : T("模型与音色")}>
+        {provider !== "azure" && provider !== "google" && field("model", "模型")}
+        {provider === "openai" && field("voice", "音色")}
+        {["elevenlabs", "volc", "qwen", "stepfun"].includes(provider) && field("voice", "音色", "留空自动选择")}
+        <label className="settings-row"><div className="settings-cell-label"><span className="settings-row-label">{T("声音")}</span></div>
+<div className="settings-cell-controls"><select value={config.gender} onChange={e => void update({ gender: e.target.value })}><option value="female">{T("女声")}</option><option value="male">{T("男声")}</option></select></div></label>
+        {testRow()}
+</SettingsGroup>
+      </>}
+<TtsLangRules config={config} update={update} />
+<SettingsGroup title={T("默认口音")}>
+<div className="settings-accent-grid">{LANGS.filter(l => l.variants.length > 1).map(l => <label className="settings-accent-cell" key={l.lang}><span className="settings-row-label">{T(l.name)}</span><select value={l.variants.some(v => v.id === prefs.accents[l.lang]) ? prefs.accents[l.lang] : l.defaultVariant} onChange={e => setAccentPref(l.lang, e.target.value)}>{l.variants.map(v => <option key={v.id} value={v.id}>{T(v.label)}</option>)}</select></label>)}</div>
+</SettingsGroup>
+<SettingsGroup title={T("音频缓存")}>
+<label className="settings-row"><div className="settings-cell-label"><span className="settings-row-label">{T("缓存上限（MB）")}</span></div>
+<div className="settings-cell-controls"><input className="mono input-num" type="number" min={50} max={4000} key={config.cacheLimitMB} defaultValue={config.cacheLimitMB} onBlur={e => { const n = Number(e.target.value); if (n >= 50 && n <= 4000) void update({ cacheLimitMB: n }); else { e.target.value = String(config.cacheLimitMB); setNotice(T("缓存上限须为 50–4000 MB")); } }} /></div></label>
+<div className="settings-toolbar settings-toolbar-between"><span className="settings-meta mono">{stats ? `${stats.files} · ${(stats.bytes / 1048576).toFixed(1)} MB` : "—"}</span><button className="btn btn-outline btn-sm" type="button" onClick={() => void window.ttsAPI?.clearCache().then(refresh).catch(() => setNotice(T("清空缓存失败")))}>{T("清空音频缓存")}</button></div>
+</SettingsGroup>
+</SettingsSection>;
 }
 
 // ---------- 词典与查词（v32，D31；v48.70/D114 由「词典/下载」改名）----------
@@ -3648,6 +3906,8 @@ function DictSection() {
   const [fields, setFields] = useState<Record<string, boolean>>(DEFAULT_POPUP_FIELDS);
   const [audioSource, setAudioSource] = useState<"tts" | "online">("tts");
   const [autoSpeak, setAutoSpeak] = useState(false);
+  // v49.254 / D427：需要练习拼写的语言（AI 制卡据此产出输入题）
+  const [spellLangs, setSpellLangs] = useState<string[]>([]);
   const [sources, setSources] = useState<{ id: string; name: string; format: string; lang?: string; enabled: number; entry_count: number }[]>([]);
   const [progress, setProgress] = useState<Record<string, { progress: number; state: string; count?: number }>>({});
   const [notice, setNotice] = useState<string | null>(null);
@@ -3666,6 +3926,7 @@ function DictSection() {
     });
     // v48.58（D99）：自动发音默认开（v32 追记六「默认关」作废；显式存过 false 的库不受影响）
     settingsStore.get<boolean>("app", "dictAutoSpeak", true).then((v) => setAutoSpeak(!!v));
+    settingsStore.get<string[]>("app", "spellingLangs", []).then((v) => setSpellLangs(Array.isArray(v) ? v.map(String) : []));
     refreshSources();
     const off = window.dictAPI?.onDownloadProgress((msg) => {
       setProgress((p) => ({ ...p, [msg.id]: { progress: msg.progress, state: msg.state, count: msg.count } }));
@@ -3758,25 +4019,24 @@ function DictSection() {
 
   return (
     <SettingsSection id="sec-dict" title={T("词典与查词")}>
-      <div className="settings-row">
-        <span className="settings-row-label">
+<SettingsGroup>
+<div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("词典来源")}
           <SettingsInfo label={T("词典来源")}>{T("本地＝不联网；在线＝Free Dictionary / Jisho；自动＝在线优先，失败/超时回落本地。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <div className="seg-tabs" role="radiogroup" aria-label={T("词典来源")}>
           {(["local", "online", "auto"] as const).map((m) => (
             <button key={m} className={mode === m ? "active" : ""} onClick={() => changeMode(m)}>
               {m === "local" ? T("本地词典") : m === "online" ? T("在线词典") : T("自动")}
             </button>
           ))}
-        </div>
+        </div></div>
       </div>
-
-      <h4>
-        {T("弹窗显示字段")}
-        <SettingsInfo label={T("弹窗显示字段")}>{T("默认开拼写/音标/发音/释义；例句关闭不影响原句保存与挖空卡。")}</SettingsInfo>
-      </h4>
-      <div className="settings-row check-row">
+</SettingsGroup>
+<SettingsGroup title={T("弹窗显示字段")} info={<><SettingsInfo label={T("弹窗显示字段")}>{T("默认开拼写/音标/发音/释义；例句关闭不影响原句保存与挖空卡。")}</SettingsInfo></>}>
+<div className="settings-row check-row">
         {FIELD_LABELS.map((f) => (
           <label key={f.key} className="check-inline">
             <input type="checkbox" checked={!!fields[f.key]} onChange={() => toggleField(f.key)} />
@@ -3784,30 +4044,46 @@ function DictSection() {
           </label>
         ))}
       </div>
-
-      <h4>{T("单词卡发音")}</h4>
-      <div className="settings-row">
-        <span className="settings-row-label">
+</SettingsGroup>
+<SettingsGroup title={T("单词卡发音")}>
+<div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
           {T("发音来源")}
           <SettingsInfo label={T("发音来源")}>{T("TTS＝优先使用「发音与朗读」的云端服务，失败或未配置时回退系统语音（Windows 需语言语音包）；在线＝真人音频，缺失时回落 TTS。")}</SettingsInfo>
-        </span>
+        </span></div>
+<div className="settings-cell-controls">
         <div className="seg-tabs" role="radiogroup" aria-label={T("发音来源")}>
           <button className={audioSource === "tts" ? "active" : ""} onClick={() => changeAudioSource("tts")}>{T("TTS（云端优先）")}</button>
           <button className={audioSource === "online" ? "active" : ""} onClick={() => changeAudioSource("online")}>{T("在线音频")}</button>
-        </div>
+        </div></div>
       </div>
-      <div className="settings-row">
-        <label className="check-inline">
+<div className="settings-row">
+        <div className="settings-cell-controls"><label className="check-inline">
           <input type="checkbox" checked={autoSpeak} onChange={(e) => changeAutoSpeak(e.target.checked)} />
           {T("自动发音（出到单词卡即朗读，无需手动点击）")}
-        </label>
+        </label></div>
       </div>
-
-      <h4>
-        {T("一键下载")}
-        <SettingsInfo label={T("一键下载")}>{T("版权不明的第三方包（StarDict 朗道/牛津等）仅本地导入；Wiktionary 全量仅在线 API。")}</SettingsInfo>
-      </h4>
-      {DICT_CATALOG.filter((c) => c.suitable === "download").map((c) => {
+</SettingsGroup>
+<SettingsGroup title={T("需要练习拼写的语言")} info={<SettingsInfo label={T("需要练习拼写的语言")}>{T("勾选后，AI 制作这些语言的单词卡时会加入要求输入拼写的卡片。")}</SettingsInfo>}>
+<div className="settings-row check-row">
+        {["en", "ja", "ko", "fr", "de", "es", "ru"].map((l) => (
+          <label key={l} className="check-inline">
+            <input
+              type="checkbox"
+              checked={spellLangs.includes(l)}
+              onChange={() => {
+                const next = spellLangs.includes(l) ? spellLangs.filter((x) => x !== l) : [...spellLangs, l];
+                setSpellLangs(next);
+                void settingsStore.set("app", "spellingLangs", next);
+              }}
+            />
+            {T(languageLabel(l))}
+          </label>
+        ))}
+      </div>
+</SettingsGroup>
+<SettingsGroup title={T("一键下载")} info={<><SettingsInfo label={T("一键下载")}>{T("版权不明的第三方包（StarDict 朗道/牛津等）仅本地导入；Wiktionary 全量仅在线 API。")}</SettingsInfo></>}>
+{DICT_CATALOG.filter((c) => c.suitable === "download").map((c) => {
         const pg = progress[c.id];
         return (
           <div key={c.id} className="dict-catalog-row">
@@ -3826,10 +4102,10 @@ function DictSection() {
           </div>
         );
       })}
-      <div className="settings-row">
-        <button className="btn btn-outline btn-sm" disabled={!!busy} onClick={importLocal}>{T("本地导入词典文件…")}</button>
+<div className="settings-row">
+        <div className="settings-cell-controls"><button className="btn btn-outline btn-sm" disabled={!!busy} onClick={importLocal}>{T("本地导入词典文件…")}</button></div>
       </div>
-      {importName && (
+{importName && (
         <p className="form-hint" data-testid="dict-import-progress">
           {imp?.state === "indexing"
             ? T("正在导入「{name}」并建索引… 已 {n} 词条（期间界面可能变慢）", { name: importName, n: imp?.count ?? 0 })
@@ -3838,11 +4114,11 @@ function DictSection() {
               : T("正在导入「{name}」…（大词典约需 1–3 分钟）", { name: importName })}
         </p>
       )}
-
-      {sources.length > 0 && (
-        <>
-          <h4>{T("已安装词典")}</h4>
-          {sources.map((s) => (
+{notice && <p className="form-hint">{notice}</p>}
+</SettingsGroup>
+{sources.length > 0 && (
+  <SettingsGroup title={T("已安装词典")}>
+{sources.map((s) => (
             <div key={s.id} className="dict-catalog-row">
               <div>
                 <strong>{s.name}</strong> <span className="mono">{s.format}{s.lang ? ` · ${s.lang}` : ""} · {T("{n} 词条", { n: s.entry_count })}</span>
@@ -3864,10 +4140,9 @@ function DictSection() {
               </div>
             </div>
           ))}
-        </>
-      )}
-      {notice && <p className="form-hint">{notice}</p>}
-    </SettingsSection>
+</SettingsGroup>
+)}
+</SettingsSection>
   );
 }
 
@@ -3947,11 +4222,9 @@ function ShortcutsSection() {
         </SettingsInfo>
       }
     >
-      <div className="settings-row settings-block-b">
-        <button className="btn btn-outline btn-sm" onClick={resetAllBindings}>{T("全部恢复默认")}</button>
-      </div>
-      <h4>{T("应用内快捷键")}</h4>
-      {groups.map(([label, defs]) => (
+<SettingsGroup title={T("应用内快捷键")}>
+<div className="settings-toolbar"><button className="btn btn-outline btn-sm" onClick={resetAllBindings}>{T("全部恢复默认")}</button></div>
+{groups.map(([label, defs]) => (
         <div key={label} className="kb-group">
           <div className="kb-group-label mono">{T(label)}</div>
           {defs.map((def) => {
@@ -3982,9 +4255,9 @@ function ShortcutsSection() {
           })}
         </div>
       ))}
-      {/* v48.70（D114）：「全局快捷键」并入本节；子块根元素保留 id sec-global（m8 直达定位） */}
-      <GlobalShortcutsBlock />
-    </SettingsSection>
+</SettingsGroup>
+<GlobalShortcutsBlock />
+</SettingsSection>
   );
 }
 
@@ -4217,14 +4490,10 @@ function GlobalShortcutsBlock() {
 
   return (
     <div id="sec-global">
-      <h4>
-        {T("全局快捷键")}
-        <SettingsInfo label={T("全局快捷键")}>
+<SettingsGroup title={T("全局快捷键")} info={<><SettingsInfo label={T("全局快捷键")}>
           {T("软件无焦点时也生效（需运行中，可配合「随系统启动」）；状态「被占用」＝系统层冲突，换一个组合即可。")}
-        </SettingsInfo>
-      </h4>
-
-      <div className="kb-group">
+        </SettingsInfo></>}>
+<div className="kb-group">
         {/* v48.114（D159）：快速记录行与「失焦自动隐藏」子行随功能暂时移除（配置字段与主进程闸保留，重实装时回插） */}
 
         <div className="kb-row">
@@ -4269,18 +4538,16 @@ function GlobalShortcutsBlock() {
           </span>
         </div>
       </div>
-
-      <TrayRow />
-
-      <AccessibilityRow />
-
-      <div className="settings-row settings-block">
-        {/* v48.114（D159）：「试一下快速记录」随功能暂时移除（shortcutsApi.toggleCapture 保留在 lib/journal.ts） */}
+<TrayRow />
+<AccessibilityRow />
+<div className="settings-row settings-block">
+        <div className="settings-cell-controls">{/* v48.114（D159）：「试一下快速记录」随功能暂时移除（shortcutsApi.toggleCapture 保留在 lib/journal.ts） */}
         <button className="btn btn-outline btn-sm" onClick={() => void window.windowAPI?.workbench?.("toggle")}>
           {T("试一下制卡台窗口")}
-        </button>
+        </button></div>
       </div>
-    </div>
+</SettingsGroup>
+</div>
   );
 }
 
@@ -4396,13 +4663,23 @@ function ThemePluginsBlock() {
   };
 
   return (
-    <>
-      <h4>{T("主题插件")}</h4>
-      <p className="form-hint">
-        {T("主题插件来自应用数据目录的 plugins 文件夹（本期仅支持主题插件 type:theme，样式经宿主校验后注入）。与内置皮肤互斥——启用一方即停用另一方。")}
-      </p>
-      {plugins.length === 0 && <p className="form-hint">{T("尚未发现插件：把插件文件夹放入 plugins 目录后点「重新扫描」。")}</p>}
-      <div className="plugin-list">
+    <SettingsGroup title={T("主题插件")} info={<><SettingsInfo label={T("主题插件")}>
+          {T("主题插件来自应用数据目录的 plugins 文件夹（本期仅支持主题插件 type:theme，样式经宿主校验后注入）。与内置皮肤互斥——启用一方即停用另一方。")}
+        </SettingsInfo></>}>
+  {plugins.length === 0 ? (
+    <div className="settings-toolbar settings-toolbar-between">
+      <span className="settings-meta">{T("尚未发现插件：把插件文件夹放入 plugins 目录后点「重新扫描」。")}</span>
+      <div className="settings-inline-group">
+  <button type="button" className="btn btn-outline btn-sm" data-plugin-open-folder onClick={() => void window.pluginsAPI?.openFolder()}>
+          {T("打开插件文件夹")}
+        </button>
+  <button type="button" className="btn btn-outline btn-sm" data-plugin-rescan onClick={() => void rescan()}>
+          {T("重新扫描")}
+        </button>
+</div>
+    </div>
+  ) : (
+    <div className="plugin-list">
         {plugins.map((p) => (
           <div key={p.id} className="plugin-item" data-plugin-item={p.id}>
             <div className="plugin-item-main">
@@ -4435,9 +4712,10 @@ function ThemePluginsBlock() {
                   const v = settingValue(p, s);
                   return (
                     <div key={s.id} className="settings-row" data-plugin-setting={`${p.id}:${s.id}`}>
-                      <span className="settings-row-label" title={s.description || s.name}>
+                      <div className="settings-cell-label"><span className="settings-row-label" title={s.description || s.name}>
                         {s.name}
-                      </span>
+                      </span></div>
+<div className="settings-cell-controls">
                       {s.type === "toggle" && (
                         <input
                           type="checkbox"
@@ -4482,7 +4760,7 @@ function ThemePluginsBlock() {
                           delay={400}
                           onValueChange={(nv) => void setValues(p.id, s.id, nv)}
                         />
-                      )}
+                      )}</div>
                     </div>
                   );
                 })}
@@ -4491,16 +4769,26 @@ function ThemePluginsBlock() {
           </div>
         ))}
       </div>
-      <div className="settings-row">
-        <button type="button" className="btn btn-outline btn-sm" data-plugin-open-folder onClick={() => void window.pluginsAPI?.openFolder()}>
+  )}
+  {plugins.length > 0 && (
+    <div className="settings-toolbar settings-toolbar-end">
+      <div className="settings-inline-group">
+  <button type="button" className="btn btn-outline btn-sm" data-plugin-open-folder onClick={() => void window.pluginsAPI?.openFolder()}>
           {T("打开插件文件夹")}
         </button>
-        <button type="button" className="btn btn-outline btn-sm" data-plugin-rescan onClick={() => void rescan()}>
+  <button type="button" className="btn btn-outline btn-sm" data-plugin-rescan onClick={() => void rescan()}>
           {T("重新扫描")}
         </button>
-      </div>
-    </>
+</div>
+    </div>
+  )}
+</SettingsGroup>
   );
+}
+
+// v49.253 / D426：左栏图标（复用既有图标组件，不新增内联 svg 计数）
+function navIcon(id: string) {
+  return <IconSettingsNav name={id} />;
 }
 
 export default function SettingsPanel({
@@ -4518,113 +4806,30 @@ export default function SettingsPanel({
   const T = useT();
   const [activeNav, setActiveNav] = useState("appearance");
   const layoutRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   // D120 §8.1：出场两步走——Esc / 遮罩点击 / 关闭按钮收口到同一 requestClose；
   // data-show 只挂在 modal 容器级（backdrop/panel），13 个 sec-* 区块仍常挂载，内部结构不动
   const { show, requestClose } = useDismiss(onClose);
   const panelRef = useDialogA11y<HTMLDivElement>(requestClose);
   const backdrop = useOverlayBackdrop(panelRef, requestClose);
 
-  // 滚动时同步左导航高亮（v45 引入的收敛修正全部继承：scroll + scrollend + 220ms 尾随测一次）。
-  // v48.70（D114）：导航项与区块一一对应（SECTION_GROUPS 生成 navIds；v49.220 / D392 起为 14 项），
-  // 不再需要「跳过无导航节」的特判；子块 id（sec-learningday/sec-siblingbury/sec-global）
-  // 挂在 div 上、不带 .settings-section 类，天然不进测量集。
-  // 审计 #52：原实现每个 scroll 事件都重跑 querySelectorAll + getComputedStyle + 对**全部**区块
-  // getBoundingClientRect（无节流）＝长设置页每次滚动几十次强制布局。现改为
-  // ①区块清单缓存（DOM 增删经 MutationObserver 失效——仪表盘等区块数据加载后才从骨架换成真内容，
-  //   挂载时快照会漏节，故不能只在挂载时取一次）②滚动容器判定缓存（宽/窄档由媒体查询切换，resize 时失效）
-  // ③measure 经 rAF 合帧（一帧最多一次布局读）④scrollTop/clientHeight/scrollHeight 各读一次。
-  // 判据与兜底顺序原样保留：到底兜底 → 距容器顶最近的一节。
-  useEffect(() => {
-    const root = layoutRef.current;
-    if (!root) return;
-    const navIds = new Set(SECTION_GROUPS.flatMap((g) => g.items.map((s) => `sec-${s.id}`)));
-    let itemsCache: HTMLElement[] | null = null;
-    const listItems = () => {
-      if (!itemsCache) {
-        itemsCache = Array.from(root.querySelectorAll<HTMLElement>(".settings-section[id]")).filter((el) => navIds.has(el.id));
-      }
-      return itemsCache;
-    };
-    // 宽档由 .settings-content 滚动（左导航固定不动），窄档由 .settings-layout 整体滚动
-    const contentEl = root.querySelector<HTMLElement>(".settings-content");
-    let scrollerCache: HTMLElement | null = null;
-    const scroller = () => {
-      if (!scrollerCache) {
-        scrollerCache = contentEl && getComputedStyle(contentEl).overflowY === "auto" ? contentEl : root;
-      }
-      return scrollerCache;
-    };
-    const measure = () => {
-      const items = listItems();
-      if (!items.length) return;
-      const sc = scroller();
-      const top = sc.scrollTop;
-      const viewH = sc.clientHeight;
-      const fullH = sc.scrollHeight;
-      // 已滚到底：最后一节再怎么滚也到不了顶部，最近判据会停在倒数第二节 → 兜底
-      if (top + viewH >= fullH - 8) {
-        setActiveNav(items[items.length - 1].id.replace(/^sec-/, ""));
-        return;
-      }
-      const rt = sc.getBoundingClientRect().top;
-      // 判据取「距容器顶最近的一节」而不是「最后一条越过判定线的节」：
-      // 平滑滚动落点前约 40px 就不再触发 scroll，越线判据会稳定地慢一节。
-      let best = items[0];
-      let bestD = Infinity;
-      for (const el of items) {
-        const d = Math.abs(el.getBoundingClientRect().top - rt);
-        if (d < bestD) { bestD = d; best = el; }
-      }
-      setActiveNav(best.id.replace(/^sec-/, ""));
-    };
-    // 平滑滚动的最后一帧不保证送达 scroll 事件（实测停在落点前约 40px），
-    // 故每次滚动事件后再尾随测一次，保证最终收敛到落点。
-    let tail = 0;
-    let raf = 0;
-    const schedule = () => {
-      if (raf) return; // 同一帧内的多次 scroll 只测一次
-      raf = requestAnimationFrame(() => {
-        raf = 0;
-        measure();
-      });
-    };
-    const onScroll = () => {
-      schedule();
-      window.clearTimeout(tail);
-      tail = window.setTimeout(schedule, 220);
-    };
-    const mo = new MutationObserver(() => { itemsCache = null; });
-    mo.observe(root, { childList: true, subtree: true });
-    const onResize = () => { scrollerCache = null; };
-    window.addEventListener("resize", onResize);
-    const targets = [root, contentEl].filter((x): x is HTMLElement => !!x);
-    for (const t of targets) {
-      t.addEventListener("scroll", onScroll, { passive: true });
-      t.addEventListener("scrollend", onScroll);
-    }
-    measure();
-    return () => {
-      window.clearTimeout(tail);
-      if (raf) cancelAnimationFrame(raf);
-      mo.disconnect();
-      window.removeEventListener("resize", onResize);
-      for (const t of targets) {
-        t.removeEventListener("scroll", onScroll);
-        t.removeEventListener("scrollend", onScroll);
-      }
-    };
-    // SECTION_GROUPS 是模块级常量，挂载一次即可
-  }, []);
-
-  // 点击导航 → 平滑滚动 + 目标 h3 聚焦（tabindex=-1，屏幕阅读器可达，设计稿 §6.3）；
-  // prefers-reduced-motion 下改 auto（§11 降级纪律）。
+  // v49.253 / D426：每模块一页——导航切换只改 activeNav，由 .settings-content 的
+  // data-active-section 以 CSS 显示当前节（全部区块常挂载，数据加载 / 状态 / 副作用零变化）。
+  // 原长页滚动同步高亮（scroll-spy）随长页退役；切页后滚动归零并把焦点交给目标页 h3
+  // （tabindex=-1，屏幕阅读器可达，设计稿 §6.3）；prefers-reduced-motion 下瞬时归零。
   const jumpTo = (id: string) => {
-    setActiveNav(id);
-    const el = document.getElementById(`sec-${id}`);
-    if (!el) return;
     const reduce = motionPreference() === "off";
-    el.scrollIntoView({ behavior: reduce ? "auto" : "smooth" });
-    el.querySelector("h3")?.focus({ preventScroll: true });
+    if (id === activeNav) {
+      contentRef.current?.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
+      layoutRef.current?.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
+      return;
+    }
+    setActiveNav(id);
+    requestAnimationFrame(() => {
+      contentRef.current?.scrollTo({ top: 0, behavior: "auto" });
+      layoutRef.current?.scrollTo({ top: 0, behavior: "auto" });
+      document.getElementById(`sec-${id}`)?.querySelector("h3")?.focus({ preventScroll: true });
+    });
   };
 
   return (
@@ -4639,43 +4844,46 @@ export default function SettingsPanel({
         aria-label={T("设置")}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="modal-header">
-          <h2>{T("设置")}</h2>
-          <button className="icon-btn modal-close" title={T("关闭")} aria-label={T("关闭设置")} onClick={requestClose}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-              <path d="M18 6 6 18" />
-              <path d="m6 6 12 12" />
-            </svg>
-          </button>
-        </div>
-
         <div className="settings-layout modal-scroll" ref={layoutRef}>
-          <nav className="settings-nav" data-ui="sidebar" aria-label={T("设置分区")}>
-            {SECTION_GROUPS.map((g) => (
-              <Fragment key={g.label}>
-                {/* 组标题：非交互 div，不进 Tab 序、不进 .settings-nav button 查询集（§5.4） */}
-                <div className="settings-nav-group">{T(g.label)}</div>
-                {g.items.map((s) => (
-                  <button
-                    key={s.id}
-                    className={activeNav === s.id ? "active" : ""}
-                    aria-current={activeNav === s.id ? "true" : undefined}
-                    onClick={() => jumpTo(s.id)}
-                  >
-                    {T(s.label)}
-                  </button>
-                ))}
-              </Fragment>
-            ))}
-          </nav>
+          <aside className="settings-rail">
+            <div className="modal-header settings-rail-head">
+              <h2>{T("设置")}</h2>
+              <button className="icon-btn modal-close" title={T("关闭")} aria-label={T("关闭设置")} onClick={requestClose}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                  <path d="M18 6 6 18" />
+                  <path d="m6 6 12 12" />
+                </svg>
+              </button>
+            </div>
+            <nav className="settings-nav" data-ui="sidebar" aria-label={T("设置分区")}>
+              {SECTION_GROUPS.map((g) => (
+                <Fragment key={g.label}>
+                  {/* 组标题：非交互 div，不进 Tab 序、不进 .settings-nav button 查询集（§5.4） */}
+                  <div className="settings-nav-group">{T(g.label)}</div>
+                  {g.items.map((s) => (
+                    <button
+                      key={s.id}
+                      className={activeNav === s.id ? "active" : ""}
+                      aria-current={activeNav === s.id ? "true" : undefined}
+                      onClick={() => jumpTo(s.id)}
+                    >
+                      <span className="settings-nav-icon" aria-hidden="true">{navIcon(s.id)}</span>
+                      <span>{T(s.label)}</span>
+                    </button>
+                  ))}
+                </Fragment>
+              ))}
+            </nav>
+          </aside>
 
-          <div className="settings-content">
-            <SettingsNotices />
+          <div className="settings-content" ref={contentRef} data-active-section={activeNav}>
+            <SettingsNotices onJump={(sectionId) => setActiveNav(sectionId.replace(/^sec-/, ""))} />
             <SettingsSection id="sec-appearance" title={T("主题与颜色")}>
-              <h4>{T("主题模式")}</h4>
-              {/* C-37：三档——浅色 / 深色 / 跟随系统；高亮按 themeMode 原始档（"system" 时浅/深都不亮），
-                  onThemeChange 现场解析 "system" 并发解析后的 theme/changed（App.handleThemeChange）。 */}
-              <div className="seg-tabs" data-ui="seg-tabs">
+<SettingsGroup>
+<div className="settings-row">
+  <div className="settings-cell-label"><span className="settings-row-label">{T("主题模式")}</span></div>
+<div className="settings-cell-controls">
+  <div className="seg-tabs" data-ui="seg-tabs">
                 <button className={themeMode === "light" ? "active" : ""} onClick={() => onThemeChange("light")}>
                   {T("浅色")}
                 </button>
@@ -4685,12 +4893,11 @@ export default function SettingsPanel({
                 <button className={themeMode === "system" ? "active" : ""} onClick={() => onThemeChange("system")}>
                   {T("跟随系统")}
                 </button>
-              </div>
-              <h4>{T("皮肤")}</h4>
-              {/* v49.0 / P7：皮肤卡片——名称 + 明/暗预览色块 + 第二行标注（v49.10 / D183 起描述只保留在悬停 title；
-                  v49.15 / D188 标注改为气质短标 manifest.tagline，缺省回落动效标签）；
-                  requiresChrome 不满足时置灰并提示（Electron 31 / Chromium 126 当前恒满足） */}
-              <div className="skin-list skin-cards">
+              </div></div>
+</div>
+</SettingsGroup>
+<SettingsGroup title={T("皮肤")} className="settings-group-skins">
+<div className="skin-list skin-cards">
                 {SKINS.map((s) => {
                   const m = s.manifest;
                   const chromeShort = typeof navigator !== "undefined" && m.requiresChrome
@@ -4715,39 +4922,40 @@ export default function SettingsPanel({
                       </span>
                       <span className="skin-card-name">{T(m.name)}</span>
                       <span className="skin-card-meta">{m.tagline ? T(m.tagline) : motionLabel}</span>
-                    </button>
+                    <span className="skin-card-check" aria-hidden="true">{skinId === m.id ? <IconCheck size={16} /> : null}</span>
+                      </button>
                   );
                 })}
               </div>
-              {/* v48.89（D132 §8.1）：主题插件子块——落位 sec-appearance 内「皮肤」与「强调色」之间，
-                  不新增 SECTION_GROUPS 导航项（D114 的 5 组契约零改动）、不新增 sec-* 锚 */}
-              <ThemePluginsBlock />
-              {/* v49.0 / D172：强调色按皮肤记忆——显示值 = 当前皮肤用户值 || 皮肤默认 accent；
-                  accentPolicy=locked 的皮肤隐藏本行（「恢复默认」只清当前皮肤的用户值） */}
-              {SKINS.find((s) => s.manifest.id === skinId)?.manifest.accentPolicy !== "locked" && (
-                <>
-                  <h4>{T("强调色")}</h4>
-                  <div className="settings-row accent-row">
+</SettingsGroup>
+<ThemePluginsBlock />
+<SettingsGroup>
+{SKINS.find((s) => s.manifest.id === skinId)?.manifest.accentPolicy !== "locked" && (
+  <div className="settings-row accent-row">
+          <div className="settings-cell-label"><span className="settings-row-label">{T("强调色")}</span></div>
+<div className="settings-cell-controls">
                     <input
                       type="color"
                       value={accentColor || SKINS.find((s) => s.manifest.id === skinId)?.manifest.defaultAccent?.[theme] || "#166a59"}
                       onChange={(e) => onAccentChange(e.target.value)}
                     />
-                    <button className="btn btn-secondary btn-sm" onClick={() => onAccentChange("")}>{T("恢复默认")}</button>
+                    <button className="btn btn-secondary btn-sm" onClick={() => onAccentChange("")}>{T("恢复默认")}</button></div>
                   </div>
-                </>
-              )}
-              {/* v49.0 / D170（P2-6）：应用内动效等级——关闭动画 = body.motion-off 总开关（压过皮肤动效） */}
-              <h4>{T("动画")}</h4>
-              <div className="seg-tabs">
+)}
+<div className="settings-row">
+  <div className="settings-cell-label"><span className="settings-row-label">{T("动画")}</span></div>
+<div className="settings-cell-controls">
+  <div className="seg-tabs">
                 <button className={motionSetting === "system" ? "active" : ""} onClick={() => onMotionChange("system")}>
                   {T("跟随系统")}
                 </button>
                 <button className={motionSetting === "off" ? "active" : ""} onClick={() => onMotionChange("off")}>
                   {T("关闭动画")}
                 </button>
-              </div>
-            </SettingsSection>
+              </div></div>
+</div>
+</SettingsGroup>
+</SettingsSection>
 
             {/* v49.8（D182）：界面语言（sec-language，唯一切换入口）——与左栏导航一致，「界面」组内紧跟主题与颜色 */}
             <LanguageSection />

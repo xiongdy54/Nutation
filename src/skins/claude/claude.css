@@ -584,3 +584,30 @@ body.skin-claude .shelf-table .col-act .act.is-danger:hover {
   background: color-mix(in srgb, var(--error) 14%, transparent);
   color: var(--error);
 }
+
+/* ============ 制卡台输入面：雨林用完整圆角框（基线的下缘细线只属瑞士） ============
+   边框占位与内距合计保持基线高度（自由文本 30 / 输入条 32）。 */
+body.skin-claude .wb-field,
+body.skin-claude .wb-free textarea,
+body.skin-claude .wb-composer textarea,
+body.skin-claude .wb-line,
+body.skin-claude .wb-more .tag-input-box input {
+  border: var(--bw-hairline) solid var(--border-subtle);
+  border-radius: var(--radius-input);
+  background: var(--surface-input);
+}
+body.skin-claude .wb-field { padding: 2px var(--sp-3); }
+body.skin-claude .wb-free textarea { padding: 4px var(--sp-3); }
+body.skin-claude .wb-composer textarea { padding: 5px var(--sp-3); }
+body.skin-claude .wb-line,
+body.skin-claude .wb-more .tag-input-box input { padding: 0 var(--sp-2); border-radius: var(--radius-control); }
+body.skin-claude .wb-field .typed-plain { border: 0; border-radius: 0; background: transparent; }
+body.skin-claude .wb-pick { top: 6px; right: var(--sp-2); background: var(--surface-input); }
+body.skin-claude :is(.wb-field:hover:not(:focus-within), .wb-free textarea:hover:not(:focus), .wb-composer textarea:hover:not(:focus), .wb-line:hover:not(:focus)) { border-color: var(--border-strong); }
+body.skin-claude :is(.wb-field:focus-within, .wb-free textarea:focus, .wb-composer textarea:focus, .wb-line:focus, .wb-more .tag-input-box input:focus, .wb-more .tag-input-box.expanded input) {
+  border-color: var(--accent);
+  box-shadow: none;
+  outline: none;
+}
+body.skin-claude.motion-full .wb-field { transition: border-color var(--dur-hover) var(--ease-out-soft); }
+body.skin-claude.motion-full :is(.wb-free, .wb-composer) textarea { transition: height var(--dur-panel) var(--ease), border-color var(--dur-hover) var(--ease-out-soft); }

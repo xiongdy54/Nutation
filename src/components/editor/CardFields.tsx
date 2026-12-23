@@ -5,7 +5,7 @@
 //    播放按钮 / 图片；挖空工具行对源文本偏移操作，见 src/lib/editor/clozeSource.ts）；
 //  · ClozeDraftEditor —— EditableField 的填空接法——内部草稿 state，失焦 / Ctrl+Enter / Esc 提交（onDone）。
 // 搬出为纯移动（零行为改动）；GrowField 是 ClozeField 的容器依赖，随之同迁。
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { forwardRef, useEffect, useRef, useState, type ReactNode } from "react";
 import { isImeComposing } from "../../lib/ime";
 import { parseCloze } from "../../lib/cards";
 import { useGrowBox } from "../../lib/autoGrow";
@@ -13,7 +13,7 @@ import { clozeSelectionHasMedia, nextClozeOrd, unwrapCloze, wrapCloze } from "..
 import { buildAudioMarkdown, buildNuispeakHref } from "../../lib/media/audioToken";
 import { isAudioMedia, isImageMedia, mediaLangTag, saveMediaFile } from "../../lib/media/insert";
 import { inAudioPopover } from "../media/AudioChipPopover";
-import MarkdownEditor from "./MarkdownEditor";
+import MarkdownEditor, { type MarkdownEditorApi } from "./MarkdownEditor";
 import { ClozeSourceEditor, type ClozeSelection, type ClozeSourceEditorApi } from "./ClozeSourceEditor";
 import { useT } from "../../lib/i18n";
 import { toast } from "../../lib/toast";
@@ -21,21 +21,16 @@ import { toast } from "../../lib/toast";
 /** §J P0（#4）：制卡表单字段统一 Markdown 紧凑档（无工具条、矮盒 minRows=2）。
     onChange 实时镜像（canSave 门控与挖空预览保持逐键响应）；提交语义不需要（表单保存走「创建卡片」），
     onCommit 置空——失焦提交只做镜像核对，不写库（落库链零新通道）。 */
-export function MdField({
-  value,
-  onChange,
-  placeholder,
-  label,
-  minRows = 2
-}: {
+export const MdField = forwardRef<MarkdownEditorApi, {
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
   label?: string;
   minRows?: number;
-}) {
+}>(function MdField({ value, onChange, placeholder, label, minRows = 2 }, ref) {
   return (
     <MarkdownEditor
+      ref={ref}
       value={value}
       variant="compact"
       toolbar={false}
@@ -46,8 +41,27 @@ export function MdField({
       onCommit={() => {}}
     />
   );
-}
+});
 
+/** 媒体插入三钮（插入图片 / 插入音频 / 朗读选中）：各题型工具行共用 */
+export function MediaButtons({ onImage, onAudio, onPronounce, pronounceDisabled }: { onImage: () => void; onAudio: () => void; onPronounce: () => void; pronounceDisabled?: boolean }) {
+  const T = useT();
+  // mousedown 阻止默认：点击不夺走编辑器焦点，选区得以保留
+  const keep = (e: React.MouseEvent) => e.preventDefault();
+  return (
+    <>
+      <button type="button" className="wb-cloze-btn" onMouseDown={keep} onClick={onImage} title={T("插入图片")}>
+        {T("插入图片")}
+      </button>
+      <button type="button" className="wb-cloze-btn" onMouseDown={keep} onClick={onAudio} title={T("插入音频")}>
+        {T("插入音频")}
+      </button>
+      <button type="button" className="wb-cloze-btn" disabled={pronounceDisabled} onMouseDown={keep} onClick={onPronounce} title={T("朗读选中文字生成发音令牌")}>
+        {T("朗读选中")}
+      </button>
+    </>
+  );
+}
 
 /** 制卡台输入字段外壳（D123 修订）：默认一行、随内容伸缩（高度过渡由 CSS 的 --dur-panel/--ease 承担）；
     右下角可选「带入…」悬停钮（设计稿绿色小字）：点击把外部文本写入该字段；无外部文本但有 generate
@@ -55,9 +69,12 @@ export function MdField({
     v49.95（D261）：幽灵草稿层与 Alt+Enter 接受退役——输入面不再叠加任何来源文字提示。 */
 export function GrowField({
   children,
-  pick
+  pick,
+  onFocus
 }: {
   children: ReactNode;
+  /** 焦点进入本字段（宿主据此决定媒体插到哪个字段） */
+  onFocus?: () => void;
   pick?: { label: string; empty: string; get: () => string | null | undefined; apply: (t: string) => void; generate?: () => void; busy?: boolean };
 }) {
   const T = useT();
@@ -66,7 +83,7 @@ export function GrowField({
   const timer = useRef<number | null>(null);
   useEffect(() => () => { if (timer.current) window.clearTimeout(timer.current); }, []);
   return (
-    <div className="wb-field">
+    <div className="wb-field" onFocus={onFocus}>
       <div className="wb-field-clip" ref={clipRef}>
         <div className="wb-field-inner" ref={innerRef}>{children}</div>
       </div>
@@ -183,15 +200,7 @@ export function ClozeField({ value, onChange, onPick, assetOwnerKey = "workbench
           {T("取消挖空")}
         </button>
         {/* v49.237 / D409：媒体插入（图片 / 音频文件 / 朗读选中文字） */}
-        <button type="button" className="wb-cloze-btn" onMouseDown={keep} onClick={() => imgInputRef.current?.click()} title={T("插入图片")}>
-          {T("插入图片")}
-        </button>
-        <button type="button" className="wb-cloze-btn" onMouseDown={keep} onClick={() => audioInputRef.current?.click()} title={T("插入音频")}>
-          {T("插入音频")}
-        </button>
-        <button type="button" className="wb-cloze-btn" disabled={!hasSel} onMouseDown={keep} onClick={insertPronounce} title={T("朗读选中文字生成发音令牌")}>
-          {T("朗读选中")}
-        </button>
+        <MediaButtons onImage={() => imgInputRef.current?.click()} onAudio={() => audioInputRef.current?.click()} onPronounce={insertPronounce} pronounceDisabled={!hasSel} />
         <span className="wb-cloze-stat mono" aria-live="polite">
           {blanks === 0 ? T("尚无挖空") : T("{cards} 张卡 · {blanks} 个空", { cards: ords.length, blanks })}
         </span>

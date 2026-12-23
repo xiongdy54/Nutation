@@ -29,6 +29,8 @@ import { useOverlayBackdrop } from "../lib/overlayDismiss";
 import { buildLineageTree, type LineageExtractRow, type LineageNode } from "../lib/cardLineage";
 // v48.61（D104）：背面辅助字段区（app.cardFaceExtras 三开关，与复习页同一组件）
 import CardFaceExtrasBlock from "./CardFaceExtras";
+import { TypedAnswerFace, TypedPrompt, type TypedSession } from "./TypedAnswer";
+import { typedOf } from "../lib/typedAnswer";
 // v48.63（D107）：标签功能总开关——批量打标/详情标签区/构建器标签条件受其控制
 import { useTagsEnabled } from "../lib/tagSettings";
 // v48.22（D58 §6.8-6）：浏览器 2.0——摘录行数据源 + 状态/推送文案
@@ -71,6 +73,7 @@ type JumpToDoc = (
 
 const TYPE_LABELS: Record<string, string> = {
   qa: "问答",
+  typed: "输入",
   cloze: "填空",
   seq: "背诵",
   imageOcclusion: "遮挡",
@@ -2562,9 +2565,12 @@ export function CardFace({
   card,
   showBack,
   onReveal,
-  onEdit
+  onEdit,
+  typedSession
 }: {
   card: CardRecord;
+  /** v49.254 / D427：复习中的输入题作答状态；不传（卡片浏览器预览）＝只显示题面与答案 */
+  typedSession?: TypedSession;
   showBack: boolean;
   /** 翻面回调（可缺省：复习页改成只走底栏「显示答案」按钮，点卡面不翻面——2026-10-01） */
   onReveal?: () => void;
@@ -2604,12 +2610,12 @@ export function CardFace({
         <div
           ref={frontFaceRef}
           className="review-face"
-          aria-hidden={!showBack || undefined}
+          aria-hidden={showBack || undefined}
           onClick={!showBack && onReveal ? onReveal : undefined}
         >
           {front}
         </div>
-        <div ref={backFaceRef} className="review-face review-back" aria-hidden={showBack || undefined}>
+        <div ref={backFaceRef} className="review-face review-back" aria-hidden={!showBack || undefined}>
           {back}
         </div>
       </div>
@@ -2621,7 +2627,7 @@ export function CardFace({
   // v32（M7）单词卡发音按钮：听音卡嵌题面内、其余卡嵌答案区（dict_json.kind 分流；
   // 存量无 kind 卡按 front 前缀「发音：」判定）。stopPropagation 防触发翻面。
   const dj = card.dictJson;
-  const isListeningVocab = !!dj && (dj.kind ? dj.kind === "listening" : frontText.startsWith("发音："));
+  const isListeningVocab = !!dj && (dj.kind ? dj.kind === "listening" || dj.kind === "dictation" : frontText.startsWith("发音："));
   // v49.237 / D409：卡面已含内联音频令牌时不再渲染旁路 vocab-speak-btn（避免两个按钮）；存量无令牌卡保持旧按钮
   const hasInlineAudio = hasAudioToken(frontText) || hasAudioToken(card.backMarkdown || "");
   const speakBtn = dj && !hasInlineAudio ? <VocabSpeakButton dict={dj} /> : null;
@@ -2730,6 +2736,37 @@ export function CardFace({
           )}
           {/* v32（M7）：单词挖空卡（非听音）发音按钮入答案字段 */}
           {dj && !isListeningVocab && speakBtn}
+          {attachFooter}
+        </div>
+      </>
+    );
+  }
+
+  // v49.254 / D427：输入题——正面作答，背面核对。答案数据不完整时按问答卡显示。
+  const typed = typedOf(card);
+  if (typed) {
+    const prefix = card.contextPrefix && <span className="review-prefix mono">{card.contextPrefix}</span>;
+    return flipWrap(
+      <div className="review-front">
+        {prefix}
+        {typedSession ? (
+          <TypedPrompt key={typedSession.nonce} front={frontText} typed={typed} session={typedSession} extra={dj && isListeningVocab ? speakBtn : null} />
+        ) : (
+          md(frontText)
+        )}
+      </div>,
+      <>
+        <div className="review-back-q">
+          {prefix}
+          {onEdit ? (
+            <EditableField value={frontText} required onCommit={(t) => onEdit({ frontMarkdown: t, noteText: t })} renderEditor={editMd} />
+          ) : (
+            md(frontText)
+          )}
+        </div>
+        <div className="review-back-a">
+          <TypedAnswerFace typed={typed} result={typedSession?.result ?? null} onEditBack={onEdit ? (b) => onEdit({ backMarkdown: b }) : undefined} />
+          {dj && speakBtn}
           {attachFooter}
         </div>
       </>

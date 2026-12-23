@@ -50,6 +50,9 @@ def main():
     referenced = " UNION ".join(f"SELECT file FROM main.{table}" for table in image_tables if table != "img_ext")
     if "img_author" in tables and referenced:
         db.execute(f"INSERT INTO main.img_author SELECT * FROM s.img_author WHERE file IN ({referenced})")
+    for table in ("person_name", "person_lang"):   # D424
+        if table in tables:
+            db.execute(f"INSERT INTO main.{table} SELECT * FROM s.{table} WHERE node IN (SELECT id FROM keep)")
     log("node+name+alias copied")
     ecols = ",".join(r[1] for r in db.execute("PRAGMA s.table_info(edge)"))
     # iterate by src to use edge_src index instead of scanning 14M rows with a join

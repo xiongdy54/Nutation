@@ -3,6 +3,7 @@
 // 「使用 AI 服务的向量接口」不下载，但需联网、会把知识点名称发给所选服务商。
 import { useEffect, useState } from "react";
 import { useT } from "../../lib/i18n";
+import SettingsInfo from "../SettingsInfo";
 import "./kg.css";
 
 type Mode = "none" | "small" | "large" | "api";
@@ -60,11 +61,13 @@ export default function KgVectorSettings() {
     const disabled = (mode === "small" || mode === "large") ? !st.tiers[mode].installed : mode === "api" ? !st.api.preset || !apiModel.trim() : false;
     return (
       <div className={`kgv-row${st.mode === mode ? " is-on" : ""}`} data-kgv={mode}>
-        <label className="kgv-pick">
-          <input type="radio" name="kgv-mode" checked={st.mode === mode} disabled={disabled} onChange={() => void run(() => api()!.vectorSetMode(mode, mode === "api" ? { apiModel } : undefined))} />
-          <span className="kgv-title">{title}</span>
-        </label>
-        <p className="form-hint">{desc}</p>
+        <div className="kgv-label-wrap">
+          <label className="kgv-pick">
+            <input type="radio" name="kgv-mode" checked={st.mode === mode} disabled={disabled} onChange={() => void run(() => api()!.vectorSetMode(mode, mode === "api" ? { apiModel } : undefined))} />
+            <span className="kgv-title">{title}</span>
+          </label>
+          <SettingsInfo label={title}>{desc}</SettingsInfo>
+        </div>
         {children}
       </div>
     );
@@ -97,8 +100,15 @@ export default function KgVectorSettings() {
 
   return (
     <section className="settings-section card-fill" id="sec-kgvector">
-      <h3 tabIndex={-1}>{T("语义匹配")}</h3>
-      <p className="form-hint">{T("用于发现「换了说法的同一个知识点」，让知识图谱少出重复。不开启也能正常使用：软件会按名称精确匹配，并把与材料最相近的已有知识点名称交给 AI 判断。")}</p>
+      <div className="settings-page-head">
+        <h3 tabIndex={-1}>
+          {T("语义匹配")}
+          <SettingsInfo label={T("语义匹配")}>{T("用于发现「换了说法的同一个知识点」，让知识图谱少出重复。不开启也能正常使用：软件会按名称精确匹配，并把与材料最相近的已有知识点名称交给 AI 判断。")}</SettingsInfo>
+        </h3>
+      </div>
+      <div className="settings-groups">
+      <section className="settings-group">
+      <div className="settings-card">
       <Row mode="none" title={T("不使用（默认）")} desc={T("零下载，完全离线。")} />
       <Row mode="small" title={T("小模型 · {name}", { name: st.tiers.small.label })} desc={T("下载后在本机离线运行。体积小、速度快，适合大多数人。")}>
         {local("small")}
@@ -119,6 +129,9 @@ export default function KgVectorSettings() {
         </div>
       </Row>
       {(err || st.lastError) && <p className="form-hint kgv-err">{err || T("最近一次语义匹配失败，已自动改用名称匹配：{msg}", { msg: st.lastError ?? "" })}</p>}
+      </div>
+      </section>
+      </div>
     </section>
   );
 }

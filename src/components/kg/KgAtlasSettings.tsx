@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useT } from "../../lib/i18n";
 import { settingsStore } from "../../lib/settings";
 import { isImeComposing } from "../../lib/ime";
+import SettingsInfo from "../SettingsInfo";
 import "./kg.css";
 
 interface AtlasSt {
@@ -74,96 +75,129 @@ export default function KgAtlasSettings() {
 
   return (
     <section className="settings-section card-fill" id="sec-kgatlas">
-      <h3 tabIndex={-1}>{T("知识全谱")}</h3>
+      <div className="settings-page-head">
+        <h3 tabIndex={-1}>{T("知识全谱")}</h3>
+      </div>
+      <div className="settings-groups">
+      <section className="settings-group">
+      <div className="settings-card">
       <p className="form-hint kga-status" data-kga-source={st.source}>
         {T("来源：{source}", { source: sourceLabel })}
         {st.nodes ? ` · ${T("节点数 {n}", { n: st.nodes.toLocaleString() })}` : ""}
         {st.builtAt ? ` · ${T("构建于 {date}", { date: new Date(st.builtAt).toLocaleDateString() })}` : ""}
       </p>
-      <div className="kgv-dl kga-row">
-        {prog ? (
-          <>
-            <progress max={prog.total || undefined} value={prog.total ? prog.received : undefined} />
-            <span className="mono tnum">{mb(prog.received)}{prog.total ? ` / ${mb(prog.total)}` : ""}</span>
-            <button className="btn btn-outline btn-sm" onClick={() => void api()!.atlasDownloadCancel()}>{T("取消")}</button>
-          </>
-        ) : (
-          <>
-            <button className="btn btn-secondary btn-sm" disabled={!st.download?.urlConfigured || st.source === "full"} onClick={() => void download()}>
-              {T("下载完整全谱（约 2.4 GB）")}
-            </button>
-            {!st.download?.urlConfigured && <span className="form-hint">{T("下载地址尚未配置，暂不能下载。")}</span>}
-          </>
-        )}
+      <div className="settings-row">
+        <div className="settings-cell-controls">
+          {prog ? (
+            <>
+              <progress max={prog.total || undefined} value={prog.total ? prog.received : undefined} />
+              <span className="mono tnum settings-unit-note">{mb(prog.received)}{prog.total ? ` / ${mb(prog.total)}` : ""}</span>
+              <button className="btn btn-outline btn-sm" onClick={() => void api()!.atlasDownloadCancel()}>{T("取消")}</button>
+            </>
+          ) : (
+            <>
+              {!st.download?.urlConfigured && <span className="form-hint settings-status-note" role="status">{T("下载地址尚未配置，暂不能下载。")}</span>}
+              <button className="btn btn-secondary btn-sm" disabled={!st.download?.urlConfigured || st.source === "full"} onClick={() => void download()}>
+                {T("下载完整全谱（约 2.4 GB）")}
+              </button>
+            </>
+          )}
+        </div>
       </div>
-      <label className="kgv-pick kga-row">
-        <input
-          type="checkbox"
-          checked={enabled}
-          onChange={(e) => {
-            setEnabled(e.target.checked);
-            void settingsStore.set("app", "atlasOnlineEnabled", e.target.checked).then(refresh);
-          }}
-        />
-        <span className="kgv-title">{T("在线查全谱")}</span>
-      </label>
-      <div className="kgv-dl kga-row">
-        <input
-          className="kgv-model kga-url"
-          value={url}
-          placeholder="https://"
-          aria-label={T("分片地址")}
-          onChange={(e) => setUrl(e.target.value)}
-          onBlur={saveUrl}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !(isImeComposing(e))) (e.target as HTMLInputElement).blur();
-          }}
-        />
+      <div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
+          {T("在线查全谱")}
+          <SettingsInfo label={T("在线查全谱")}>
+            <p data-kga-core-note>{T("本地只有核心词条时，名称查找会自动转到在线全谱；没有在线或完整全谱时，搜不到不代表全谱里没有。")}</p>
+          </SettingsInfo>
+        </span></div>
+        <div className="settings-cell-controls">
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={(e) => {
+              setEnabled(e.target.checked);
+              void settingsStore.set("app", "atlasOnlineEnabled", e.target.checked).then(refresh);
+            }}
+          />
+        </div>
       </div>
-      <p className="form-hint">{T("可填多个地址，按顺序尝试；留空则不联网。")}</p>
-      <p className="form-hint">{T("在线查询只发送分片编号与名称哈希前缀，不发送你的卡片、材料或搜索词原文。")}</p>
-      <p className="form-hint" data-kga-core-note>{T("本地只有核心词条时，名称查找会自动转到在线全谱；没有在线或完整全谱时，搜不到不代表全谱里没有。")}</p>
-      <label className="kgv-pick kga-row">
-        <input
-          type="checkbox"
-          checked={share}
-          data-kga-share
-          onChange={(e) => {
-            setShare(e.target.checked);
-            void settingsStore.set("app", "atlasShareConfirmations", e.target.checked);
-          }}
-        />
-        <span className="kgv-title">{T("匿名分享我确认的知识点关系")}</span>
-      </label>
-      <p className="form-hint">{T("只发送两个全谱编号和关系类型，不含任何文字；用于改进全谱。打开后，已确认过的关系也会各发送一次。需要先填写上报地址。")}</p>
-      <div className="kgv-dl kga-row">
-        <input
-          className="kgv-model kga-url"
-          value={fullUrl}
-          placeholder="https://"
-          aria-label={T("完整全谱下载地址")}
-          data-kga-full-url
-          onChange={(e) => setFullUrl(e.target.value)}
-          onBlur={saveFullUrl}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !(isImeComposing(e))) (e.target as HTMLInputElement).blur();
-          }}
-        />
+      <div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
+          {T("分片地址")}
+          <SettingsInfo label={T("分片地址")}>
+            <p>{T("可填多个地址，按顺序尝试；留空则不联网。")}</p>
+            <p>{T("在线查询只发送分片编号与名称哈希前缀，不发送你的卡片、材料或搜索词原文。")}</p>
+          </SettingsInfo>
+        </span></div>
+        <div className="settings-cell-controls">
+          <input
+            className="kgv-model kga-url"
+            value={url}
+            placeholder="https://"
+            aria-label={T("分片地址")}
+            onChange={(e) => setUrl(e.target.value)}
+            onBlur={saveUrl}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !(isImeComposing(e))) (e.target as HTMLInputElement).blur();
+            }}
+          />
+        </div>
       </div>
-      <div className="kgv-dl kga-row">
-        <input
-          className="kgv-model kga-url"
-          value={fullSha}
-          placeholder="sha256"
-          aria-label={T("完整全谱 SHA-256（可选）")}
-          onChange={(e) => setFullSha(e.target.value)}
-          onBlur={saveFullSha}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !(isImeComposing(e))) (e.target as HTMLInputElement).blur();
-          }}
-        />
+      <div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
+          {T("匿名分享我确认的知识点关系")}
+          <SettingsInfo label={T("匿名分享我确认的知识点关系")}>{T("只发送两个全谱编号和关系类型，不含任何文字；用于改进全谱。打开后，已确认过的关系也会各发送一次。需要先填写上报地址。")}</SettingsInfo>
+        </span></div>
+        <div className="settings-cell-controls">
+          <input
+            type="checkbox"
+            checked={share}
+            data-kga-share
+            onChange={(e) => {
+              setShare(e.target.checked);
+              void settingsStore.set("app", "atlasShareConfirmations", e.target.checked);
+            }}
+          />
+        </div>
+      </div>
+      <div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">{T("完整全谱下载地址")}</span></div>
+        <div className="settings-cell-controls">
+          <input
+            className="kgv-model kga-url"
+            value={fullUrl}
+            placeholder="https://"
+            aria-label={T("完整全谱下载地址")}
+            data-kga-full-url
+            onChange={(e) => setFullUrl(e.target.value)}
+            onBlur={saveFullUrl}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !(isImeComposing(e))) (e.target as HTMLInputElement).blur();
+            }}
+          />
+        </div>
+      </div>
+      <div className="settings-row">
+        <div className="settings-cell-label"><span className="settings-row-label">{T("完整全谱 SHA-256（可选）")}</span></div>
+        <div className="settings-cell-controls">
+          <input
+            className="kgv-model kga-url"
+            value={fullSha}
+            placeholder="sha256"
+            aria-label={T("完整全谱 SHA-256（可选）")}
+            onChange={(e) => setFullSha(e.target.value)}
+            onBlur={saveFullSha}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !(isImeComposing(e))) (e.target as HTMLInputElement).blur();
+            }}
+          />
+        </div>
       </div>
       {err && <p className="form-hint kgv-err">{err}</p>}
+      </div>
+      </section>
+      </div>
     </section>
   );
 }

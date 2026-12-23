@@ -26,6 +26,7 @@ import { VERDICT_LABELS } from "../lib/disambiguateCore.mjs";
 import { disambHintText, latestLink } from "../lib/disambiguateUi";
 import ImageLightbox from "./ImageLightbox";
 import AnswerJudgeModal from "./AnswerJudgeModal";
+import { checkTyped, typedOf } from "../lib/typedAnswer";
 // v48.61（D104）：背面辅助字段区（助记/例子/来源，app.cardFaceExtras 三开关）——与卡详情预览同一组件
 import CardFaceExtrasBlock from "./CardFaceExtras";
 // v48.60（D101/D102）：答案揭示后快捷打标 + 「不再关心」归档
@@ -295,6 +296,17 @@ export default function ReviewView({
   /** 显示答案的**生效**快捷键（随设置变化；不许把「空格」写死） */
   const hint = bindingHint("review.showAnswer");
   const [startedAt, setStartedAt] = useState(Date.now());
+  // v49.254 / D427：输入题作答。nonce＝本次呈现（startedAt）——同一张卡连续出现、撤销评分后都视为新的一次
+  const [typedInput, setTypedInput] = useState({ nonce: 0, value: "", submitted: false });
+  const typedCard = useMemo(() => typedOf(current), [current]);
+  const typedNow = typedInput.nonce === startedAt ? typedInput : { nonce: startedAt, value: "", submitted: false };
+  const typedResult = typedCard && showBack && typedNow.submitted ? checkTyped(typedNow.value, typedCard.answer, typedCard.spec) : null;
+  const suggested: Rating | null = typedResult ? (typedResult.ok ? "Good" : "Again") : null;
+  /** 显示答案；输入题＝提交当前输入（空＝没想起来） */
+  function reveal(value = typedNow.value) {
+    if (typedCard) setTypedInput({ nonce: startedAt, value, submitted: true });
+    setShowBack(true);
+  }
   const [loading, setLoading] = useState(true);
   const [doneCount, setDoneCount] = useState(0);
   const [sessionDone, setSessionDone] = useState(false);
@@ -423,7 +435,7 @@ export default function ReviewView({
   useEffect(() => {
     const dj = current?.dictJson;
     if (!dj) return;
-    const isListening = dj.kind ? dj.kind === "listening" : String(current?.frontMarkdown ?? "").startsWith("发音：");
+    const isListening = dj.kind ? dj.kind === "listening" || dj.kind === "dictation" : String(current?.frontMarkdown ?? "").startsWith("发音：");
     const face = isListening ? "front" : showBack ? "back" : null;
     if (!face) return;
     const key = `${current!.id}:${face}`;
@@ -978,7 +990,8 @@ export default function ReviewView({
   // D99：AI 判答需要标准答案文本可比（挖空缺省态等无 backMarkdown 的卡禁用）
   const canJudge = !!current && !!(current.backMarkdown && current.backMarkdown.trim());
   useCommandActions("review", {
-    "review.showAnswer": { when: () => hasCard && !showBack && !actionBusyRef.current, run: () => setShowBack(true) },
+    "review.showAnswer": { when: () => hasCard && !showBack && !actionBusyRef.current, run: () => reveal() },
+    "review.acceptSuggested": { when: () => canGrade && !!suggested && !actionBusyRef.current && !saveError, run: () => suggested && void grade(suggested) },
     "review.again": { when: () => canGrade && !actionBusyRef.current && !saveError, run: () => void grade("Again") },
     "review.hard": { when: () => canGrade && !actionBusyRef.current && !saveError, run: () => void grade("Hard") },
     "review.good": { when: () => canGrade && !actionBusyRef.current && !saveError, run: () => void grade("Good") },
@@ -1300,7 +1313,14 @@ export default function ReviewView({
             翻面态 showBack 由父持有，不受 remount 影响。
             D88 §7.3 / D259：CardFace 双面常挂（.review-flip 揭示＝换面瞬时 + 答案区 120ms 升起），
             翻面在此只翻 flipped 类与 inert 对调。 */}
-        <CardFace key={current!.id} card={current!} showBack={showBack} onEdit={handleEdit} />
+        <CardFace key={current!.id} card={current!} showBack={showBack} onEdit={handleEdit}
+          typedSession={typedCard ? {
+            nonce: startedAt,
+            value: typedNow.value,
+            onChange: (value) => setTypedInput({ nonce: startedAt, value, submitted: false }),
+            onSubmit: reveal,
+            result: typedResult
+          } : undefined} />
         {/* v48.85（D129 B2，§5.1）：微反馈条——CardFace 之后的条件渲染，绝对定位浮层不占布局流；
             key 含 n：同键事件再次触发时强制重挂（旧条直卸重起新条，§5.1「替换」行） */}
         {growthToast && (
@@ -1315,7 +1335,8 @@ export default function ReviewView({
           {current!.dateStamp ? current!.dateStamp : ""}
         </div>
         {/* v49.137 / D304：知识点面板（双链形态，设计稿 §11）——翻面前只给名称，翻面后一行定义，K 展开 */}
-        <KpReviewPanel cardId={current!.id} showBack={showBack} onLocate={onLocateKp} />
+        {/* D427：输入题翻面前不显示知识点名称——它可能就是要拼写的答案 */}
+        {(showBack || !typedCard) && <KpReviewPanel cardId={current!.id} showBack={showBack} onLocate={onLocateKp} />}
         {/* v48.60（D101）：答案揭示后的标签区——chips + 快捷添加（**正面永不显示**，防泄题 R6 同源）；
             v48.63（D107）：标签功能总开关关闭时整块不渲染；
             v49.249 / D422：已添加块与「＋ 标签」统一内联入口（无描边块、关闭钮悬浮显形、两段式 Enter 保存） */}
@@ -1397,7 +1418,7 @@ export default function ReviewView({
             onClick={(e) => {
               // D88 §4.2：settle 回弹＝真实点击主 CTA 的按压反馈（animationend 自摘）
               settle(e.currentTarget);
-              setShowBack(true);
+              reveal();
             }}
           >
             {T("显示答案")}
@@ -1413,7 +1434,7 @@ export default function ReviewView({
                 <button
                   key={p.rating}
                   ref={recommended ? goodBtnRef : undefined}
-                  className={`grade grade-${p.rating.toLowerCase()}${recommended ? " recommended" : ""}`}
+                  className={`grade grade-${p.rating.toLowerCase()}${recommended ? " recommended" : ""}${p.rating === suggested ? " is-suggested" : ""}`}
                   disabled={saveError}
                   title={T("{label}（快捷键：{hint}）· 间隔 {due}", { label: T(RATING_LABEL[p.rating]), hint: gradeHint || T("未绑定"), due: p.dueText })}
                   onClick={(e) => {
@@ -1424,6 +1445,7 @@ export default function ReviewView({
                   <span className="grade-name">
                     {T(RATING_LABEL[p.rating])}
                   </span>
+                  {p.rating === suggested && <span className="grade-suggest">{T("建议")} · {bindingHint("review.acceptSuggested")}</span>}
                   <span className="grade-due mono">{p.dueText}</span>
                 </button>
               );

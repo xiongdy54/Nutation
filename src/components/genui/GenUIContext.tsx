@@ -3,7 +3,7 @@
 //   context 天然就近绑定，不用 EventBus）。
 // - 展示面（surface）：只有 AI 面板里的回答是 "panel"（完整工具条）；其余一切展示面（卡面、复习、卡片浏览、日记、
 //   制卡面板预览）缺省为紧凑渲染——只出视图、不出工具条（任务卡 T-G4）。
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { groundingText, type ImageBlock, type ImageGrounding, type ParseBlock, type ParseItem } from "../../lib/genui/spec";
 import type { ImageResolveResult } from "../../lib/genui/imageAPI";
 import type { ParseDetail } from "../../lib/genui/parseDetail";
@@ -38,17 +38,42 @@ export interface GenUIActions extends ImageGrounding {
   surface?: "panel";
   /** D300：落地校验的出处文本（选区 / 追问 / 回答正文，已剥组件代码块）。提供时术语组件只展示出现在其中的词条 */
   ground?: string;
+  /** D424：本回答里已显示的配图（名牌肖像据此去重） */
+  images?: AnswerImages;
+  /** D424：简明解读只显示核对过的本名 */
+  checkedOnly?: boolean;
+}
+
+/** 一条回答内正在显示的配图地址（nuiimg 地址含文件哈希，相同即同一张图） */
+export interface AnswerImages {
+  add: (src: string) => () => void;
+  has: (src: string) => boolean;
+  subscribe: (cb: () => void) => () => void;
+}
+function createAnswerImages(): AnswerImages {
+  const count = new Map<string, number>();
+  const listeners = new Set<() => void>();
+  const change = (src: string, by: number) => {
+    count.set(src, (count.get(src) ?? 0) + by);
+    listeners.forEach((f) => f());
+  };
+  return {
+    add: (src) => { change(src, 1); return () => change(src, -1); },
+    has: (src) => (count.get(src) ?? 0) > 0,
+    subscribe: (cb) => { listeners.add(cb); return () => { listeners.delete(cb); }; }
+  };
 }
 
 export const GenUIActionsContext = createContext<GenUIActions>({});
 export const useGenUIActions = () => useContext(GenUIActionsContext);
 
 /** AI 面板内的回答区包这一层：继承宿主动作，并声明为完整工具条展示面 */
-export function GenUIPanelSurface({ children, ground, groundSource, imageCandidates }: ImageGrounding & { children: ReactNode; ground: (string | null | undefined)[] }) {
+export function GenUIPanelSurface({ children, ground, groundSource, imageCandidates, checkedOnly }: ImageGrounding & { children: ReactNode; checkedOnly?: boolean; ground: (string | null | undefined)[] }) {
   const parent = useGenUIActions();
   const key = ground.map((p) => p ?? "").join("\u0000");
   // eslint-disable-next-line react-hooks/exhaustive-deps -- key 即 ground 的内容指纹
   const text = useMemo(() => groundingText(...ground), [key]);
   const source = useMemo(() => groundingText(groundSource), [groundSource]);
-  return <GenUIActionsContext.Provider value={{ ...parent, surface: "panel", ground: text, groundSource: source, imageCandidates }}>{children}</GenUIActionsContext.Provider>;
+  const [images] = useState(createAnswerImages);
+  return <GenUIActionsContext.Provider value={{ ...parent, surface: "panel", ground: text, groundSource: source, imageCandidates, images, checkedOnly }}>{children}</GenUIActionsContext.Provider>;
 }

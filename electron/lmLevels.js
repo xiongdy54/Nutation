@@ -31,7 +31,7 @@ function computeKpLevel(input) {
   const stableRatio = n > 0 ? reviewed.filter((c) => (Number(c.S) || 0) >= lmParams.KP.STABLE_S).length / n : 0;
   const longRatio = n > 0 ? reviewed.filter((c) => (Number(c.S) || 0) >= lmParams.KP.LONG_S).length / n : 0;
   const lapses30Total = reviewed.reduce((s, c) => s + (Number(c.lapses30) || 0), 0);
-  const types = new Set(reviewed.map((c) => String(c.cardType || "qa")));
+  const types = new Set(reviewed.map((c) => (c.cardType === "typed" ? "qa" : String(c.cardType || "qa")))); // D427：输入题只是换了作答方式，不算新的卡片类型
   const hasDeep =
     reviewed.some((c) => c.cardType === "application" && (Number(c.lastRating) || 0) >= 3) || selfExplainClear90 >= 1;
   // distinctDays 按自然日去重（本地时区年月日）。v1 有意不用学习日切点 dayCutoffHour：

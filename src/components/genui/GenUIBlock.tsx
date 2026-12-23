@@ -29,6 +29,8 @@ import "./genui.css";
 
 /** v49.250 / D423：只有外语解释用得到，按需加载，不进首屏 */
 const ParseView = lazy(() => import("./ParseView"));
+/** v49.251 / D424：人物名牌，同样按需加载 */
+const PersonView = lazy(() => import("./PersonView"));
 
 /** 组件类型的展示名（头行小标签；中文为键，四语经 T） */
 const KIND_LABEL: Record<UIKind, string> = {
@@ -47,6 +49,7 @@ const KIND_LABEL: Record<UIKind, string> = {
   breakdown: "句子拆解",
   parse: "语句拆解",
   html: "交互演示",
+  person: "人物",
   image: "配图"
 };
 
@@ -59,7 +62,7 @@ function renderFormulaHtml(b: UIBlock): string | undefined {
   }
 }
 
-function BlockView({ block }: { block: Exclude<UIBlock, { type: "image" | "parse" }> }): ReactNode {
+function BlockView({ block }: { block: Exclude<UIBlock, { type: "image" | "parse" | "person" }> }): ReactNode {
   switch (block.type) {
     case "formula":
       return <FormulaView block={block} />;
@@ -107,6 +110,8 @@ export default function GenUIBlock({ source }: { source: string }) {
     return blocks.length === 1 ? <ImageView block={blocks[0]} label={T(KIND_LABEL.image)} /> : <ImageGalleryView blocks={blocks} label={T(KIND_LABEL.image)} />;
   }
   if (!parsed.ok) {
+    // 名牌还没写完第一个人：先留出位置，不露源码
+    if (full && /"type"\s*:\s*"person"/.test(source)) return <div className="nui-pn-wait" aria-hidden="true" />;
     return (
       <div className="nui nui-invalid" data-nui-error={parsed.error}>
         <div className="nui-note">{T("组件数据不完整（可能仍在生成），已显示源码")}</div>
@@ -120,6 +125,7 @@ export default function GenUIBlock({ source }: { source: string }) {
   const block = groundBlock(parsed.block, actions.ground, actions);
   if (!block) return null;
   if (block.type === "image") return <ImageView block={block} label={T(KIND_LABEL.image)} />;
+  if (block.type === "person") return <Suspense fallback={<div className="nui-pn-wait" aria-hidden="true" />}><PersonView block={block} /></Suspense>;
   if (block.type === "parse") return <Suspense fallback={null}><ParseView block={block} label={T(KIND_LABEL.parse)} /></Suspense>;
   const md = blockToMarkdown(block);
   const kindLabel = T(KIND_LABEL[block.type]);

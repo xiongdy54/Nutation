@@ -5,6 +5,7 @@
 // Manager 通过注入的 provider 对象工作（lookup(rawText, ctx)），因此 node 单测无需网络。
 // i18n：仅用户可见的报错前缀走 t()（查询词/词典数据仍按原文入库；L420 的「超时」子串匹配
 // 依赖 zh 报错原文，保持不译以免控制流分叉）。
+import { BLANK, wrapAnswer, type AnswerSpec } from "./typedAnswer";
 import { t } from "./i18n";
 import type { CardDraft } from "./cards";
 // v49.237 / D409：候选卡阶段即产出可播放的内联音频令牌（虚拟 nuispeak:，接受时由 materializeMedia 固化）
@@ -242,22 +243,28 @@ export function extractSentence(contextText: string, selectedText: string): stri
 
 export interface VocabDraft {
   kind: VocabKind;
-  cardType: "qa" | "cloze";
+  cardType: "qa" | "cloze" | "typed";
   front: string;
   back: string;
   cloze?: string | null;
+  /** v49.254 / D427：输入题的核对方式 */
+  answerSpec?: AnswerSpec | null;
   contextPrefix: string;
   example: string | null;
 }
 
 /** 单词卡四形式（M7 勾选用）：kind 联合类型 + 全集 + 中文标签 */
-export type VocabKind = "zh2foreign" | "foreign2zh" | "listening" | "cloze";
-export const VOCAB_KINDS: VocabKind[] = ["zh2foreign", "foreign2zh", "listening", "cloze"];
+// v49.254 / D427：后三种为输入题——看释义输入 / 听发音输入 / 在原句空位输入
+export type VocabKind = "zh2foreign" | "foreign2zh" | "listening" | "cloze" | "spelling" | "dictation" | "clozeInput";
+export const VOCAB_KINDS: VocabKind[] = ["zh2foreign", "foreign2zh", "listening", "cloze", "spelling", "dictation", "clozeInput"];
 export const VOCAB_KIND_LABEL: Record<VocabKind, string> = {
   zh2foreign: "中→外",
   foreign2zh: "外→中",
   listening: "听音",
   cloze: "原句挖空",
+  spelling: "看释义输入",
+  dictation: "听发音输入",
+  clozeInput: "原句输入",
 };
 
 function escCloze(s: string): string {
@@ -271,6 +278,19 @@ export function languageLabel(lang: string): string {
     de: "德语", es: "西班牙语", ru: "俄语", la: "拉丁语",
   };
   return map[(lang || "").toLowerCase()] ?? "词汇";
+}
+
+/** D427：拼写核对默认不分大小写；德语名词大写属于拼写，要区分 */
+export function spellingSpec(lang: string, inline = false): AnswerSpec {
+  const ignoreCase = !/^de\b/i.test(lang || "");
+  return { v: 1, kind: "text", ...(ignoreCase ? { ignoreCase } : {}), ...(inline ? { inline: true } : {}) };
+}
+
+/** D427：挖空文本 → 题面留 […]、答案取空里的原文（句中的实际词形）。不是恰好一个空则 null */
+export function clozeToInput(cloze: string): { front: string; answer: string } | null {
+  const holes = [...cloze.matchAll(/\{\{c\d+::(.*?)(?:::.*?)?\}\}/g)];
+  if (holes.length !== 1 || !holes[0][1].trim()) return null;
+  return { front: cloze.replace(holes[0][0], () => BLANK), answer: holes[0][1] };
 }
 
 /** 拼写提示语用的语言文字名（用户定稿句式「请回忆英文拼写」中的「英文」）：英语→英文…未知→外文 */
@@ -318,6 +338,9 @@ export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, ki
   const npHref = buildNuispeakHref(dictLangTag(entry.language), foreign);
   const audioToken = npHref ? buildAudioMarkdown("", npHref) : "";
   const withToken = (line: string) => [line, audioToken].filter(Boolean).join(" ");
+  // D427：输入题的答案是第一段代码，读音 / 音标 / 发音 / 释义作为补充说明在核对后显示
+  const sayLine = withToken([reading, phon].filter(Boolean).join(" "));
+  const inSentence = sentence.trim() !== ctx.selectedText.trim() && sentence.includes(ctx.selectedText) ? clozeToInput(clozeText) : null;
   const all: VocabDraft[] = [
     {
       kind: "zh2foreign",
@@ -356,6 +379,36 @@ export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, ki
       contextPrefix: prefix,
       example: sentence,
     },
+    {
+      kind: "spelling",
+      cardType: "typed",
+      front: `释义：${zh}（请输入${cue}拼写）`,
+      back: wrapAnswer(foreign, sayLine),
+      answerSpec: spellingSpec(entry.language),
+      cloze: null,
+      contextPrefix: prefix,
+      example: sentence,
+    },
+    ...(audioToken ? [{
+      kind: "dictation" as const,
+      cardType: "typed" as const,
+      front: `发音：${audioToken}（请输入听到的${cue}单词）`,
+      back: wrapAnswer(foreign, [sayLine, zh].filter(Boolean).join("\n\n")),
+      answerSpec: spellingSpec(entry.language),
+      cloze: null,
+      contextPrefix: prefix,
+      example: sentence,
+    }] : []),
+    ...(inSentence ? [{
+      kind: "clozeInput" as const,
+      cardType: "typed" as const,
+      front: `${inSentence.front}\n\n（提示：${zh}）`,
+      back: wrapAnswer(inSentence.answer, withToken(wordLine)),
+      answerSpec: spellingSpec(entry.language, true),
+      cloze: null,
+      contextPrefix: prefix,
+      example: sentence,
+    }] : []),
   ];
   return all.filter((d) => want.has(d.kind));
 }
@@ -368,6 +421,7 @@ export function vocabDraftToCardDraft(draft: VocabDraft): CardDraft {
     front: draft.front,
     back: draft.back,
     cloze: draft.cloze ?? null,
+    answerSpec: draft.answerSpec ?? null,
   };
 }
 

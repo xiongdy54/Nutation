@@ -83,6 +83,9 @@ export function blockToHtml(b: UIBlock, formulaHtml?: string, image?: { src: str
     case "html":
       body = `<pre>${esc(b.html)}</pre>`;
       break;
+    case "person":
+      body = `<p>${esc(blockToMarkdown(b))}</p>`;
+      break;
     case "image": {
       if (!image || !/^(?:nuiimg:\/\/g\/[a-f0-9]{64}\.(?:jpg|png|webp)|data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+)$/.test(image.src)) {
         body = `<p>${esc(blockToMarkdown(b))}</p>`;

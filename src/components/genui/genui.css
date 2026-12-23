@@ -730,3 +730,51 @@ body.motion-off .nui-studio-regen-badge.is-busy svg { animation: none; }
 .sel-speech .audio-chip { flex: none; margin: 0; }
 .sel-speech-reading { min-width: 0; font-size: var(--fs-body); line-height: 1.5; color: var(--text-primary); overflow-wrap: anywhere; user-select: none; }
 .sel-speech-lemma { margin-inline-end: var(--sp-2); color: var(--text-secondary); }
+
+/* ---------- 人物名牌（v49.251 / D424）：名字先到、肖像后到；无外框，只用上下发丝线与正文分开 ---------- */
+.nui-person { margin: var(--sp-4) 0; border-block: var(--bw-hairline) solid var(--border-subtle); }
+.nui-person.nui-compact { margin: var(--sp-3) 0; }
+.nui-pn { display: flex; align-items: flex-start; gap: var(--sp-4); margin: 0; padding: var(--sp-4) 0; }
+.nui-person.is-many .nui-pn { padding: var(--sp-3) 0; }
+.nui-person[hidden],
+.nui-pn[hidden] { display: none; }
+.nui-person.is-pending { visibility: hidden; }
+.nui-pn:not([hidden]) ~ .nui-pn { border-top: var(--bw-hairline) solid var(--border-subtle); }
+.nui-pn-wait { height: calc(96px + 2 * var(--sp-4)); margin: var(--sp-4) 0; }
+.nui-pn-portrait {
+  flex: none;
+  display: block;
+  width: 72px;
+  height: 96px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--grey-1);
+  overflow: hidden;
+}
+button.nui-pn-portrait { cursor: zoom-in; }
+button.nui-pn-portrait:focus-visible { outline: var(--bw-hairline) solid var(--accent); outline-offset: 2px; }
+.nui-person.is-many .nui-pn-portrait { width: 54px; height: 72px; }
+/* 头像多在画面上部：裁切时偏上取景 */
+.nui-pn-portrait img { display: block; width: 100%; height: 100%; margin: 0; object-fit: cover; object-position: 50% 18%; opacity: 0; }
+.nui-pn-portrait img.is-loaded { opacity: 1; }
+.nui-pn-portrait.is-gone { width: 0; height: 0; margin-right: calc(-1 * var(--sp-4)); }
+.nui-person.is-many .nui-pn-portrait.is-gone { width: 0; height: 0; }
+.nui-pn-main { flex: 1; min-width: 0; }
+.nui-pn-line { display: flex; align-items: center; gap: var(--sp-1); }
+.nui-pn-name { min-width: 0; color: var(--text-primary); font-size: var(--fs-title-s); font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.nui-pn .audio-chip { flex: none; min-width: 28px; min-height: 28px; justify-content: center; margin: 0; padding: 6px; border-color: transparent; background: transparent; color: var(--text-secondary); }
+.nui-pn .audio-chip::before { display: none; }
+.nui-pn .audio-chip:hover:not(.is-missing) { border-color: transparent; background: var(--accent-soft); color: var(--accent); }
+.nui-pn .audio-chip:focus-visible { outline: var(--bw-hairline) solid var(--accent); outline-offset: -1px; }
+.nui-pn-sub { margin-top: 2px; color: var(--text-secondary); font-size: var(--fs-secondary); line-height: 1.5; }
+.nui-pn-also { margin-top: var(--sp-1); font-size: var(--fs-secondary); line-height: 1.5; }
+.nui-pn-key { color: var(--text-secondary); }
+.nui-pn-credit { margin-top: var(--sp-1); color: var(--text-helper); font-size: var(--fs-meta); }
+.nui-person > .nui-pn-credit { margin: 0 0 var(--sp-3); }
+.nui-pn-credit a { color: inherit; text-decoration: underline; text-decoration-color: var(--border-subtle); text-underline-offset: 2px; }
+.nui-pn-credit a:hover { color: var(--text-secondary); text-decoration-color: currentColor; }
+@media (prefers-reduced-motion: no-preference) {
+  .nui-pn-portrait { transition: width var(--dur-panel) var(--ease), height var(--dur-panel) var(--ease), margin-right var(--dur-panel) var(--ease); }
+  .nui-pn-portrait img { transition: opacity var(--dur-panel) var(--ease-out-soft); }
+}

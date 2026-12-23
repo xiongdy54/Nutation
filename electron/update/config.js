@@ -89,6 +89,8 @@ function isRootReleasePath(rest, query, hash) {
   if (query || hash || !isSafeReleasePath(`/${rest}`)) return false;
   const manifest = /^latest\/download\/(latest(?:-linux(?:-arm64)?|-mac)?\.yml)$/.exec(rest);
   if (manifest) return true;
+  const versionedManifest = /^download\/v\d+\.\d+\.\d+\/(latest(?:-linux(?:-arm64)?|-mac)?\.yml)$/.exec(rest);
+  if (versionedManifest) return true;
   const download = /^download\/v(\d+\.\d+\.\d+)\/([A-Za-z0-9._+-]+?)(?:\.blockmap)?$/.exec(rest);
   return Boolean(download && /^Nutation-\d+\.\d+\.\d+/.test(download[2]));
 }

@@ -5,7 +5,7 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
-const SCHEMA_VERSION = 14; // 每新增一个 MIGRATIONS 项就 +1，并与最后一项的 version 相等
+const SCHEMA_VERSION = 15; // 每新增一个 MIGRATIONS 项就 +1，并与最后一项的 version 相等
 
 // C-18a（审计）：due 表达式——只在「JSON 合法且 $.due 是数值」时取出，其余一律为 NULL
 // （NULL = 交给 JS 精确判定，见 db.js 的 TODAY_QUEUE_DUE_SQL 快速路径）。
@@ -325,6 +325,15 @@ const MIGRATIONS = [
     up(db) {
       const cols = db.prepare("PRAGMA table_info(cards)").all().map((c) => c.name);
       if (!cols.includes("back_attachment_markdown")) db.exec("ALTER TABLE cards ADD COLUMN back_attachment_markdown TEXT");
+    }
+  },
+  {
+    // v49.254 / D427：输入题（card_type='typed'）的核对方式（可空 JSON）；标准答案仍只存 back_markdown。
+    version: 15,
+    name: "cards_answer_spec",
+    up(db) {
+      const cols = db.prepare("PRAGMA table_info(cards)").all().map((c) => c.name);
+      if (!cols.includes("answer_spec_json")) db.exec("ALTER TABLE cards ADD COLUMN answer_spec_json TEXT");
     }
   }
 ];

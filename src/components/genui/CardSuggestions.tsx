@@ -2,12 +2,14 @@
 // 阻断原因 + 联网补背景、逐张草稿（CardLint / 记忆接地 / 归属补限定 / 接受·编辑·转翻转卡）、整批拒绝。
 // props 化后可被其他宿主复用（导图节点、复习难点卡、摘录队列……），宿主只需提供 drafts 与回调。
 import { useState } from "react";
-import { lintCard, needsAttribution, parseCloze, type CardDraft, type CardQualifier } from "../../lib/cards";
+import { lintCard, needsAttribution, parseCloze, switchTypedDraft, type CardDraft, type CardQualifier } from "../../lib/cards";
 import { sanitizeDomain } from "../../lib/udc";
 import { IconAlert } from "../icons";
 import { useT } from "../../lib/i18n";
 import ReadMarkdown from "../editor/ReadMarkdown";
 import { MdField } from "../editor/CardFields";
+import { PlainAnswerField } from "../editor/PlainAnswerField";
+import { typedOf, wrapAnswer } from "../../lib/typedAnswer";
 import KpAttributionChip from "./KpAttributionChip";
 
 // 防 AI 返回字段类型漂移导致渲染崩溃（ruleNotes/warnings 可能是字符串）
@@ -46,12 +48,13 @@ export interface CardSuggestionsProps {
   onAccept: (draft: CardDraft, draftIndex: number, edited?: Partial<CardDraft>) => Promise<void>;
   onAcceptOcclusion: (draft: CardDraft, draftIndex: number) => Promise<void>;
   onEdit: (draftIndex: number, patch: Partial<CardDraft>) => void;
-  onSplitReverse?: (draftIndex: number) => void;
+  /** v49.254 / D427：允许在问答题与输入题之间切换（词典等固定模板的草稿不提供） */
+  allowTypeSwitch?: boolean;
   onRejectAll?: () => void;
   onSearchBackground: () => void;
 }
 
-export default function CardSuggestions({ panel, showLint = true, onAccept, onAcceptOcclusion, onEdit, onSplitReverse, onRejectAll, onSearchBackground }: CardSuggestionsProps) {
+export default function CardSuggestions({ panel, showLint = true, onAccept, onAcceptOcclusion, onEdit, allowTypeSwitch = false, onRejectAll, onSearchBackground }: CardSuggestionsProps) {
   const T = useT();
   const isOcclusion = panel.kind === "occlusion";
   const [qualInput, setQualInput] = useState<Record<number, string>>({});
@@ -125,6 +128,7 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
         const editText = editValues[i] ?? {};
         const shownFront = editText.front !== undefined ? editText.front : (d.cardType === "cloze" ? d.cloze || d.front : d.front);
         const shownBack = editText.back !== undefined ? editText.back : d.back;
+        const typed = typedOf({ cardType: d.cardType, answerSpec: d.answerSpec, backMarkdown: d.back });
         const occlLabel = d.occlusion?.label ? d.occlusion.label : "";
         return (
           <div key={i} className="ai-draft">
@@ -141,6 +145,13 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
                     }))
                   }
                 />
+                {typed ? (
+                  <PlainAnswerField
+                    value={editText.back !== undefined ? editText.back : typed.answer}
+                    label={T("要求输入的内容")}
+                    onChange={(v) => setEditValues((prev) => ({ ...prev, [i]: { ...prev[i], back: v } }))}
+                  />
+                ) : (
                 <MdField
                   value={shownBack}
                   label={T("答案")}
@@ -151,6 +162,7 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
                     }))
                   }
                 />
+                )}
                 <div className="ai-actions">
                   <button
                     className="btn btn-primary btn-sm"
@@ -158,7 +170,7 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
                       // 把编辑写回父组件 state（drafts 数组本体）
                       onEdit(i, {
                         ...(d.cardType === "cloze" ? { cloze: shownFront } : { front: shownFront }),
-                        back: shownBack,
+                        back: typed ? wrapAnswer(editText.back?.trim() ? editText.back : typed.answer, typed.note) : shownBack,
                         // 编辑后 front/cloze 变了，同步 noteText 的来源字段
                         front: d.cardType === "cloze" ? d.front : shownFront
                       });
@@ -176,7 +188,7 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
             ) : (
               <>
                 <div className="ai-draft-front">
-                  <span className="ai-draft-type mono">{d.cardType}</span>
+                  <span className="ai-draft-type mono">{d.cardType === "typed" ? T("输入题") : d.cardType}</span>
                   {/* v30（D27）：分答多空卡徽标——接受时自动拆成每空一张 */}
                   {d.cardType === "cloze" && d.clozeMode === "per-blank" && (
                     <span className="ai-draft-supplement mono">
@@ -288,13 +300,17 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
                     <button className="btn btn-primary btn-sm" onClick={() => onAccept(d, i)}>{T("接受")}</button>
                   )}
                   <button className="btn btn-secondary btn-sm" onClick={() => setEditing(i)}>{T("编辑")}</button>
-                  {d.cardType === "qa" && onSplitReverse && (
+                  {allowTypeSwitch && !d.dictJson && !d.answerSpec?.inline && (d.cardType === "qa" || d.cardType === "typed") && (
                     <button
                       className="btn btn-secondary btn-sm"
-                      title={T("拆为两张互为翻转的独立问答卡（各自有独立 FSRS 调度状态）")}
-                      onClick={() => onSplitReverse(i)}
+                      disabled={!switchTypedDraft(d)}
+                      title={d.cardType === "qa" ? T("复习时要求逐字输入答案") : T("复习时自己回想，不用输入")}
+                      onClick={() => {
+                        const patch = switchTypedDraft(d);
+                        if (patch) onEdit(i, patch);
+                      }}
                     >
-                      {T("转翻转卡")}
+                      {d.cardType === "qa" ? T("改为输入题") : T("改为问答题")}
                     </button>
                   )}
                 </div>

@@ -1,5 +1,6 @@
 import { cardsApi, lintCard, similaritySearch } from "./cards";
 import type { OcclusionShape } from "./occlusion";
+import type { AnswerSpec } from "./typedAnswer";
 
 /** 手动建卡写入面（字段名照 `CardRecord`；写库时恒记 generatedBy="manual"） */
 export interface CardUpsert {
@@ -26,6 +27,7 @@ export interface CardUpsert {
   domain: string[];
   knowledgePointId: string | null;
   siblingKey: string | null;
+  answerSpec?: AnswerSpec | null;
 }
 
 export type CardLintInput = NonNullable<Parameters<typeof lintCard>[0]>;

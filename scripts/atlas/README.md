@@ -57,6 +57,20 @@ python extract_images.py merge <atlas.sqlite> <images.sqlite> --out atlas-next.s
 只有可选的 `authors` 会联网，向 `commons.wikimedia.org` 发送公开文件名。`merge` 默认生成独立副本，确认目标后也可显式用 `--in-place`。
 核心库按保留节点复制四张图片表。格式 2 在线分片新增可选 `img/` 与 `manifest.imgStarts`，见 `shard_format.md`。小夹具测试使用 `node scripts/run-tests.mjs atlas-images`。
 
+`merge` 只替换旁路库里有数据的图片表。只跑过 `scan` 的旁路库没有 `img_wp`，合并时保留全谱原有的维基首图。
+
+## 人物本名（D424）
+
+`scan` 同时把人物的原始字段写入 `person_raw`。随后离线选名，规则改动后可反复重跑，不需重扫：
+
+```
+python build_names.py build <atlas.sqlite> <side.sqlite>
+python build_names.py report <atlas.sqlite> <side.sqlite> --top 300 --list
+python build_names.py merge <atlas-next.sqlite> <side.sqlite>
+```
+
+`build --partial` 可在扫描未完成时预览。人工核对过的名字写在 `person_name_overrides.json`。核心库随节点复制两张本名表，格式 2 分片新增可选 `pname/`。测试：`node scripts/run-tests.mjs atlas-names`。
+
 ## 中心化增密（v49.155 / D324，设计 docs/design/KG-ATLAS-DELIVERY-ENRICH.md §4，数据源 docs/design/KG-ATLAS-ENRICH-SOURCES.md）
 
 补维基数据缺的「联想型」关系：只写情境层 `r` 边（带 `pred` 与 `edge.source` = `wp-cat` / `wp-seealso` / `cn` / `user-agg`），**绝不写骨架**。
@@ -153,3 +167,11 @@ python confirm_candidates.py confirmations.json --k 3 --side work.sqlite   # 写
   删掉它们的 `wpj`，随 `judge` 重判。这与设计稿 §5「AI 用维基原文复核 + 维护者抽查」一致；维护者抽查仍是后续任务。
 
 测试：`node scripts/run-tests.mjs atlas-confirm`（Worker 字段校验、聚合阈值与无向合并、merge 接受 `user-agg`）。
+
+## 发布在线分片（Cloudflare Pages）
+
+线上项目 `nutation-atlas`，生产分支 `main`。导出目录里的 `.img-source`、`.pname-source`、`.progress-*.json`、`.name-done` 是断点续跑用的内部文件，前两个含本机路径，**不要上传**。先只把 `node/ edge/ name/ img/ pname/ manifest.json _headers` 复制（或硬链接）到一个新目录，再部署：
+
+```
+npx wrangler pages deploy <干净目录> --project-name nutation-atlas --branch main
+```

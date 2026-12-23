@@ -80,7 +80,7 @@ function memoEdge(key, e) {
   return true;
 }
 /** 分片边界签名：同一版本号下边界不同＝缓存文件不可复用 */
-const manifestSig = (m) => JSON.stringify([Number(m.format) || 1, m.shard || null, m.nodeStarts || null, m.edgeStarts || null, m.imgStarts || null]);
+const manifestSig = (m) => JSON.stringify([Number(m.format) || 1, m.shard || null, m.nodeStarts || null, m.edgeStarts || null, m.imgStarts || null, ...(m.pnameStarts ? [m.pnameStarts] : [])]);
 const lruKey = (root, m, rel) => `${root}|${m.version}|${rel}`;
 
 /** 原子写：临时文件 + 改名（中途崩溃不会留下半截分片 / manifest） */
@@ -280,7 +280,7 @@ const toInt = (id) => {
 /** 文件序号：格式 2 在 starts（升序，文件 i 覆盖 [starts[i], starts[i+1])）里二分；格式 1 按 shard 整除。无对应文件＝-1 */
 function fileIndex(m, kind, id) {
   if (Number(m.format) === 2) {
-    const st = kind === "node" ? m.nodeStarts : kind === "img" ? m.imgStarts : m.edgeStarts;
+    const st = kind === "node" ? m.nodeStarts : kind === "img" ? m.imgStarts : kind === "pname" ? m.pnameStarts : m.edgeStarts;
     if (!Array.isArray(st) || !st.length || id < st[0]) return -1;
     let lo = 0;
     let hi = st.length - 1;
@@ -291,7 +291,7 @@ function fileIndex(m, kind, id) {
     }
     return lo;
   }
-  return kind === "img" ? -1 : Math.floor(id / (Number(m.shard) || 2048));
+  return kind === "img" || kind === "pname" ? -1 : Math.floor(id / (Number(m.shard) || 2048));
 }
 
 function imagesCachedSync(id) {
@@ -307,6 +307,14 @@ async function fetchImages(id) {
   const c = n ? await ready() : null;
   const f = c ? fileIndex(c.m, "img", n) : -1;
   return f < 0 ? null : (await shardOrNull(c.url, c.m, `img/${f}.json.gz`))?.[n] ?? null;
+}
+
+/** 人物本名（D424）；全谱分片未带 pname/ 时返回 null */
+async function fetchPersonName(id) {
+  const n = toInt(id);
+  const c = n ? await ready() : null;
+  const f = c ? fileIndex(c.m, "pname", n) : -1;
+  return f < 0 ? null : (await shardOrNull(c.url, c.m, `pname/${f}.json.gz`))?.[n] ?? null;
 }
 
 async function ready() {
@@ -649,4 +657,4 @@ function ready_() {
   return !!(cfg.enabled && cfg.url) && !(state.key === cfg.urls.join("\n") && state.failedAll);
 }
 
-module.exports = { config, ready_, fetchNodes, lookupName, fetchEdges, prefetchEdges, edgesCachedSync, nodesCachedSync, imagesCachedSync, fetchImages, manifestSync, _setConfig, _memoSize: () => edgeMemo.size, DEFAULT_ONLINE_URLS };
+module.exports = { config, ready_, fetchNodes, lookupName, fetchEdges, prefetchEdges, edgesCachedSync, nodesCachedSync, imagesCachedSync, fetchImages, fetchPersonName, manifestSync, _setConfig, _memoSize: () => edgeMemo.size, DEFAULT_ONLINE_URLS };

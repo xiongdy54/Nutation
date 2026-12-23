@@ -1949,6 +1949,8 @@ function mapCardRow(r) {
     backMarkdown: r.back_markdown,
     // v49.239 / D412：卡片背面原声附件（独立列；NULL=无附件，旧卡不回填）
     backAttachmentMarkdown: r.back_attachment_markdown ?? null,
+    // v49.254 / D427：输入题的核对方式（NULL=非输入题）
+    answerSpec: j(r.answer_spec_json, null, "answer_spec_json"),
     contextPrefix: r.context_prefix,
     contextRef: j(r.context_ref_json, null, "context_ref_json"),
     mnemonic: r.mnemonic,
@@ -2005,8 +2007,8 @@ function insertCard(card) {
     `INSERT INTO cards (id, user_id, note_text, card_type, cloze_ords, card_ord, front_markdown, back_markdown,
       back_attachment_markdown, context_prefix, context_ref_json, mnemonic, example, source_ref_json, date_stamp,
       priority, tags_json, domain, knowledge_point_id, occlusion_json, fsrs_json, fsrs_config_id, leech_json,
-      generated_by, gen_batch_id, dict_json, memory_ref_json, sibling_key, created_at, updated_at, sync_version, is_deleted)
-     VALUES (?, 'local-user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
+      generated_by, gen_batch_id, dict_json, memory_ref_json, sibling_key, answer_spec_json, created_at, updated_at, sync_version, is_deleted)
+     VALUES (?, 'local-user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
     [
       id,
       card.noteText || "",
@@ -2038,6 +2040,7 @@ function insertCard(card) {
       card.memoryRefJson ? JSON.stringify(card.memoryRefJson) : null,
       // v34（M12）：同源组标识（§4.16）——只进队列视图，不进 FSRS
       card.siblingKey || null,
+      card.answerSpec ? JSON.stringify(card.answerSpec) : null,
       now,
       now
     ]
@@ -2116,7 +2119,7 @@ function updateCard(card) {
   db.run(
     `UPDATE cards SET note_text=?, card_type=?, cloze_ords=?, card_ord=?, front_markdown=?, back_markdown=?,
       context_prefix=?, context_ref_json=?, mnemonic=?, example=?, source_ref_json=?, date_stamp=?, priority=?,
-      tags_json=?, domain=?, knowledge_point_id=?, occlusion_json=?, fsrs_json=?, leech_json=?, dict_json=?, updated_at=? WHERE id=? AND is_deleted=0`,
+      tags_json=?, domain=?, knowledge_point_id=?, occlusion_json=?, fsrs_json=?, leech_json=?, dict_json=?, answer_spec_json=?, updated_at=? WHERE id=? AND is_deleted=0`,
     [
       card.noteText || "",
       card.cardType || "qa",
@@ -2138,6 +2141,8 @@ function updateCard(card) {
       card.fsrs_json || (card.fsrs ? JSON.stringify(card.fsrs) : null) || (prev ? JSON.stringify(prev.fsrs) : null),
       card.leech_json || (card.leech ? JSON.stringify(card.leech) : null) || (prev ? JSON.stringify(prev.leech) : null),
       card.dictJson ? JSON.stringify(card.dictJson) : (card.dict_json || (prev && prev.dictJson ? JSON.stringify(prev.dictJson) : null)),
+      // D427：整行写回——入参未带该字段时保留原值，避免改一次题面就丢掉核对方式
+      ((spec) => (spec ? JSON.stringify(spec) : null))(card.answerSpec !== undefined ? card.answerSpec : prev?.answerSpec),
       Date.now(),
       card.id
     ]

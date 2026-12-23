@@ -1,4 +1,5 @@
-import type { ImageCandidate, ImageKind, ImageViewKind } from "./spec";
+import type { PersonResolved } from "./person";
+import type { ImageCandidate, ImageKind, ImageViewKind, PersonItem } from "./spec";
 
 export interface ImageCredit {
   author?: string;
@@ -13,6 +14,8 @@ export interface ImageResolveInput {
   view?: ImageViewKind;
   lang: string;
   cacheOnly?: boolean;
+  /** D424：已由 person:resolve 定位的人物节点（来自主进程，不接受模型给的编号） */
+  qid?: string;
 }
 
 export interface ImageResolveResult {
@@ -35,6 +38,7 @@ declare global {
       toAsset(input: { src: string; ownerKey: string; subject: string }): Promise<{ assetPath: string; width: number; height: number } | { error: string }>;
       dataUrl(src: string): Promise<string | null>;
       clearCache(): Promise<{ freed: number }>;
+      persons(items: PersonItem[]): Promise<(PersonResolved | null)[]>;
     };
   }
 }

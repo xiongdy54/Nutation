@@ -2,7 +2,8 @@
 // 基础卡只读取 text / form / reading / pos / meaning / rule；warn 与细讲内容不得出现在卡面上。
 // 卡面固定句式与词典四卡（dict.ts buildVocabDrafts）同口径：中文题面、领域前缀＝语言名。
 import type { CardDraft } from "../cards";
-import { buildVocabCardDrafts, cueName, languageLabel, normalizeWord, type DictionaryEntry } from "../dict";
+import { buildVocabCardDrafts, clozeToInput, cueName, languageLabel, normalizeWord, spellingSpec, type DictionaryEntry } from "../dict";
+import { wrapAnswer } from "../typedAnswer";
 import { t } from "../i18n";
 import { buildAudioMarkdown } from "../media/audioToken";
 import { locatePart, parseItemHref, parseLangTag, type ParseBlock, type ParseItem } from "./spec";
@@ -75,11 +76,13 @@ function wordDrafts(block: ParseBlock, item: ParseItem, lang: string, opts: { so
   };
   const drafts = buildVocabCardDrafts(entry, { selectedText: item.text, normalizedWord: entry.normalizedWord, sentence: block.sentence }, { sourceTitle: opts.sourceTitle });
   const cloze = clozeSentence(block.sentence, item.text);
+  const input = cloze ? clozeToInput(cloze) : null;
   return drafts
-    .filter((d) => d.cardType !== "cloze" || cloze)
+    .filter((d) => (d.cardType !== "cloze" || cloze) && (!d.answerSpec?.inline || input))
     .map((d) => ({
       ...d,
       ...(d.cardType === "cloze" && cloze ? { cloze, front: `${cloze}\n\n（提示：${item.meaning}）` } : {}),
+      ...(d.answerSpec?.inline && input ? { front: `${input.front}\n\n（提示：${item.meaning}）` } : {}),
       ...(warning ? { warnings: [warning] } : {})
     }));
 }
@@ -120,6 +123,8 @@ function usageDrafts(block: ParseBlock, item: ParseItem, lang: string, sourceTit
   ];
   const cloze = clozeSentence(block.sentence, item.text);
   if (cloze) out.push({ ...base, cardType: "cloze", front: `${cloze}\n\n（提示：${item.meaning}）`, back: head, cloze });
+  // D427：搭配写法唯一，可以逐字输入；句型含变项，不出输入题
+  if (!pattern) out.push({ ...base, cardType: "typed", front: `搭配：${item.meaning}（请输入${cueName(lang)}说法）`, back: wrapAnswer(form, [reading, audio].filter(Boolean).join(" ")), answerSpec: spellingSpec(lang), cloze: null });
   if (pattern && item.rule) out.push({ ...base, cardType: "qa", front: `句型：「${form}」的接续形式是什么？`, back: item.rule, cloze: null });
   return out;
 }

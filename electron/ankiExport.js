@@ -144,7 +144,7 @@ function buildExport(cards, ctx) {
     const attachHtml = c.backAttachmentMarkdown ? div("nut-attachment", renderField(c.backAttachmentMarkdown, local)) : "";
     const prefix = div("nut-prefix", c.contextPrefix ? escapeHtml(c.contextPrefix) : "");
     const meta = [tagsOf(c), deckOf(c), `nut-${c.id}`];
-    if (c.cardType === "qa") {
+    if (c.cardType === "qa" || c.cardType === "typed") {
       basic.push(row([prefix + renderField(c.frontMarkdown || c.noteText, local), renderField(c.backMarkdown, local) + attachHtml + extras, ...meta]));
     } else if (c.cardType === "cloze") {
       const conv = convertCloze(c.frontMarkdown || c.noteText, c.clozeOrds);

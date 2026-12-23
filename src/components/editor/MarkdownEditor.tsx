@@ -638,6 +638,10 @@ export interface MarkdownEditorApi {
   focusBlock: (index: number) => void;
   /** 光标落文档末尾并聚焦（快速记录「继续向下写」语义） */
   focusEnd: () => void;
+  /** 媒体插入（宿主自带按钮用；与工具条同一条链）：选图片 / 选音频 / 朗读选中文字 */
+  pickImage: () => void;
+  pickAudio: () => void;
+  insertPronounce: () => void;
 }
 
 export interface MarkdownEditorProps {
@@ -869,7 +873,14 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
     }
   };
 
-  useImperativeHandle(ref, () => ({ commit, focusBlock, focusEnd }), []);
+  useImperativeHandle(ref, () => ({
+    commit,
+    focusBlock,
+    focusEnd,
+    pickImage: () => imgInputRef.current?.click(),
+    pickAudio: () => audioInputRef.current?.click(),
+    insertPronounce: () => insertPronounceToken()
+  }));
 
   /**
    * D269（用户实测）：编辑态点正文下方空白必须落文末，而不是失焦退出编辑。
@@ -1011,10 +1022,9 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
       });
     });
   };
-  const onPickMediaFiles = async (files: FileList | null, kind: "image" | "audio") => {
-    if (!files || !files.length) return;
+  const onPickMediaFiles = async (files: File[], kind: "image" | "audio") => {
     const parts: string[] = [];
-    for (const f of Array.from(files)) {
+    for (const f of files) {
       if (kind === "image" && !isImageMedia(f)) { toast(T("不支持的图片格式")); continue; }
       if (kind === "audio" && !isAudioMedia(f)) { toast(T("不支持的音频格式")); continue; }
       const md = await saveMediaFile(f, assetOwnerKey);
@@ -1303,7 +1313,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
         hidden
         data-noedit
         onChange={(e) => {
-          const files = e.target.files;
+          const files = Array.from(e.target.files ?? []); // 先拷贝：清空 value 会一并清空 FileList
           e.target.value = "";
           void onPickMediaFiles(files, "image");
         }}
@@ -1315,7 +1325,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
         hidden
         data-noedit
         onChange={(e) => {
-          const files = e.target.files;
+          const files = Array.from(e.target.files ?? []); // 先拷贝：清空 value 会一并清空 FileList
           e.target.value = "";
           void onPickMediaFiles(files, "audio");
         }}

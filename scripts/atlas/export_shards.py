@@ -271,6 +271,24 @@ def image_members(db, lo, hi):
         if items:
             yield node_id, dump(items)
 
+def has_names(db):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='person_name'").fetchone())
+
+def pname_members(db, lo, hi):
+    """D424: {"n": [[text, lang, role(, kana)], ...], "l": langs, "a": accent}; people without a certain name keep only l / a."""
+    rows = db.execute("SELECT node, ord, text, lang, role, kana, NULL, NULL FROM person_name WHERE node >= ? AND node < ? "
+                      "UNION ALL SELECT node, -1, NULL, NULL, NULL, NULL, langs, accent FROM person_lang WHERE node >= ? AND node < ? ORDER BY 1, 2", (lo, hi, lo, hi))
+    for node_id, group in groups(rows):
+        item = {}
+        for ordinal, text, lang, role, kana, langs, accent in group:
+            if ordinal < 0:
+                if langs: item["l"] = langs
+                if accent: item["a"] = accent
+            else:
+                item.setdefault("n", []).append([text, lang, role] + ([kana] if kana else []))
+        if item:
+            yield node_id, dump(item)
+
 def export_v2(a, db, meta, out, lim):
     P, target = a.name_prefix, a.target_kb * 1024
     if target >= MAX_FILE_BYTES: die("--target-kb must be well below 24 MiB")
@@ -287,12 +305,22 @@ def export_v2(a, db, meta, out, lim):
         if not a.force and os.path.exists(os.path.join(out, ".progress-img.json")):
             if not os.path.exists(image_source_path) or open(image_source_path, "rb").read() != image_source:
                 die("image shard inputs changed; use --force or a new output directory")
+    has_pname = has_names(db)
+    if has_pname:
+        generators.append(("pname", pname_members))
+        name_source = dump([meta.get("names_built_at"), os.path.abspath(a.src), os.stat(a.src).st_mtime_ns, target, lim])
+        name_source_path = os.path.join(out, ".pname-source")
+        if not a.force and os.path.exists(os.path.join(out, ".progress-pname.json")):
+            if not os.path.exists(name_source_path) or open(name_source_path, "rb").read() != name_source:
+                die("person name shard inputs changed; use --force or a new output directory")
     for sub, gen in generators:
         pk[sub] = p = Packer(out, sub, target, a.force, budget)
         if sub == "img":
             with open(image_source_path + ".part", "wb") as f:
                 f.write(image_source)
             os.replace(image_source_path + ".part", image_source_path)
+        if sub == "pname":
+            with open(name_source_path, "wb") as f: f.write(name_source)
         other = sum(len(previous.starts) for key, previous in pk.items() if key != sub)
         p.budget = budget - other
         if len(p.starts) > p.budget:
@@ -312,6 +340,9 @@ def export_v2(a, db, meta, out, lim):
     if has_images:
         counts["img"] = pk["img"].count
         counts["imgFiles"] = len(pk["img"].starts)
+    if has_pname:
+        counts["pname"] = pk["pname"].count
+        counts["pnameFiles"] = len(pk["pname"].starts)
     if a.limit_ids:
         counts["edge"] = db.execute("SELECT count(*) FROM edge WHERE src < ?", (lim,)).fetchone()[0]
     else:
@@ -325,9 +356,13 @@ def export_v2(a, db, meta, out, lim):
         man["imgStarts"] = pk["img"].starts
         if meta.get("images_built_at"):
             man["version"] = f"{man['version']}-img-{meta['images_built_at']}"
+    if has_pname:
+        man["pnameStarts"] = pk["pname"].starts
+        if meta.get("names_built_at"):
+            man["version"] = f"{man['version']}-names-{meta['names_built_at']}"
     if a.checksums:
         files = {}
-        for sub in ("node", "edge", "name") + (("img",) if has_images else ()):
+        for sub in ("node", "edge", "name") + (("img",) if has_images else ()) + (("pname",) if has_pname else ()):
             if not os.path.isdir(os.path.join(out, sub)): continue
             d = os.path.join(out, sub)
             for fn in sorted(os.listdir(d)):
@@ -341,6 +376,8 @@ def export_v2(a, db, meta, out, lim):
                 "/manifest.json\n  Cache-Control: public, max-age=300\n")
         if has_images:
             f.write("/img/*\n  Content-Type: application/octet-stream\n  Cache-Control: public, max-age=86400\n")
+        if has_pname:
+            f.write("/pname/*\n  Content-Type: application/octet-stream\n  Cache-Control: public, max-age=86400\n")
     log("DONE", counts, "files", total + 2)
 
 # ------------------------------------------------------------------ estimate (sampling)
@@ -355,6 +392,8 @@ def estimate(a, db, meta, lim):
     generators = [("node", node_members), ("edge", edge_members)]
     if image_tables(db) & {"img", "img_wp"}:
         generators.append(("img", image_members))
+    if has_names(db):
+        generators.append(("pname", pname_members))
     tot = {sub: [0, 0] for sub, _ in generators}  # bytes, members
     for s in sampled:
         lo, hi = bounds[s], bounds[s + 1]

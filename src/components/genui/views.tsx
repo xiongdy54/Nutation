@@ -455,41 +455,61 @@ export function BreakdownView({ block }: { block: BreakdownBlock }) {
   );
 }
 
-export function ImageView({ block, label }: { block: ImageBlock; label: string }) {
+export function ImageView({ block, label, qid }: { block: ImageBlock; label: string; qid?: string }) {
   const { surface } = useGenUIActions();
   const { subject, kind, alias, view } = block;
   const locale = getLocale();
   const lang = locale === "zh-CN" ? "zh" : locale;
   const cacheOnly = surface !== "panel";
-  const input = { subject, kind, alias, view, lang, cacheOnly };
+  const input = { subject, kind, alias, view, lang, cacheOnly, qid };
   return <ResolvedImageView key={JSON.stringify(input)} block={block} label={label} input={input} />;
 }
 
-/** 单张配图的解析状态（单图与并排行的每一格共用） */
-function useImageResolve(input: ImageResolveInput) {
+/** 主进程同时只取 3 张，超出的直接返回「无图」——在这里排队，四张配图 + 名牌肖像才不会丢图 */
+const IMAGE_PARALLEL = 3;
+let imageRunning = 0;
+const imageQueue: (() => void)[] = [];
+async function resolveQueued(input: ImageResolveInput): Promise<ImageResolveResult | null> {
+  const api = window.genuiImageAPI;
+  if (!api) return null;
+  if (imageRunning >= IMAGE_PARALLEL) await new Promise<void>((go) => imageQueue.push(go));
+  else imageRunning++;
+  try {
+    return await api.resolve(input);
+  } finally {
+    const next = imageQueue.shift();
+    if (next) next(); // 名额直接交给下一张
+    else imageRunning--;
+  }
+}
+
+/** 单张配图的解析状态（单图、并排行的每一格、名牌肖像共用） */
+export function useImageResolve(input: ImageResolveInput) {
   const [resolved, setResolved] = useState<ImageResolveResult | null>();
   const [searchOpen, setSearchOpen] = useState(false);
   const live = useRef(false);
-  const { subject, kind, alias, view, lang, cacheOnly } = input;
+  const { subject, kind, alias, view, lang, cacheOnly, qid } = input;
+  const { images } = useGenUIActions();
   const panel = !cacheOnly;
 
   useEffect(() => {
     live.current = true;
     let active = true;
-    const request = window.genuiImageAPI?.resolve({ subject, kind, alias, view, lang, cacheOnly });
-    if (request) void request.then((result) => { if (active) setResolved(result); }, () => { if (active) setResolved(null); });
-    else setResolved(null);
+    void resolveQueued({ subject, kind, alias, view, lang, cacheOnly, qid }).then((result) => { if (active) setResolved(result); }, () => { if (active) setResolved(null); });
     return () => {
       active = false;
       live.current = false;
     };
-  }, [subject, kind, alias, view, lang, cacheOnly]);
+  }, [subject, kind, alias, view, lang, cacheOnly, qid]);
 
   const search = resolved?.state === "search";
   const src = resolved?.state !== "none" && resolved?.src && /^nuiimg:\/\/g\/[a-f0-9]{64}\.(jpg|png|webp)$/.test(resolved.src) ? resolved.src : null;
   const searchToken = search ? resolved.searchToken : undefined;
   const showSearchButton = !!(panel && search && !searchOpen && (src || searchToken));
   const showImage = !!src && !showSearchButton;
+  // D424：登记本回答里已显示的非人物配图，名牌肖像与它是同一文件时让位
+  const taken = kind !== "person" && showImage ? src : null;
+  useEffect(() => (taken && images ? images.add(taken) : undefined), [taken, images]);
   const pending = resolved === undefined || (search && searchOpen && !src);
   const visible = panel ? pending || showImage || showSearchButton : showImage;
 
@@ -529,7 +549,7 @@ async function copyImage(src: string): Promise<boolean> {
 }
 
 /** 原图查看 + 针对这一张的操作：复制图片 / 制卡（图片放进手动制卡的题面） */
-function ImageViewer({ block, resolved, src, onClose }: { block: ImageBlock; resolved: ImageResolveResult; src: string; onClose: () => void }) {
+export function ImageViewer({ block, resolved, src, onClose }: { block: ImageBlock; resolved: ImageResolveResult; src: string; onClose: () => void }) {
   const T = useT();
   const actions = useGenUIActions();
   const [notice, setNotice] = useState<"copied" | "error" | null>(null);

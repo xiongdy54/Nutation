@@ -3,7 +3,6 @@
 const {
   ASSET_RANGE_HEADER,
   MAX_MANIFEST_BYTES,
-  MAX_REDIRECTS,
   PROBE_BYTES,
   validateUpdateUrl
 } = require("./config");
@@ -168,43 +167,23 @@ class UpdateNetwork {
 
   async follow(source, url, options, handleResponse) {
     const deadline = createDeadline(options.timeoutMs, options.signal, this.now);
-    let current = String(url);
-    let redirects = 0;
+    const current = String(url);
     try {
-      while (true) {
-        if (!validateUpdateUrl(current, [source])) throw new UpdateNetworkError("redirect-blocked");
-        let response;
-        try {
-          response = await this.fetchImpl(current, {
-            method: "GET",
-            redirect: "manual",
-            credentials: "omit",
-            cache: "no-store",
-            headers: options.headers,
-            signal: deadline.signal
-          });
-        } catch (error) {
-          throw asNetworkError(error, deadline);
-        }
-        const status = Number(response.status);
-        if ([301, 302, 303, 307, 308].includes(status)) {
-          const location = header(response, "location");
-          await cancelBody(response);
-          if (!location) throw new UpdateNetworkError("redirect-invalid");
-          if (redirects >= MAX_REDIRECTS) throw new UpdateNetworkError("redirect-limit");
-          let next;
-          try {
-            next = new URL(location, current).href;
-          } catch {
-            throw new UpdateNetworkError("redirect-invalid");
-          }
-          if (!validateUpdateUrl(next, [source])) throw new UpdateNetworkError("redirect-blocked");
-          redirects += 1;
-          current = next;
-          continue;
-        }
-        return await handleResponse(response, deadline);
+      if (!validateUpdateUrl(current, [source])) throw new UpdateNetworkError("redirect-blocked");
+      let response;
+      try {
+        response = await this.fetchImpl(current, {
+          method: "GET",
+          redirect: "follow",
+          credentials: "omit",
+          cache: "no-store",
+          headers: options.headers,
+          signal: deadline.signal
+        });
+      } catch (error) {
+        throw asNetworkError(error, deadline);
       }
+      return await handleResponse(response, deadline);
     } catch (error) {
       const mapped = asNetworkError(error, deadline);
       if (mapped.code === "cancelled" && mapped.elapsed === null) mapped.elapsed = deadline.elapsed();

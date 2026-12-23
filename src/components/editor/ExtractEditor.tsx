@@ -31,7 +31,10 @@ export const ExtractEditor = forwardRef<ExtractEditorApi, ExtractEditorProps>(fu
   useImperativeHandle(ref, () => ({
     commit: () => editorRef.current?.commit(),
     focusBlock: (index: number) => editorRef.current?.focusBlock(index),
-    focusEnd: () => editorRef.current?.focusEnd()
+    focusEnd: () => editorRef.current?.focusEnd(),
+    pickImage: () => editorRef.current?.pickImage(),
+    pickAudio: () => editorRef.current?.pickAudio(),
+    insertPronounce: () => editorRef.current?.insertPronounce()
   }));
 
   return (

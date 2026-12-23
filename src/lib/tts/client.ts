@@ -3,7 +3,7 @@
 // 口音偏好（每语言默认口音）与语速存于 settingsStore app 区。
 import { useSyncExternalStore } from "react";
 import { settingsStore } from "../settings";
-import { detectLang, langSpeech, resolveVariant, type AccentVariant } from "./accents";
+import { baseLangOf, detectLang, langSpeech, resolveVariant, type AccentVariant } from "./accents";
 
 export type TtsKind = "word" | "sentence" | "passage";
 export interface TtsInput {
@@ -19,7 +19,14 @@ export interface TtsInput {
 }
 export type TtsSynthResult =
   | { ok: true; src: string; provider: string; voice?: string; accentMode: "voice" | "style" | "none"; cached?: boolean; same?: boolean }
-  | { ok: false; code: string; message?: string };
+  /** voice：code=system 时，该语言指定的系统语音名 */
+  | { ok: false; code: string; message?: string; voice?: string };
+/** 某语言单独使用的服务 / 模型 / 音色；模型与音色留空＝沿用该服务的设置 */
+export interface TtsLangRule {
+  provider: string;
+  model: string;
+  voice: string;
+}
 export interface TtsVoice {
   id: string;
   name: string;
@@ -246,25 +253,26 @@ function halt() {
   setState({ status: "idle", id: null, progress: 0 });
 }
 
-function pickSystemVoice(locale: string): SpeechSynthesisVoice | null {
+function pickSystemVoice(locale: string, exactOnly = false): SpeechSynthesisVoice | null {
   const voices = window.speechSynthesis?.getVoices() ?? [];
   const want = locale.toLowerCase();
   const base = want.split("-")[0];
   const score = (v: SpeechSynthesisVoice) => (/natural|neural|online|premium|enhanced/i.test(v.name) ? 2 : 0) + (v.localService ? 0 : 1);
   const exact = voices.filter((v) => v.lang.toLowerCase().replace("_", "-") === want).sort((a, b) => score(b) - score(a));
-  if (exact[0]) return exact[0];
+  if (exact[0] || exactOnly) return exact[0] ?? null;
   const same = voices.filter((v) => v.lang.toLowerCase().split(/[-_]/)[0] === base).sort((a, b) => score(b) - score(a));
   return same[0] ?? null;
 }
 
-function speakSystem(text: string, locale: string, my: number, id: string | null): Promise<"exact" | "approx" | "none"> {
+function speakSystem(text: string, locale: string, my: number, id: string | null, preferred?: string, exactOnly = false): Promise<"exact" | "approx" | "none"> {
   return new Promise((resolve) => {
     const synth = window.speechSynthesis;
     if (!synth) return resolve("none");
     synth.cancel();
     pendingSystemResolve = () => resolve("none");
     const u = new SpeechSynthesisUtterance(text);
-    const v = pickSystemVoice(locale);
+    const named = preferred ? synth.getVoices().find((x) => x.name === preferred) : undefined;
+    const v = named && (!exactOnly || named.lang.toLowerCase().replace("_", "-") === locale.toLowerCase()) ? named : pickSystemVoice(locale);
     if (v) {
       u.voice = v;
       u.lang = v.lang;
@@ -284,6 +292,57 @@ function speakSystem(text: string, locale: string, my: number, id: string | null
     setState({ status: "playing", id, via: "system" });
     synth.speak(u);
   });
+}
+
+// ---------------- 有没有能读这种语言的语音（v49.251 / D424） ----------------
+/** 名字宁可不读也不读错：系统缺该语言语音时，speakSystem 会用默认语音去念 */
+export interface VoiceNeed {
+  locale: string;
+  /** 只认该地区的语音（粤语不能用普通话语音代读） */
+  exact?: boolean;
+}
+/** 默认服务（键 ""）与各语言单独配置的服务是否可用 */
+let cloudReady: Record<string, boolean> = {};
+let voiceRevision = 0;
+let voiceWatching = false;
+const voiceListeners = new Set<() => void>();
+const voiceChanged = () => { voiceRevision++; voiceListeners.forEach((f) => f()); };
+/** 该服务是否已填好必要连接信息（系统语音不算） */
+export function ttsProviderReady(cfg: any, provider: string): boolean {
+  const own = cfg?.[provider];
+  if (!own) return false;
+  return provider === "local" || provider === "httptask" ? !!own.baseUrl : !!(own.hasKey || (own.reuseAi && own.aiKeyAvailable));
+}
+/** 重新读取发音服务设置（用户可能刚在设置里配好） */
+export async function refreshVoices(): Promise<void> {
+  const ready: Record<string, boolean> = {};
+  try {
+    const cfg = await window.ttsAPI?.getConfig();
+    ready[""] = ttsProviderReady(cfg, cfg?.provider);
+    for (const [lang, rule] of Object.entries((cfg?.byLang ?? {}) as Record<string, TtsLangRule>)) ready[lang] = ttsProviderReady(cfg, rule.provider);
+  } catch { /* 读不到设置＝只看系统语音 */ }
+  if (JSON.stringify(ready) === JSON.stringify(cloudReady)) return;
+  cloudReady = ready;
+  voiceChanged();
+}
+function watchVoices(cb: () => void) {
+  if (!voiceWatching) {
+    voiceWatching = true;
+    window.speechSynthesis?.addEventListener?.("voiceschanged", voiceChanged);
+    void refreshVoices();
+  }
+  voiceListeners.add(cb);
+  return () => { voiceListeners.delete(cb); };
+}
+/** 语音列表尚未装载时按「有」处理，点击时再由 speak(strictVoice) 把关 */
+export function canVoice(need: VoiceNeed): boolean {
+  if (cloudReady[baseLangOf(need.locale)] ?? cloudReady[""]) return true;
+  if (!window.speechSynthesis) return false;
+  return !window.speechSynthesis.getVoices().length || !!pickSystemVoice(need.locale, need.exact);
+}
+export function useVoice(need: VoiceNeed | undefined): boolean {
+  useSyncExternalStore(watchVoices, () => voiceRevision, () => voiceRevision);
+  return !need || canVoice(need);
 }
 
 const FAIL_NOTICE: Record<string, string> = {
@@ -307,10 +366,12 @@ export interface SpeakOutcome {
   accentMode: "voice" | "style" | "none" | "approx";
   src?: string;
   notice?: string;
+  /** strictVoice 下没有该语言的语音，未朗读 */
+  noVoice?: boolean;
 }
 
 /** 朗读一段文本：云端或外部本机服务优先（缓存命中即时），失败回落系统语音 */
-export async function speak(text: string, opts: { lang?: string; accent?: string; kind?: TtsKind; id?: string; inSequence?: boolean } = {}): Promise<SpeakOutcome> {
+export async function speak(text: string, opts: { lang?: string; accent?: string; kind?: TtsKind; id?: string; inSequence?: boolean; strictVoice?: VoiceNeed } = {}): Promise<SpeakOutcome> {
   await loadPrefs();
   const t = text.trim();
   if (!t) return { via: "none", accentMode: "none" };
@@ -329,7 +390,11 @@ export async function speak(text: string, opts: { lang?: string; accent?: string
   }
   const notice = !r.ok && FAIL_NOTICE[r.code] ? FAIL_NOTICE[r.code] : undefined;
   setState({ notice: notice ?? null });
-  const s = await speakSystem(t, v.locale, my, id);
+  if (opts.strictVoice && !pickSystemVoice(opts.strictVoice.locale, opts.strictVoice.exact)) {
+    setState({ status: "idle", id: null, progress: 0 });
+    return { via: "none", accentMode: "none", notice, noVoice: true };
+  }
+  const s = await speakSystem(t, v.locale, my, id, !r.ok && r.code === "system" ? r.voice : undefined, opts.strictVoice?.exact);
   return { via: s === "none" ? "none" : "system", accentMode: s === "exact" && !v.steer ? "voice" : "approx", notice };
 }
 

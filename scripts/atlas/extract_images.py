@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-token, deterministic Atlas image metadata extraction and merge tools."""
+"""Zero-token, deterministic Atlas extraction (image metadata, D369; raw person names, D424) and merge tools."""
 import argparse
 import bz2
 from contextlib import closing, nullcontext
@@ -15,6 +15,12 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
+import zlib
+
+try:
+    from orjson import loads
+except ImportError:
+    loads = json.loads
 
 IMAGE_PROPS = (
     "P18 P41 P94 P109 P117 P154 P158 P181 P207 P242 P367 P491 P692 P996 P1442 P1543 P1621 P1846 "
@@ -23,6 +29,16 @@ IMAGE_PROPS = (
 ).split()
 EXT_PROPS = "P225 P662 P3634 P4610 P3151 P846".split()
 Q_RE = re.compile(r"^Q(\d+)$", re.I)
+# D424: raw person-name statements. Kept verbatim in the side database so cleaning rules can change without a rescan.
+NAME_PROPS = "P1559 P1477 P742 P1787 P1814 P898 P103 P1412 P27".split()
+# Labels kept per person: languages the app can speak, plus historical ones used by P1559.
+LABEL_LANGS = frozenset((
+    "mul en fr de es pt it nl ru uk be pl cs sk sl hr sr sr-ec sr-el bs mk bg ro hu tr az kk uz sv da nb nn no fi et lv lt is ga cy eu ca gl "
+    "el grc la he yi ar arz fa ckb ku hi bn ur ta te ml mr gu pa kn or si ne th vi id ms jv tl km lo my mn bo ka hy sq eo "
+    "ja ko zh zh-hans zh-hant zh-cn zh-tw zh-hk yue lzh sw am af"
+).split())
+SCAN_FORMAT = 2
+ID_RE = re.compile(rb'\{\s*(?:"type":\s*"item",\s*)?"id":\s*"Q(\d+)"')
 PROP_BYTES = re.compile(rb'"(?:' + b"|".join(p.encode() for p in IMAGE_PROPS + EXT_PROPS) + rb')"')
 TABLES = ("img", "img_ext", "img_wp", "img_author")
 LANGS = ("zh", "en", "ja")
@@ -71,16 +87,61 @@ def bitmap(atlas):
         bits[node // 8] |= 1 << (node % 8)
     return bits, count
 
+def bitmap_of(atlas, where):
+    bits = bytearray((atlas.execute("SELECT max(id) FROM node").fetchone()[0] or 0) // 8 + 1)
+    for (node,) in atlas.execute(f"SELECT id FROM node WHERE id > 0 AND {where}"):
+        bits[node // 8] |= 1 << (node % 8)
+    return bits
+
+def person_record(node, entity):
+    """zlib(JSON {labels: {text: [lang]}, <prop>: [[value, rank, kana?]]}); None when nothing is usable."""
+    claims, out = entity.get("claims") or {}, {}
+    for prop in NAME_PROPS:
+        rows = []
+        for claim in claims.get(prop) or ():
+            rank = claim.get("rank")
+            value = ((claim.get("mainsnak") or {}).get("datavalue") or {}).get("value")
+            if rank == "deprecated" or value is None:
+                continue
+            if isinstance(value, dict):
+                value = [value["language"], value["text"]] if "text" in value else value.get("id")
+            if not value:
+                continue
+            row = [value, 1 if rank == "preferred" else 0]
+            kana = next((q["datavalue"]["value"] for q in (claim.get("qualifiers") or {}).get("P1814", ()) if "datavalue" in q), None)
+            rows.append(row + [kana] if kana else row)
+        if rows:
+            out[prop] = rows
+    labels = {}
+    for lang, item in (entity.get("labels") or {}).items():
+        if lang in LABEL_LANGS and item.get("value"):
+            labels.setdefault(item["value"], []).append(lang)
+    if labels:
+        out["labels"] = labels
+    if not out:
+        return None
+    return node, zlib.compress(json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), 6)
+
 def contains(bits, node):
     return node is not None and node > 0 and node // 8 < len(bits) and bits[node // 8] & (1 << (node % 8))
 
-def records(line, bits):
-    if not PROP_BYTES.search(line):
-        return (), ()
-    entity = json.loads(line.strip().removesuffix(b","))
+def records(line, bits, persons=b""):
+    """-> (image rows, external-id rows, person row or None)"""
+    # Entity lines start with their id: skip unrelated entities before parsing the JSON.
+    match = ID_RE.match(line)
+    if match and not contains(bits, int(match.group(1))):
+        return (), (), None
+    is_person = bool(match) and contains(persons, int(match.group(1)))
+    if not is_person and match and not PROP_BYTES.search(line):
+        return (), (), None
+    text = line.strip().removesuffix(b",")
+    if not match and not text.startswith(b"{"):
+        return (), (), None
+    entity = loads(text)
     node = qid(entity.get("id"))
     if not contains(bits, node):
-        return (), ()
+        return (), (), None
+    person = person_record(node, entity) if contains(persons, node) else None
     claims = entity.get("claims") or {}
     images, ids = [], []
     for prop in IMAGE_PROPS + EXT_PROPS:
@@ -100,7 +161,7 @@ def records(line, bits):
                 break
             images.append((node, prop, ordinal, value.strip(), caption_of(claim)))
             ordinal += 1
-    return images, ids
+    return images, ids, person
 
 def identify(path):
     stat = os.stat(path)
@@ -163,9 +224,9 @@ def chunks(path, start, end):
             if dec.eof:
                 break
 
-def worker_init(bits):
-    global worker_bits
-    worker_bits = bits
+def worker_init(bits, persons):
+    global worker_bits, worker_persons
+    worker_bits, worker_persons = bits, persons
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 def segment(job):
@@ -179,18 +240,22 @@ def segment(job):
             if head is None and lines:
                 head = lines.pop(0) if index > 0 else b""
             for line in lines:
-                images, ids = records(line, worker_bits)
-                if images or ids:
-                    out.write(json.dumps([images, ids], ensure_ascii=False) + "\n")
+                images, ids, person = records(line, worker_bits, worker_persons)
+                if images or ids or person:
+                    row = [images, ids, [person[0], person[1].hex()] if person else None]
+                    out.write(json.dumps(row, ensure_ascii=False) + "\n")
     return index, spool, head, tail
 
-def save_records(db, images, ids):
+def save_records(db, images, ids, person=None):
     db.executemany("INSERT OR REPLACE INTO img VALUES (?,?,?,?,?)", images)
     db.executemany("INSERT OR REPLACE INTO img_ext VALUES (?,?,?)", ids)
+    if person:
+        node, data = person
+        db.execute("INSERT OR REPLACE INTO person_raw VALUES (?,?)", (node, bytes.fromhex(data) if isinstance(data, str) else data))
 
 def scan(a):
     require_distinct(a.atlas, a.dump, a.out)
-    fingerprint = json.dumps([identify(a.dump), identify(a.atlas), a.segments])
+    fingerprint = json.dumps([identify(a.dump), identify(a.atlas), a.segments, SCAN_FORMAT])
     with closing(dbopen(a.out)) as db:
         schema(db)
         previous = get_meta(db, "scan:input")
@@ -205,10 +270,12 @@ def scan(a):
         total = len(starts) - 1
         with closing(dbopen(a.atlas, True)) as atlas:
             bits, nodes = bitmap(atlas)
+            persons = bitmap_of(atlas, "kind = 'person'")
         with db:
+            db.execute("CREATE TABLE IF NOT EXISTS person_raw(node INTEGER PRIMARY KEY, data BLOB)")
             db.execute("CREATE TABLE IF NOT EXISTS scan_seam(seg INTEGER PRIMARY KEY, head BLOB, tail BLOB)")
             if not a.resume or not previous:
-                for table in ("img", "img_ext", "scan_seam"):
+                for table in ("img", "img_ext", "person_raw", "scan_seam"):
                     db.execute(f"DELETE FROM {table}")
                 db.execute("DELETE FROM meta WHERE k LIKE 'seg:%:done' OR k LIKE 'scan:seg:%' OR k='scan:done'")
             mark(db, "scan:input", fingerprint)
@@ -221,10 +288,9 @@ def scan(a):
             todo = todo[:a.limit_segments]
         with tempfile.TemporaryDirectory(prefix="atlas-images-", dir=Path(a.out).resolve().parent) as temp:
             jobs = [(a.dump, i, starts[i], None if total == 1 else starts[i + 1], temp) for i in todo]
-            pool = mp.Pool(min(a.workers, len(jobs)), worker_init, (bits,)) if a.workers > 1 and jobs else nullcontext(False)
+            pool = mp.Pool(min(a.workers, len(jobs)), worker_init, (bits, persons)) if a.workers > 1 and jobs else nullcontext(False)
             if len(jobs) == 1:
-                global worker_bits
-                worker_bits = bits
+                worker_init(bits, persons)
             with pool as workers:
                 results = workers.imap_unordered(segment, jobs) if workers else map(segment, jobs)
                 for index, spool, head, tail in results:
@@ -246,9 +312,9 @@ def scan(a):
                     if head is None:
                         remainder += tail
                     else:
-                        save_records(db, *records(remainder + head, bits))
+                        save_records(db, *records(remainder + head, bits, persons))
                         remainder = tail
-                save_records(db, *records(remainder, bits))
+                save_records(db, *records(remainder, bits, persons))
                 mark(db, "scan:done")
 
 def page_rows(path):
@@ -364,11 +430,13 @@ def merge_into(target, image_db):
             raise ValueError("finish the Wikidata scan before merging")
         schema(db, transaction=True)
         with db:
-            for table in TABLES:
+            # A side DB that was only scanned has no img_wp rows; a table it does not hold keeps the Atlas's own rows.
+            filled = [t for t in TABLES if db.execute(f"SELECT 1 FROM src.{t} LIMIT 1").fetchone()]
+            for table in filled:
                 db.execute(f"DELETE FROM main.{table}")
             for table in ("img", "img_ext", "img_wp"):
-                db.execute(f"INSERT INTO main.{table} SELECT * FROM src.{table} WHERE node IN (SELECT id FROM main.node)")
-            db.execute("INSERT INTO main.img_author SELECT * FROM src.img_author WHERE file IN (SELECT file FROM main.img UNION SELECT file FROM main.img_wp)")
+                if table in filled: db.execute(f"INSERT INTO main.{table} SELECT * FROM src.{table} WHERE node IN (SELECT id FROM main.node)")
+            if "img_author" in filled: db.execute("INSERT INTO main.img_author SELECT * FROM src.img_author WHERE file IN (SELECT file FROM main.img UNION SELECT file FROM main.img_wp)")
             mark(db, "images")
             mark(db, "images_built_at", str(int(time.time() * 1000)))
             dump = db.execute("SELECT v FROM src.meta WHERE k='images_dump'").fetchone()
@@ -387,6 +455,8 @@ def stats(path, top):
             result["wiki_nodes"] = db.execute("SELECT count(DISTINCT node) FROM img_wp").fetchone()[0]
         if "img_author" in tables:
             result["author_coverage"] = db.execute("SELECT count(*) FROM img_author WHERE author IS NOT NULL").fetchone()[0]
+        if "person_raw" in tables:
+            result["person_raw"] = db.execute("SELECT count(*) FROM person_raw").fetchone()[0]
         result["segments_done"] = sum(1 for (k,) in db.execute("SELECT k FROM meta WHERE k LIKE 'seg:%:done'")) if "meta" in tables else 0
         result["segments_total"] = int(get_meta(db, "scan:segments") or 0) if "meta" in tables else 0
         if "img" in tables and top:

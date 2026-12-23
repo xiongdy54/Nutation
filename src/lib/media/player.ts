@@ -4,7 +4,7 @@
 //   ② `nuispeak:` 直接走 speak()（云端优先 → 失败回落系统语音）；
 //   ③ `bookasset://` / `nuitts://` 先播文件；文件缺失（404 / 解码失败）时回落 title 里保存的
 //      `nuispeak:` 来源即时朗读；两者都不可用返回 "missing"（按钮置灰并提示「音频缺失」）。
-import { playerSnapshot, speak, startSrc, stop } from "../tts/client";
+import { playerSnapshot, speak, startSrc, stop, type VoiceNeed } from "../tts/client";
 import { isBookassetAudio, isNuittsAudio, parseNuispeakHref } from "./audioToken";
 
 export type AudioTokenPlayResult = "ok" | "stopped" | "missing";
@@ -26,13 +26,19 @@ function speakNuispeak(nuispeak: string, id: string): boolean {
 }
 
 /** 播放一个音频令牌；返回 "stopped"（再次点击停止）/ "ok"（已开始播放或已降级朗读）/ "missing"（音频缺失）。 */
-export async function playAudioToken(opts: { id: string; href: string; title?: string }): Promise<AudioTokenPlayResult> {
+export async function playAudioToken(opts: { id: string; href: string; title?: string; voice?: VoiceNeed }): Promise<AudioTokenPlayResult> {
   const cur = playerSnapshot();
   if (cur.id === opts.id && cur.status !== "idle") {
     stop();
     return "stopped";
   }
   const { id, href } = opts;
+  const np = opts.voice ? parseNuispeakHref(href) : null;
+  if (np) {
+    // D424：名字没有对应语言的语音时不代读
+    const r = await speak(np.text, { lang: np.lang, accent: np.accent, kind: /\s/.test(np.text.trim()) ? "sentence" : "word", id, strictVoice: opts.voice });
+    return r.noVoice ? "missing" : "ok";
+  }
   if (href.startsWith("nuispeak:")) return speakNuispeak(href, id) ? "ok" : "missing";
   if (isBookassetAudio(href) || isNuittsAudio(href)) {
     const started = await startSrc(href, id);

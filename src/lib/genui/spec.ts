@@ -210,6 +210,23 @@ export interface ParseBlock {
   items: ParseItem[];
 }
 
+/** v49.251 / D424：人物名牌（设计 docs/design/PERSON-NAME-D424.md）。AI 只指认是谁；native / lang 仅供互证与兜底 */
+export interface PersonItem {
+  /** 原文里的写法，逐字 */
+  said: string;
+  name: string;
+  alias?: string;
+  native?: string;
+  lang?: string;
+  /** 由 image + kind:person 并入：配图本就不要求名称逐字出现在原文 */
+  image?: boolean;
+}
+export interface PersonBlock {
+  type: "person";
+  title?: string;
+  items: PersonItem[];
+}
+
 export type UIBlock =
   | FormulaBlock
   | CompareBlock
@@ -225,10 +242,11 @@ export type UIBlock =
   | BreakdownBlock
   | ParseBlock
   | HtmlBlock
+  | PersonBlock
   | ImageBlock
   | SpeechBlock;
 export type UIKind = UIBlock["type"];
-export const UI_KINDS: readonly UIKind[] = ["formula", "compare", "chart", "steps", "timeline", "tree", "quiz", "glossary", "analogy", "scale", "examples", "breakdown", "parse", "html", "speech", "image"];
+export const UI_KINDS: readonly UIKind[] = ["formula", "compare", "chart", "steps", "timeline", "tree", "quiz", "glossary", "analogy", "scale", "examples", "breakdown", "parse", "html", "speech", "person", "image"];
 
 export type ParseResult = { ok: true; block: UIBlock } | { ok: false; error: string };
 
@@ -359,9 +377,9 @@ export function parseSegments(block: ParseBlock): { text: string; owners: number
   });
 }
 
-/** 未写完的 parse 组件（流式中途 / 输出被截断）：保留已写完的条目，补齐括号；一条都没写完 → null */
+/** 未写完的 parse / person 组件（流式中途 / 输出被截断）：保留已写完的条目，补齐括号；一条都没写完 → null */
 function salvageParse(source: string): unknown {
-  if (!/"type"\s*:\s*"parse"/.test(source) || !/"items"\s*:\s*\[/.test(source)) return null;
+  if (!/"type"\s*:\s*"(parse|person)"/.test(source) || !/"items"\s*:\s*\[/.test(source)) return null;
   for (let i = source.lastIndexOf("}"), tries = 0; i > 0 && tries < 12; i = source.lastIndexOf("}", i - 1), tries++) {
     try {
       return JSON.parse(source.slice(0, i + 1) + "]}");
@@ -621,6 +639,26 @@ export function parseUIBlock(source: string): ParseResult {
       const h = num(o.height);
       return { ok: true, block: { type: "html", title, html, height: h ? Math.min(900, Math.max(120, h)) : undefined } };
     }
+    case "person": {
+      const name = (v: unknown, max: number): string | undefined => {
+        const s = typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "";
+        return s && [...s].length <= max && !/[〈〉<>]|:\/\/|www\.|^\/|^data:/i.test(s) ? s : undefined;
+      };
+      const seen = new Set<string>();
+      const items = list<PersonItem>(
+        o.items,
+        (x) => {
+          const said = name(x.said, 60);
+          const full = name(x.name, 60) ?? said;
+          if (!said || !full || seen.has(foldForMatch(full))) return null;
+          seen.add(foldForMatch(full));
+          const lang = typeof x.lang === "string" && /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(x.lang.trim()) ? x.lang.trim() : undefined;
+          return { said, name: full, alias: name(x.alias, 80), native: name(x.native, 80), lang, ...(x.image === true ? { image: true } : {}) };
+        },
+        PERSON_MAX
+      );
+      return items.length ? { ok: true, block: { type: "person", title, items } } : { ok: false, error: "person.items 没有可用的人物" };
+    }
     case "image": {
       if ("url" in o || "src" in o) return { ok: false, error: "image 不接受 URL 字段" };
       const subject = typeof o.subject === "string" ? o.subject.trim() : "";
@@ -635,6 +673,9 @@ export function parseUIBlock(source: string): ParseResult {
       return { ok: false, error: `未知组件类型：${String(o.type)}` };
   }
 }
+
+/** 一张名牌组件至多几人 */
+export const PERSON_MAX = 4;
 
 const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n+/g, " ");
 const imageMarkdownText = (s: string) => s.replace(/[\r\n]+/g, " ").replace(/[\\`*_\[\]<>~&]/g, "\\$&");
@@ -709,6 +750,9 @@ export function blockToMarkdown(b: UIBlock): string {
     }
     case "html":
       return `${head}\`\`\`html\n${b.html}\n\`\`\``;
+    case "person":
+      // 展平给制卡模型：译名后括注本名，不含链接
+      return b.items.map((i) => { const own = i.native ?? i.alias; return own && own !== i.said ? `${i.said}（${own}）` : i.said; }).join("、");
     case "image":
       return `［配图：${imageMarkdownText(b.subject)}］`;
   }
@@ -933,6 +977,81 @@ export function parseImageGallery(source: string): ImageBlock[] | null {
   }
 }
 
+// ---------- v49.251 / D424：人物名牌落位 ----------
+
+const bareText = (s: string) => foldForMatch(s).replace(/[\s\p{P}\p{S}]/gu, "");
+/** said 必须取自选区 / 追问（同 parse）；由配图并入的不查 */
+const groundPersons = (items: PersonItem[], source: string | undefined): PersonItem[] => {
+  if (source === undefined) return items;
+  const g = bareText(source);
+  return items.filter((i) => i.image || (!!bareText(i.said) && g.includes(bareText(i.said))));
+};
+const personKeys = (i: PersonItem): string[] => [i.name, i.alias, i.native].map((n) => bareText(n ?? "")).filter((k) => k.length > 1);
+
+/** 从 ```nui 围栏体取出人物：person 组件，或 image + kind:person */
+function personsOf(body: string): PersonItem[] | null {
+  const r = parseUIBlock(body.trim());
+  if (!r.ok) return null;
+  if (r.block.type === "person") return r.block.items;
+  if (r.block.type === "image" && r.block.kind === "person") return [{ said: r.block.subject, name: r.block.subject, alias: r.block.alias, image: true }];
+  return null;
+}
+
+/** 一段回答里会显示的人物（追问时用来避免重复出名牌） */
+export function answerPersons(markdown: string | null | undefined, groundSource?: string): PersonItem[] {
+  const out: PersonItem[] = [];
+  for (const m of normalizeComponentFences(String(markdown ?? "")).matchAll(/```nui[^\n]*\n([\s\S]*?)```/g)) out.push(...groundPersons(personsOf(m[1]) ?? [], groundSource));
+  return out;
+}
+
+/**
+ * 同一回答里的人物（含模型仍按配图输出的人物）合成一块名牌，放在第一段正文之后。
+ * 在取图之前就合并，避免肖像先出现、再消失。shown＝前面的回答已经出过的人；keepPlace＝不挪位置（简明解读的组件跟着原句走）。
+ */
+export function placePersons(markdown: string, opts: { groundSource?: string; shown?: readonly PersonItem[]; keepPlace?: boolean } = {}): string {
+  const src = String(markdown ?? "");
+  if (!/"person"/.test(src)) return src;
+  const taken = new Set((opts.shown ?? []).flatMap(personKeys));
+  const items: PersonItem[] = [];
+  let at = -1;
+  const rest = src.replace(/(^|\n)```nui[^\n]*\n([\s\S]*?)\n```(?=\n|$)/g, (whole, lead: string, body: string, offset: number) => {
+    const found = personsOf(body);
+    if (!found) return whole;
+    if (at < 0) at = offset + lead.length;
+    for (const i of groundPersons(found, opts.groundSource)) {
+      const keys = personKeys(i);
+      const same = items.find((x) => personKeys(x).some((k) => keys.includes(k)));
+      if (same) {
+        // 名牌的字段比配图全：以名牌为准
+        if (same.image && !i.image) Object.assign(same, { image: undefined }, i);
+        continue;
+      }
+      if (keys.some((k) => taken.has(k))) continue;
+      items.push({ ...i });
+    }
+    return lead;
+  });
+  if (at < 0) return src;
+  if (!items.length) return rest.replace(/\n{3,}/g, "\n\n");
+  const fence = "```nui\n" + JSON.stringify({ type: "person", items: items.slice(0, PERSON_MAX) }) + "\n```";
+  const join = (i: number) => [rest.slice(0, i).trimEnd(), fence, rest.slice(i).trimStart()].filter(Boolean).join("\n\n");
+  if (opts.keepPlace) return join(at);
+  // 第一段正文：跳过标题与代码块
+  let pos = 0;
+  let fenced = false;
+  let body = false;
+  for (const line of rest.split("\n")) {
+    const t = line.trim();
+    if (body && !t) break;
+    if (t.startsWith("```")) {
+      if (body) break;
+      fenced = !fenced;
+    } else if (!fenced && t && !isHeadingLine(line)) body = true;
+    pos += line.length + 1;
+  }
+  return join(body ? Math.min(pos, rest.length) : at);
+}
+
 // ---------- D300：组件内容落地校验 ----------
 // 根因：提示词里的组件目录给的是「完整可照抄的示范」，弱模型会把示范里的词条原样抄进回答（实机：选中一段与单位毫无关系的
 // 叔本华译文，回答里却出现示范用的真实词条）。提示词侧已改为占位示范，这里再做确定性兜底：
@@ -969,6 +1088,10 @@ export function groundBlock(block: UIBlock, ground?: string, { groundSource, ima
     // 所指对象由 AI 结合上下文判定（可用全名指代原文里的简称 / 片段），不再要求名称字面出现或命中本地候选；
     // 真实性由主进程按 Atlas 唯一解析兜底（解析不到唯一对象就不出图）。
     return block.subject.trim() ? block : null;
+  }
+  if (block.type === "person") {
+    const items = groundPersons(block.items, groundSource ?? ground);
+    return items.length ? { ...block, items } : null;
   }
   if (ground === undefined) return block;
   // D423：原句必须来自选区 / 追问本身（回答正文不算出处，模型不能自证）；忽略空白与标点差异

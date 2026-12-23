@@ -119,6 +119,7 @@ export default function CardDock({
   // Esc：焦点在制卡台内时收起（下拉菜单自己处理 Esc 时事件已被消费则不重复）
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key !== "Escape" || e.defaultPrevented || placement === "window") return;
+    if (!e.currentTarget.contains(e.target as Node)) return; // 挂到 body 的弹窗（原图查看等）按键会沿 React 树冒泡到这里，交给弹窗自己处理
     e.stopPropagation();
     onCollapse();
   };

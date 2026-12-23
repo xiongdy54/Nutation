@@ -251,26 +251,6 @@ export default function SelectionPanels({
           return { ...p, drafts: next };
         });
       }}
-      onSplitReverse={(idx) => {
-        // v16（D18）：「转翻转卡」= 拆为两张互为翻转的独立 qa 草稿（各自有独立 FSRS 调度）
-        sel.setCardsPanel((p) => {
-          if (!p || !p.drafts) return p;
-          const d = p.drafts[idx];
-          const a: CardDraft = { ...d, cardType: "qa", front: d.front, back: d.back };
-          const b: CardDraft = {
-            ...d,
-            cardType: "qa",
-            front: (d.back || "").trim() || d.front,
-            back: d.front,
-            cloze: null
-          };
-          const next = [...p.drafts.slice(0, idx), a, b, ...p.drafts.slice(idx + 1)];
-          // 拆分点之后的已接受/补充标记索引整体右移一位，保持对位
-          const accepted = new Set([...(p.accepted ?? [])].map((k) => (k > idx ? k + 1 : k)));
-          const supplemental = new Set([...(p.supplemental ?? [])].map((k) => (k > idx ? k + 1 : k)));
-          return { ...p, drafts: next, accepted, supplemental };
-        });
-      }}
       onRejectAll={sel.rejectAllDrafts}
       onExplain={(q) => sel.runExplain(panel.text, q)}
       onAsk={(q) => void sel.runAsk(q)}
@@ -302,7 +282,7 @@ export default function SelectionPanels({
   // （函数体在 §4.2 块后定义——落点依赖 manualFormRef）
   // 手动制卡题型（题型页签在标题行里，表单受控）。「图片挖空」＝启动宿主截图（阅读器/摘录页截当前内容面，
   // 独立制卡台窗口整屏截图；截完直接弹挖空编辑器），不切表单
-  type ManualMode = "qa" | "reverse" | "cloze" | "imageOcclusion";
+  type ManualMode = "qa" | "typed" | "cloze" | "imageOcclusion";
   const [manualMode, setManualMode] = useState<ManualMode>("qa");
   useEffect(() => setManualMode("qa"), [sel.manualSeq]);
   const pickMode = (m: ManualMode) => {
@@ -314,7 +294,7 @@ export default function SelectionPanels({
   };
   const MANUAL_TABS: Array<[ManualMode, string]> = [
     ["qa", "问答题"],
-    ["reverse", "翻转问答"],
+    ["typed", "输入题"],
     ["cloze", "填空题"],
     ["imageOcclusion", "图片挖空"]
   ];
@@ -703,6 +683,7 @@ export default function SelectionPanels({
                     （内容本就在线程里，无需归档；把手因线程非空仍在场，可再展开） */}
                 <ExplainThread
                   items={sel.thread}
+                  main={explainPanel ? { answer: explainPanel.answer, groundSource: explainPanel.groundSource ?? explainPanel.text } : null}
                   onMake={(answer) => {
                     sel.setExplainOpen(false);
                     cardsOf(answer);

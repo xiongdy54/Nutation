@@ -340,6 +340,38 @@ export const IconKgHelp = (p: IconProps) => (
   </Svg>
 );
 
+const SETTINGS_NAV_GLYPHS: Record<string, ReactNode> = {
+  appearance: <><circle cx="12" cy="12" r="8.5" /><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none" /></>,
+  language: <><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.2 2.3 3.3 5.2 3.3 8.5s-1.1 6.2-3.3 8.5c-2.2-2.3-3.3-5.2-3.3-8.5S9.8 5.8 12 3.5z" /></>,
+  reader: <><path d="M4 5.5A2 2 0 0 1 6 3.5h5.5V20H6a2 2 0 0 0-2 1.5z" /><path d="M20 5.5a2 2 0 0 0-2-2h-5.5V20H18a2 2 0 0 1 2 1.5z" /></>,
+  extracts: <><path d="m9 11-6 6v3h3l6-6" /><path d="m11 13 7.5-7.5a2.1 2.1 0 0 0-3-3L8 10l3 3z" /><path d="M15 5l4 4" /></>,
+  limits: <path d="M4 19V9M10 19V5M16 19v-7M22 19H2" />,
+  schedule: <><rect x="3.5" y="5" width="17" height="15.5" rx="2" /><path d="M3.5 10h17M8 3v4M16 3v4M12 13v4M10 15h4" /></>,
+  cardtags: <><rect x="3" y="4.5" width="18" height="15" rx="2" /><path d="M7 9h6M7 12.5h10M7 16h4" /></>,
+  fsrs: <><path d="M20 11a8 8 0 0 0-14.9-3M4 5v4h4" /><path d="M4 13a8 8 0 0 0 14.9 3M20 19v-4h-4" /></>,
+  ai: <><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" /><path d="m19 15 .9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z" /></>,
+  dict: <><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V4H6.5A2.5 2.5 0 0 0 4 6.5v13z" /><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5" /><path d="M9 8h6M12 8v5" /></>,
+  tts: <><path d="M11 5 6 9H3v6h3l5 4z" /><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" /></>,
+  kgvector: <><circle cx="6" cy="12" r="2.5" /><circle cx="17.5" cy="5.5" r="2.5" /><circle cx="17.5" cy="18.5" r="2.5" /><path d="m8.3 10.8 7-4M8.3 13.2l7 4" /></>,
+  sourceterms: <><path d="M4 6h16M4 12h10M4 18h13" /><circle cx="19" cy="12" r="2" /></>,
+  kgatlas: <><circle cx="12" cy="12" r="8.5" /><ellipse cx="12" cy="12" rx="3.8" ry="8.5" /><path d="M4 9.5c2.5 1 5.2 1.5 8 1.5s5.5-.5 8-1.5M4 14.5c2.5-1 5.2-1.5 8-1.5s5.5.5 8 1.5" /></>,
+  backup: <><ellipse cx="12" cy="5.5" rx="7.5" ry="3" /><path d="M4.5 5.5v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-6" /><path d="M4.5 11.5v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-6" /></>,
+  behavior: <path d="M3 12h4l3-8 4 16 3-8h4" />,
+  logs: <><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z" /><path d="M14 3v5h5M9 13h6M9 17h4" /></>,
+  updates: <><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></>,
+  shortcuts: <><rect x="2.5" y="6" width="19" height="12" rx="2" /><path d="M6.5 10h1M10 10h1M13.5 10h1M17 10h1M7 14h10" /></>,
+  widgets: <><rect x="3.5" y="3.5" width="7" height="7" rx="1" /><rect x="13.5" y="3.5" width="7" height="7" rx="1" /><rect x="3.5" y="13.5" width="7" height="7" rx="1" /><rect x="13.5" y="13.5" width="7" height="7" rx="1" /></>,
+  lab: <><path d="M9 3h6M10 3v6l-5 9.5A1.8 1.8 0 0 0 6.6 21h10.8a1.8 1.8 0 0 0 1.6-2.5L14 9V3" /><path d="M7.5 15h9" /></>,
+  about: <><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5M12 7.8h.01" /></>
+};
+
+/** 设置侧栏：22 个导航项的专属线性图标（纯装饰，按钮自带文字标签） */
+export const IconSettingsNav = ({ name, ...p }: IconProps & { name: string }) => (
+  <Svg size={16} strokeWidth={1.6} {...p}>
+    {SETTINGS_NAV_GLYPHS[name] || SETTINGS_NAV_GLYPHS.widgets}
+  </Svg>
+);
+
 /** 生长回放：播放（实心） */
 export const IconKgPlay = (p: IconProps) => (
   <Svg viewBox="0 0 10 10" fill="currentColor" stroke="none" {...p}>

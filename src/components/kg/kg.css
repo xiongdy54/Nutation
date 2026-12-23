@@ -526,22 +526,23 @@ body.motion-full .kg-replaybar { transition: opacity var(--dur-hover) var(--ease
 .kg-dash-spark i:last-child { opacity: 1; }
 
 /* v49.140 / D307：设置「语义匹配」与图谱页轻提示 */
-.kgv-row { padding: var(--sp-2) 0; border-top: 1px solid var(--border-subtle); }
-.kgv-pick { display: flex; align-items: center; gap: var(--sp-2); }
+.kgv-row { padding: var(--sp-3) var(--sp-4); border: 0; margin: 0; }
+.kgv-pick { display: flex; align-items: center; gap: var(--sp-2); margin: 0; }
 .kgv-title { color: var(--text-primary); }
-.kgv-row.is-on .kgv-title { color: var(--accent); }
-.kgv-dl { display: flex; align-items: center; gap: var(--sp-2); margin-left: var(--sp-6); }
-.kgv-dl progress { width: 200px; accent-color: var(--accent); }
+.kgv-dl { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--sp-2); margin: 0; }
+.kgv-dl progress { width: 140px; accent-color: var(--accent); }
 .kgv-model {
-  width: 260px;
-  height: 26px;
-  padding: 0 var(--sp-2);
-  border: 1px solid var(--border-input);
+  width: 224px;
+  max-width: 100%;
+  height: var(--sp-8);
+  margin: 0;
+  padding: 0 var(--sp-3);
+  border: var(--bw-hairline) solid var(--border-input);
   border-radius: var(--radius-input);
   background: var(--surface-input);
   color: var(--text-primary);
 }
-.kgv-err { color: var(--text-secondary); }
+.kgv-err { color: var(--error); }
 
 /* v49.141 / D308：整理已有卡片 / 已有知识 / 节点管理 */
 .kg-attach { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-3); }
@@ -642,8 +643,8 @@ body.motion-full .kg-replaybar { transition: opacity var(--dur-hover) var(--ease
 .kg-map-ainote { margin: 0; padding: var(--sp-2) var(--sp-3); border-left: 2px solid var(--accent); background: var(--surface-input); font-size: var(--fs-secondary); color: var(--text-primary); }
 
 /* v49.146 / D315：设置「知识全谱」 */
-.kga-row { margin-top: var(--sp-2); }
-.kga-url { width: 360px; max-width: 100%; }
+.kga-row { margin: 0; }
+.kga-url { width: 224px; max-width: 100%; }
 
 /* v49.146：整理面板行重排——标题行（名称 + 状态）、候选表（每个条目一次，右侧三个角色）、搜索 */
 .kg-map-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-3); }

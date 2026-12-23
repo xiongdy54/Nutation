@@ -245,7 +245,7 @@ export default function SpeechStudio({ text, lang }: { text: string; lang?: stri
     catch (e) { setError(e instanceof Error ? e.message : T("音频保存失败")); }
     finally { setBusy(false); }
   };
-  // v49.241 / D414：词典四卡——本地模板机械生成 4 张候选卡（不经 AI）；失败就地显示在朗读台提示行
+  // v49.241 / D414：词典卡片——本地模板机械生成候选卡（不经 AI；D427 起由 4 种增至 7 种）；失败就地显示在朗读台提示行
   const makeVocab = async () => {
     if (!selText || busy || !vocabOk || !actions.makeVocabCards) return;
     setBusy(true);
@@ -366,7 +366,7 @@ export default function SpeechStudio({ text, lang }: { text: string; lang?: stri
     {sel && settled && selText && <div ref={popRef} className="nui-studio-pop" role="toolbar" aria-label={T("朗读")}>
       <StudioPopSpeak text={selText} id={selId} playing={selPlaying} voice={voice} kind={lo === hi ? "word" : "passage"} onPlay={() => play(selText, selId, lo === hi ? "word" : "passage")} />
       <button type="button" disabled={busy || tooLong} title={tooLong ? T("组合内容过长，请控制在 1200 字符以内") : T("复制发音按钮，可粘贴到卡片、批注或摘录")} onClick={() => void copyChip()}>{T("复制")}</button>
-      {actions.makeVocabCards && <button type="button" disabled={busy || !vocabOk} title={!vocabOk ? T("仅支持单个单词或短语（最多 3 个词、30 字以内）") : undefined} onClick={() => void makeVocab()}>{T("词典四卡")}</button>}
+      {actions.makeVocabCards && <button type="button" disabled={busy || !vocabOk} title={!vocabOk ? T("仅支持单个单词或短语（最多 3 个词、30 字以内）") : undefined} onClick={() => void makeVocab()}>{T("词典卡片")}</button>}
       {actions.makeCardsWithSpeech && <button type="button" disabled={busy || tooLong} title={tooLong ? T("组合内容过长，请控制在 1200 字符以内") : undefined} onClick={() => void save("ai")}>{T("AI 制卡")}</button>}
       {actions.insertSpeechToCard && <button type="button" disabled={busy || tooLong} title={tooLong ? T("组合内容过长，请控制在 1200 字符以内") : undefined} onClick={() => void save("manual")}>{T("手动制卡")}</button>}
     </div>}

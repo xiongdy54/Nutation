@@ -140,7 +140,7 @@ function caps(d) {
       return false;
     }
   };
-  c = { nameT: has("name", "t"), alias: has("alias", "gloss"), def: has("node", "def_zh"), images: has("img", "file"), imageWp: has("img_wp", "file"), imageExt: has("img_ext", "val"), imageAuthor: has("img_author", "author") };
+  c = { nameT: has("name", "t"), alias: has("alias", "gloss"), def: has("node", "def_zh"), images: has("img", "file"), imageWp: has("img_wp", "file"), imageExt: has("img_ext", "val"), imageAuthor: has("img_author", "author"), personName: has("person_name", "text"), personLang: has("person_lang", "langs") };
   capsCache.set(d, c);
   return c;
 }
@@ -241,6 +241,26 @@ function imagesOf(id, { localOnly = false } = {}) {
 async function imagesOfAsync(id) {
   const local = imagesOf(id);
   return hasImages(local) ? local : imagesFromShard(await online().fetchImages(id));
+}
+
+const personNameOf = (names, langs, accent) => ({
+  names: names.map(([text, lang, role, kana]) => ({ text, lang, role, kana: kana || null })),
+  langs: String(langs || "").split(",").filter(Boolean).map((s) => s.split(":")[0]),
+  accent: accent || null
+});
+
+/** 人物本名（D424）：本机只读库 → 在线分片；两处都没有＝null。names[0] 为主名，langs 为此人的语言（可信度从高到低）。 */
+async function personNames(id) {
+  const n = toInt(id);
+  if (!n || n < 0) return null;
+  const d = open();
+  if (d && caps(d).personName) {
+    const rows = d.prepare("SELECT text, lang, role, kana FROM person_name WHERE node = ? ORDER BY ord").raw().all(n);
+    const l = caps(d).personLang ? d.prepare("SELECT langs, accent FROM person_lang WHERE node = ?").get(n) : null;
+    if (rows.length || l) return personNameOf(rows, l?.langs, l?.accent);
+  }
+  const s = await online().fetchPersonName(n);
+  return s ? personNameOf(Array.isArray(s.n) ? s.n : [], s.l, s.a) : null;
 }
 
 /** 只查已打开的库（不含快照 / 在线）；返回 { nodes, found:Set<请求的整数编号> } */
@@ -873,4 +893,4 @@ function roadmap(targetIds, masteredIds, opts = {}) {
   return { available: true, gap, closure: seen.size, mastered: [...seen].filter((x) => mastered.has(x)).length };
 }
 
-module.exports = { status, search, searchAsync, node, nodeAsync, nodeLocal, getNodes, getNodesAsync, getNodesLocal, neighbors, neighborsAsync, skeletonAmong, contextAmong, worldAmong, edgesOf, edgesOfMany, imagesOf, imagesOfAsync, _limits: { MAX_ENDS, MAX_CACHED_NODE_FILES, MAX_REMOTE_ENDS, MAX_REMOTE_FILES, MAX_SYNC_EDGE_FILES }, candidates, roadmap, norm, _reset, openHandle, KIND_LABEL };
+module.exports = { status, search, searchAsync, node, nodeAsync, nodeLocal, getNodes, getNodesAsync, getNodesLocal, neighbors, neighborsAsync, skeletonAmong, contextAmong, worldAmong, edgesOf, edgesOfMany, imagesOf, imagesOfAsync, personNames, _limits: { MAX_ENDS, MAX_CACHED_NODE_FILES, MAX_REMOTE_ENDS, MAX_REMOTE_FILES, MAX_SYNC_EDGE_FILES }, candidates, roadmap, norm, _reset, openHandle, KIND_LABEL };

@@ -49,7 +49,8 @@ contextBridge.exposeInMainWorld("genuiImageAPI", {
   resolve: (input) => ipcRenderer.invoke("genui:imageResolve", input),
   toAsset: (input) => ipcRenderer.invoke("genui:imageToAsset", input),
   dataUrl: (src) => ipcRenderer.invoke("genui:imageDataUrl", src),
-  clearCache: () => ipcRenderer.invoke("genui:imageClearCache")
+  clearCache: () => ipcRenderer.invoke("genui:imageClearCache"),
+  persons: (items) => ipcRenderer.invoke("person:resolve", items)
 });
 
 // D392：发音（云端 TTS + 缓存 + 制卡固化）。永不下发 Key；音频以 nuitts:// 地址给出

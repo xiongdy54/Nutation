@@ -23,7 +23,11 @@ import { attachRipple, settle } from "../lib/press";
 import { IconChevronDown, IconClose } from "./icons";
 import OcclusionShapes from "./OcclusionShapes";
 // C-34b：字段编辑器抽到 editor/CardFields.tsx（制卡台与复习页/浏览器卡面共用同一套）——纯移动
-import { ClozeField, GrowField, MdField } from "./editor/CardFields";
+import { ClozeField, GrowField, MdField, MediaButtons } from "./editor/CardFields";
+import type { MarkdownEditorApi } from "./editor/MarkdownEditor";
+import { readMotionTiming, shiftMotionAllowed } from "../lib/railShift";
+import { PlainAnswerField } from "./editor/PlainAnswerField";
+import { wrapAnswer, type AnswerSpec } from "../lib/typedAnswer";
 import TagInput from "./TagInput";
 import { useT } from "../lib/i18n";
 // v48.63（D107）：标签功能总开关——手动表单标签行受其控制
@@ -31,16 +35,20 @@ import { useTagsEnabled } from "../lib/tagSettings";
 import type { TagVocabEntry } from "../lib/tags";
 import type { OcclusionRect, OcclusionShape } from "../lib/occlusion";
 
+/** 题型页签从左到右的次序：决定切换时的滑入方向 */
+const MODE_ORDER = ["qa", "typed", "cloze", "imageOcclusion"];
+
 /** D123 修订 4：本次运行内记住「上一张手动卡」的领域——同一份材料连续制卡时领域几乎不变（新表单自动沿用，可改） */
 let lastManualDomain: string[] = [];
 
 /** 手动制卡的提交载荷（原在 Reader.tsx，Task 4 随组件一并搬出） */
 export interface ManualCardPayload {
-  mode: "qa" | "reverse" | "cloze" | "imageOcclusion";
+  mode: "qa" | "typed" | "cloze" | "imageOcclusion";
   front: string;
   back: string;
   cloze?: string;
-  reversePair?: { bFront: string; bBack: string };
+  /** v49.254 / D427：输入题的核对方式（back 已是包装好的标准答案） */
+  answerSpec?: AnswerSpec;
   imageRegion?: { dataUrl: string; alt: string; shape: OcclusionShape; rect: OcclusionRect };
   /** v49.45（D216 方案 C③）：优先级退役——字段转可选（旧调用方仍可传；制卡台不再提供入口） */
   priority?: number;
@@ -79,8 +87,8 @@ export interface ManualFormHandle {
     v49.95（D261）：ghost / onGhostAccept 随幽灵机制退役。ref 句柄见 ManualFormHandle。 */
 export const ManualCardForm = forwardRef<ManualFormHandle, {
   /** D123 修订 3：题型由宿主控制（题型页签在制卡台标题行里）；不传＝内部自管 */
-  mode?: "qa" | "reverse" | "cloze" | "imageOcclusion";
-  onModeChange?: (m: "qa" | "reverse" | "cloze" | "imageOcclusion") => void;
+  mode?: "qa" | "typed" | "cloze" | "imageOcclusion";
+  onModeChange?: (m: "qa" | "typed" | "cloze" | "imageOcclusion") => void;
   /** D123 修订：「带入选区」——返回阅读区当前选区文字（无＝空） */
   onPickSelection?: () => string | null | undefined;
   /** D123 修订：「带入 AI 回答」——返回最近一条 AI 回答（无＝空） */
@@ -123,16 +131,17 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
   answerGenerating
 }, ref) {
   const T = useT();
-  const [modeInner, setModeInner] = useState<"qa" | "reverse" | "cloze" | "imageOcclusion">(imageRegion ? "imageOcclusion" : "qa");
+  const [modeInner, setModeInner] = useState<"qa" | "typed" | "cloze" | "imageOcclusion">(imageRegion ? "imageOcclusion" : "qa");
   const mode = modeProp ?? modeInner;
-  const setMode = (m: "qa" | "reverse" | "cloze" | "imageOcclusion") => {
+  const setMode = (m: "qa" | "typed" | "cloze" | "imageOcclusion") => {
     setModeInner(m);
     onModeChange?.(m);
   };
   const [front, setFront] = useState(imageRegion ? "" : quote);
   const [back, setBack] = useState("");
-  const [bFront, setBFront] = useState("");
-  const [bBack, setBBack] = useState("");
+  // D427：输入题的标准答案（纯文本，不经 Markdown 编辑器）
+  const [plainAnswer, setPlainAnswer] = useState("");
+  const [ignoreCase, setIgnoreCase] = useState(false);
   // v49.45（D216 方案 C③）：优先级滑杆退役，state 随之删除（payload.priority 可选，缺省落 DB 默认 50）
   const [saving, setSaving] = useState(false);
   // M5：与 AI 制卡同构的元数据字段（领域标签对齐 R17：≤2 个、首个为主）
@@ -164,6 +173,26 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
   // qa/reverse/图片挖空＝ProseMirror（Range 折叠到末尾）；填空自 v49.245 / D418 起同为 ProseMirror。
   const fieldsRef = useRef<HTMLDivElement | null>(null);
   const pendingFrontCaret = useRef(false);
+  // 媒体插入落点：最近聚焦的字段（默认正面；输入题答案是纯文本，恒插正面）
+  const frontEditorRef = useRef<MarkdownEditorApi | null>(null);
+  const backEditorRef = useRef<MarkdownEditorApi | null>(null);
+  const mediaSide = useRef<"front" | "back">("front");
+  const mediaTarget = () => (mode === "qa" && mediaSide.current === "back" ? backEditorRef.current : frontEditorRef.current);
+  // 切题型：按页签左右位置滑入，位移 / 时长 / 缓动与主页签切换同一组 Token，只动 transform
+  const prevMode = useRef(mode);
+  useLayoutEffect(() => {
+    const from = MODE_ORDER.indexOf(prevMode.current);
+    const to = MODE_ORDER.indexOf(mode);
+    prevMode.current = mode;
+    mediaSide.current = "front";
+    const el = fieldsRef.current;
+    if (!el || from === to || typeof el.animate !== "function" || !shiftMotionAllowed()) return;
+    const { duration, easing } = readMotionTiming(document.body, "--dur-view", "--ease-enter");
+    if (duration <= 0) return;
+    const shift = parseFloat(getComputedStyle(document.body).getPropertyValue("--shift-md")) || 8;
+    const anim = el.animate([{ transform: `translateX(${to > from ? shift : -shift}px)` }, { transform: "none" }], { duration, easing });
+    return () => anim.cancel();
+  }, [mode]);
   useLayoutEffect(() => {
     if (!pendingFrontCaret.current) return;
     pendingFrontCaret.current = false;
@@ -283,7 +312,7 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
             back: otherBack,
             source: title ? `《${title}》${author}` : T("来源未知"),
             score: f.score,
-            differs: answerDiffers(back, otherBack, bigramJaccard(back, otherBack))
+            differs: answerDiffers(mode === "typed" ? plainAnswer : back, otherBack, bigramJaccard(mode === "typed" ? plainAnswer : back, otherBack))
           });
         }
         if (list.length > 0) {
@@ -317,12 +346,9 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
     const newId = await onSave({
       mode,
       front: mode === "cloze" ? clozeText ?? "" : front,
-      back,
+      back: mode === "typed" ? wrapAnswer(plainAnswer) : back,
       cloze: clozeText,
-      reversePair:
-        mode === "reverse"
-          ? { bFront: bFront.trim() || back, bBack: bBack.trim() || front }
-          : undefined,
+      answerSpec: mode === "typed" ? { v: 1, kind: "text", ...(ignoreCase ? { ignoreCase: true } : {}) } : undefined,
       imageRegion: mode === "imageOcclusion" ? imageRegion : undefined,
       ...meta
     });
@@ -340,9 +366,11 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
   }
 
   const canSave =
-    mode === "imageOcclusion"
+    mode === "typed"
+      ? Boolean(front.trim()) && Boolean(plainAnswer.trim())
+      : mode === "imageOcclusion"
       ? Boolean(imageRegion) && Boolean(back.trim())
-      : mode === "qa" || mode === "reverse"
+      : mode === "qa"
         ? Boolean(front.trim()) && Boolean(back.trim())
         : parseCloze(toCloze(front)).ords.length > 0;
 
@@ -382,6 +410,21 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
         
     ) : null;
 
+  // D427：输入题的答案区（两种形态共用）
+  const typedFields = (
+    <div className="typed-fields" data-testid="typed-fields">
+      <div className="typed-answer-line">
+        <div className="wb-field">
+          <div className="wb-field-inner">
+            <PlainAnswerField value={plainAnswer} onChange={setPlainAnswer} label={T("要求输入的内容")} placeholder={T("要求输入的内容（逐字核对）")} />
+          </div>
+        </div>
+        {/* 点亮＝区分大小写；灰＝不区分 */}
+        <button type="button" className="typed-case" aria-pressed={!ignoreCase} aria-label={T("区分大小写")} title={ignoreCase ? T("当前：不区分大小写") : T("当前：区分大小写")} onClick={() => setIgnoreCase(!ignoreCase)}>Aa</button>
+      </div>
+    </div>
+  );
+
   // D123 修订（用户 2026-10-10，还原 制卡台-融合优化版-v3.html）：dock 形态只留「引用 · 题型 · 正面/背面框 ·
   // 页脚（更多 / 制卡）」，说明性长文案收进 title / placeholder；高级字段收进「更多」（hidden 不卸载，载荷不变）。
   if (variant === "dock") {
@@ -389,7 +432,7 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
     // v48.101（D146）：「带入 AI 回答」三态——①有既有回答＝带入；②无既有回答但正面非空且宿主给了
     // 生成链（问答/翻转；图片挖空的答案来自图内容，不接生成）＝触发生成并流式写回背面；③正面为空＝
     // 「暂无 AI 回答」空态提示（1.4s 自复）。
-    const canGenerate = (mode === "qa" || mode === "reverse") && !!front.trim() && !!onGenerateAnswer;
+    const canGenerate = mode === "qa" && !!front.trim() && !!onGenerateAnswer;
     const pickAns = onPickAnswer
       ? {
           label: T("带入 AI 回答"),
@@ -400,6 +443,15 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
           busy: answerGenerating
         }
       : undefined;
+    const mediaBar = (
+      <div className="wb-cloze-bar">
+        <MediaButtons
+          onImage={() => mediaTarget()?.pickImage()}
+          onAudio={() => mediaTarget()?.pickAudio()}
+          onPronounce={() => mediaTarget()?.insertPronounce()}
+        />
+      </div>
+    );
     return (
       <>
         <div
@@ -412,15 +464,17 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
             }
           }}
         >
-          {mode === "reverse" ? (
+          {mode === "typed" ? (
             <>
-              <GrowField pick={front.trim() ? undefined : pickSel}><MdField minRows={1} value={front} onChange={setFront} placeholder={T("问题（制卡后另生成一张：以它为答案）")} label={T("问题")} /></GrowField>
-              <GrowField pick={back.trim() ? undefined : pickAns}><MdField minRows={1} value={back} onChange={setBack} placeholder={T("答案（制卡后另生成一张：以它为问题）")} label={T("答案")} /></GrowField>
+              <GrowField pick={front.trim() ? undefined : pickSel} onFocus={() => { mediaSide.current = "front"; }}><MdField ref={frontEditorRef} minRows={1} value={front} onChange={setFront} placeholder={T("正面（问题）")} label={T("题面")} /></GrowField>
+              {typedFields}
+              {mediaBar}
             </>
           ) : mode === "qa" ? (
             <>
-              <GrowField pick={front.trim() ? undefined : pickSel}><MdField minRows={1} value={front} onChange={setFront} placeholder={T("正面（问题）")} label={T("题面")} /></GrowField>
-              <GrowField pick={back.trim() ? undefined : pickAns}><MdField minRows={1} value={back} onChange={setBack} placeholder={T("背面（答案）")} label={T("答案")} /></GrowField>
+              <GrowField pick={front.trim() ? undefined : pickSel} onFocus={() => { mediaSide.current = "front"; }}><MdField ref={frontEditorRef} minRows={1} value={front} onChange={setFront} placeholder={T("正面（问题）")} label={T("题面")} /></GrowField>
+              <GrowField pick={back.trim() ? undefined : pickAns} onFocus={() => { mediaSide.current = "back"; }}><MdField ref={backEditorRef} minRows={1} value={back} onChange={setBack} placeholder={T("背面（答案）")} label={T("答案")} /></GrowField>
+              {mediaBar}
             </>
           ) : mode === "cloze" ? (
             <ClozeField value={front} onChange={setFront} onPick={onPickSelection && !front.trim() ? { label: T("带入选区"), get: onPickSelection } : undefined} />
@@ -506,8 +560,8 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
           <button className={mode === "qa" ? "active" : ""} onClick={() => setMode("qa")}>
             {T("问答题")}
           </button>
-          <button className={mode === "reverse" ? "active" : ""} onClick={() => setMode("reverse")}>
-            {T("翻转问答")}
+          <button className={mode === "typed" ? "active" : ""} onClick={() => setMode("typed")}>
+            {T("输入题")}
           </button>
           <button className={mode === "cloze" ? "active" : ""} onClick={() => setMode("cloze")}>
             {T("填空题")}
@@ -517,25 +571,13 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
           </button>
         </div>
 
-        {mode === "reverse" ? (
+        {mode === "typed" ? (
           <>
-            <p className="form-hint">{T("翻转问答：一次性创建两张互为翻转的独立问答卡（B 面留空则自动正反互换），各自有独立的复习调度。")}</p>
             <div className="form-field">
-              <label>{T("A 面 · 题面（建议「领域前缀: 问题」）")}</label>
-              <MdField value={front} onChange={setFront} placeholder={T("例：统计: 中位数是什么？")} label={T("题面")} />
+              <label>{T("正面（问题，建议「领域前缀: 问题」）")}</label>
+              <MdField value={front} onChange={setFront} label={T("题面")} />
             </div>
-            <div className="form-field">
-              <label>{T("A 面 · 答案（目标 ≤15 字）")}</label>
-              <MdField value={back} onChange={setBack} placeholder={T("例：排序后位于中间位置的数")} label={T("答案")} />
-            </div>
-            <div className="form-field">
-              <label>{T("B 面 · 题面（留空则自动用 A 面答案反向提问）")}</label>
-              <MdField value={bFront} onChange={setBFront} placeholder={T("例：统计: 排序后位于中间位置的数叫什么？")} label={T("B 面 · 题面")} />
-            </div>
-            <div className="form-field">
-              <label>{T("B 面 · 答案（留空则自动用 A 面题面）")}</label>
-              <MdField value={bBack} onChange={setBBack} placeholder={T("例：中位数")} label={T("B 面 · 答案")} />
-            </div>
+            {typedFields}
           </>
         ) : mode === "qa" ? (
           <>

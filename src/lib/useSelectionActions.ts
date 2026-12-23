@@ -42,6 +42,7 @@ import type { DictPanelState } from "../components/DictPanel";
 import type { OcclusionEditorSubmit } from "../components/editor/OcclusionEditor";
 import type { ManualCardPayload } from "../components/ManualCardEditor";
 import { createManualCard } from "./manualCard";
+import type { AnswerSpec } from "./typedAnswer";
 import { normalizeTags } from "./tags";
 // v48.63（D107）：标签功能总开关
 import { useTagsEnabled } from "./tagSettings";
@@ -527,6 +528,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     clozeOrds?: number[];
     // v34（M12，§4.16）：同源组键——翻转对/同图卡由调用点显式给出；普通卡由 handleManualCard 预先推导
     siblingKey?: string | null;
+    /** D427：输入题的核对方式 */
+    answerSpec?: AnswerSpec | null;
   }): Promise<string> {
     // D121 §4.2：手动制卡自动写 {title, author}（作者有值才写）
     const sourceRef = buildSourceRef(null, A().labels.sourceTitle, A().labels.sourceAuthor);
@@ -547,7 +550,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       tags: p.tags ?? [],
       domain: p.domain ?? [],
       knowledgePointId: p.knowledgePointId || null,
-      siblingKey: p.siblingKey ?? null
+      siblingKey: p.siblingKey ?? null,
+      answerSpec: p.answerSpec ?? null
     };
     const created = await createManualCard({
       card,
@@ -615,23 +619,13 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       showToast(T("图片挖空卡已创建（复习正面遮挡所选区域）"));
       return imgId;
     }
-    if (p.mode === "reverse") {
-      // 翻转问答卡（D18）：互为翻转的两张独立 qa 卡，各自有独立 FSRS 调度状态
-      // v34（M12）：翻转对互为同源（结构性，与文本长度无关）——同日只放行一张
-      const flipKey = `act:flip-${crypto.randomUUID()}`;
-      const flipId = await createSingleCard({ front: p.front, back: p.back, cardType: "qa", siblingKey: flipKey, ...meta });
-      await createSingleCard({
-        front: p.reversePair?.bFront || p.back,
-        back: p.reversePair?.bBack || p.front,
-        cardType: "qa",
-        siblingKey: flipKey,
-        ...meta
-      });
+    if (p.mode === "typed") {
+      const typedId = await createSingleCard({ front: p.front, back: p.back, cardType: "typed", answerSpec: p.answerSpec, siblingKey: srcKey, ...meta });
       eventBus.emit("cards/changed");
       setManualOpen(false);
       setManualImage(null);
-      showToast(T("已创建 2 张互为翻转的独立卡片"));
-      return flipId;
+      showToast(T("卡片已创建，可在复习视图查看"));
+      return typedId;
     }
     if (p.mode === "cloze") {
       const cloze = p.cloze || "";
@@ -1197,7 +1191,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         question,
         (acc) => patchExploration(explId, { answer: acc }),
         (thinkChars) => patchExploration(explId, { thinking: thinkChars }),
-        { presentation: { kinds: [], catalog: false, images: [...images], imagesOn: !!images.enabled } }
+        { presentation: { kinds: [], catalog: false, images: [...images], imagesOn: !!images.enabled, persons: true } }
       );
       patchExploration(explId, { running: false, answer, startedAt: undefined, thinking: undefined });
     } catch (err) {
@@ -1438,9 +1432,9 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     const outLang = parse ? plainLangName((await import("./steProfiles")).steOutputLangName()) : undefined;
     try {
       const res = await decide(PRESENTATION_SPEC, { text: text.slice(0, 4000), fields: { question } }, { localOnly: true });
-      return { kinds: presentationKinds(res.answers, text, question, ste), catalog: true, images: [...images], imagesOn: !!images.enabled, parse, outLang };
+      return { kinds: presentationKinds(res.answers, text, question, ste), catalog: true, images: [...images], imagesOn: !!images.enabled, parse, outLang, persons: true };
     } catch {
-      return { kinds: [], catalog: true, images: [...images], imagesOn: !!images.enabled, parse, outLang };
+      return { kinds: [], catalog: true, images: [...images], imagesOn: !!images.enabled, parse, outLang, persons: true };
     }
   }
 
@@ -1856,6 +1850,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       front: v.front,
       back: v.back,
       cloze: v.cloze ?? null,
+      answerSpec: v.answerSpec ?? null,
       example: v.example,
       sourceRef: A().labels.sourceTitle ? { title: A().labels.sourceTitle } : { title: T("词典:{source}", { source: entry.source }) },
       prioritySuggestion: 50,

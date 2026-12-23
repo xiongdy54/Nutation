@@ -291,7 +291,7 @@ const genuiImage = createGenuiImage({
   version: app.getVersion(),
   fetch: (url, init) => net.fetch(url, init),
   getSettings: readSettings,
-  atlasResolve: input => require("./genuiImageCandidates").resolveImageNode(input),
+  atlasResolve: input => input.qid ? require("./personName").personImageNode(input.qid) : require("./genuiImageCandidates").resolveImageNode(input),
 });
 
 ipcMain.handle("genui:imageResolve", (_e, input) => genuiImage.resolve(input || {}));
@@ -1924,6 +1924,8 @@ ipcMain.handle("atlas:node", async (_e, id) => {
   return n ? { ...n, kp: dbModule.kpsByAtlasIds([n.id])[n.id] || null } : null;
 });
 ipcMain.handle("atlas:neighbors", (_e, id, opts) => require("./kgService").atlasNeighbors(String(id || ""), opts || {}));
+// D424：人物名牌的本名（本机全谱优先，本机没有此人时才查既有在线分片）
+ipcMain.handle("person:resolve", (_e, items) => require("./personName").createPersonNames().resolve(items));
 ipcMain.handle("atlas:candidates", (_e, text, opts) => require("./atlas").candidates(String(text || ""), opts || {}));
 // D369 / T6：配图候选只读本地 Atlas；question 只在本地参与名称匹配，不进入任何外部请求。
 ipcMain.handle("genui:imageCandidates", (_e, text, question) => {

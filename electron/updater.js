@@ -3,7 +3,7 @@
 // 单一更新器仍是 electron-updater：本模块只负责双源清单、线路选择、出站边界与两次确认；
 // 版本/平台/分批资格、差分、哈希、平台验签和安装继续由库裁决。渠道分流与惰性加载保持不变：
 // dev / Store / unconfigured / unsupported / M7_TEST_USERDATA 的自动与 IPC 联网路径一律零请求。
-const { app, ipcMain, net, session, shell } = require("electron");
+const { app, ipcMain, session, shell } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
@@ -157,7 +157,7 @@ function createController(src, enabled) {
   const guard = new OutboundGuard(updaterSession).install();
   controller.guard = guard;
   controller.network = new UpdateNetwork({
-    fetchImpl: (url, init) => net.fetch(url, { ...init, session: updaterSession })
+    fetchImpl: (url, init) => updaterSession.fetch(url, init)
   });
   return controller;
 }

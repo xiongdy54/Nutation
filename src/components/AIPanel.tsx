@@ -14,7 +14,7 @@ import { isImeComposing } from "../lib/ime";
 import ReadMarkdown from "./editor/ReadMarkdown";
 import { GenUIPanelSurface } from "./genui/GenUIContext";
 import CardSuggestions from "./genui/CardSuggestions";
-import { normalizeAiFlowDirection, normalizeComponentFences, placeImages, type ImageGrounding } from "../lib/genui/spec";
+import { normalizeAiFlowDirection, normalizeComponentFences, placeImages, placePersons, answerPersons, type PersonItem, type ImageGrounding } from "../lib/genui/spec";
 import { parseFollowUps, type CardDraft, type CardGenMode, type FollowUpGroup, type OcclusionRegion } from "../lib/cards";
 import { isLikelySameText, parseSteMarkers, stripSteMarkers, type ExplainModePref } from "../lib/explainRouter";
 import Dropdown from "./Dropdown";
@@ -151,12 +151,13 @@ export function answerPlainText(el: HTMLElement | null, fallback: string): strin
 
 /** v49.163 / D333：AI 输出块——回答正文 + 底部动作条（左：一键复制；右：宿主给的制卡动作）。
     三处 AI 输出（解释页主回答 / 自由追问线程 / 知识点解释）共用，按钮排布与样式同一规范。 */
-export function AnswerBlock({ answer, ground, groundSource, imageCandidates, done, action }: ImageGrounding & { answer: string; ground: (string | null | undefined)[]; done: boolean; action?: ReactNode }) {
+export function AnswerBlock({ answer, ground, groundSource, imageCandidates, shownPersons, done, action }: ImageGrounding & { answer: string; /** D424：前面的回答已出过名牌的人 */ shownPersons?: PersonItem[]; ground: (string | null | undefined)[]; done: boolean; action?: ReactNode }) {
   const T = useT();
   const ref = useRef<HTMLDivElement | null>(null);
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const rendered = placeImages(normalizeAiFlowDirection(normalizeComponentFences(stripSteMarkers(answer))));
+  const ste = answer.startsWith("<!--ste:");
+  const rendered = placeImages(placePersons(normalizeAiFlowDirection(normalizeComponentFences(stripSteMarkers(answer))), { groundSource, shown: shownPersons, keepPlace: ste }));
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
   const copy = async () => {
     const ok = await copyText(answerPlainText(ref.current, stripSteMarkers(answer).trim()));
@@ -170,7 +171,7 @@ export function AnswerBlock({ answer, ground, groundSource, imageCandidates, don
       <div className="ai-answer" ref={ref}>
         {/* v48.74（D118 §3①）：渲染前剥离 <!--ste:…--> 机器标记——react-markdown@10 会把未挂 rehype-raw 的
             HTML 注释以转义文本渲染出来；answer 数据层原样保留（parseSteMarkers / 相似性判定不受影响） */}
-        <GenUIPanelSurface ground={ground} groundSource={groundSource} imageCandidates={imageCandidates}>
+        <GenUIPanelSurface ground={ground} groundSource={groundSource} imageCandidates={imageCandidates} checkedOnly={ste}>
           <ReadMarkdown text={rendered} />
         </GenUIPanelSurface>
       </div>
@@ -188,12 +189,12 @@ export function AnswerBlock({ answer, ground, groundSource, imageCandidates, don
 }
 
 /** AI 解释页：自由追问线程（每条回复悬停出现「制卡」＝以该回复为材料走 AI 制卡） */
-export function ExplainThread({ items, onMake }: { items: AskThreadItem[]; onMake: (answer: string) => void }) {
+export function ExplainThread({ items, main, onMake }: { items: AskThreadItem[]; /** 主解释：其中已出名牌的人在追问里不再重复 */ main?: { answer?: string; groundSource?: string } | null; onMake: (answer: string) => void }) {
   const T = useT();
   if (items.length === 0) return null;
   return (
     <div className="wb-thread" data-testid="wb-thread">
-      {items.map((it) => (
+      {items.map((it, n) => (
         <div key={it.id} className="wb-turn">
           <div className="wb-q">{it.q}</div>
           {it.running && !it.answer && <AIStatus startedAt={it.startedAt} thinking={it.thinking} />}
@@ -204,6 +205,7 @@ export function ExplainThread({ items, onMake }: { items: AskThreadItem[]; onMak
                 answer={it.answer}
                 ground={[it.src, it.q, it.answer]}
                 groundSource={it.groundSource ?? it.q}
+                shownPersons={[...answerPersons(main?.answer, main?.groundSource), ...items.slice(0, n).flatMap((x) => answerPersons(x.answer, x.groundSource ?? x.q))]}
                 imageCandidates={it.imageCandidates}
                 done={!it.running}
                 action={
@@ -502,7 +504,6 @@ export default function AIPanel({
   onAccept,
   onAcceptOcclusion,
   onEdit,
-  onSplitReverse,
   onRejectAll,
   onExplain,
   onMakeCards,
@@ -535,9 +536,9 @@ export default function AIPanel({
     searched?: boolean;
     error?: string;
     mode?: CardGenMode;
-    /** v49.241 / D414：朗读台「词典四卡」本地模板候选（无材料类型路由 / 重跑；预览不跑 lint） */
+    /** v49.241 / D414：朗读台「词典卡片」本地模板候选（无材料类型路由 / 重跑；预览不跑 lint） */
     localVocab?: boolean;
-    /** v49.250 / D423：本地候选的来源说明（缺省＝词典四卡） */
+    /** v49.250 / D423：本地候选的来源说明（缺省＝词典卡片） */
     localTitle?: string;
     routeLabel?: string;
     routeForm?: string;
@@ -563,7 +564,6 @@ export default function AIPanel({
   onAccept: (draft: CardDraft, draftIndex: number, edited?: Partial<CardDraft>) => Promise<void>;
   onAcceptOcclusion: (draft: CardDraft, draftIndex: number) => Promise<void>;
   onEdit: (draftIndex: number, patch: Partial<CardDraft>) => void;
-  onSplitReverse: (draftIndex: number) => void;
   onRejectAll: () => void;
   onExplain: (question: string | null) => void;
   onMakeCards: () => void;
@@ -690,10 +690,10 @@ export default function AIPanel({
           </>
         )}
 
-        {/* M1.2：材料类型路由展示 + 手动覆盖；D414 词典四卡为本地模板候选（无下拉 / 重跑，仅来源说明） */}
+        {/* M1.2：材料类型路由展示 + 手动覆盖；D414 词典卡片为本地模板候选（无下拉 / 重跑，仅来源说明） */}
         {panel.kind === "cards" && panel.localVocab && (
           <div className="ai-route-row" data-testid="ai-route-row">
-            <span className="ai-route-meta mono">{panel.localTitle ?? T("词典四卡 · 本地生成（无需 AI）")}</span>
+            <span className="ai-route-meta mono">{panel.localTitle ?? T("词典卡片 · 本地生成（无需 AI）")}</span>
           </div>
         )}
         {panel.kind === "cards" && !panel.localVocab && (
@@ -769,7 +769,7 @@ export default function AIPanel({
             onAccept={onAccept}
             onAcceptOcclusion={onAcceptOcclusion}
             onEdit={onEdit}
-            onSplitReverse={onSplitReverse}
+            allowTypeSwitch
             onRejectAll={onRejectAll}
             onSearchBackground={onSearchBackground}
           />

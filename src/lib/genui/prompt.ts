@@ -8,7 +8,7 @@
 import type { ImageCandidate, UIKind } from "./spec";
 
 /** 可注入的呈现方式：nui 组件 + mermaid 流程图 */
-export type PresentationKind = Exclude<UIKind, "speech"> | "flow";
+export type PresentationKind = Exclude<UIKind, "speech" | "person"> | "flow";
 
 /** 判断层给解释请求的呈现计划：本地选中的组件（给完整示例）+ 是否附目录 */
 export interface PresentationPlan {
@@ -21,6 +21,8 @@ export interface PresentationPlan {
   parse?: boolean;
   /** 拆解说明所用的语言（如「简体中文」） */
   outLang?: string;
+  /** v49.251 / D424：附「人物名牌」段（由模型判断材料里有没有人物） */
+  persons?: boolean;
 }
 
 // D300：示范一律用〈占位〉而非真实词条。根因（实机）：示范曾写真实内容（如术语示范「边际效用」），
@@ -64,7 +66,7 @@ const WHEN: Record<PresentationKind, string> = {
   flow: "在讲因果链、机制或状态转换时，画一张 mermaid 流程图（节点≤12，节点文字≤10字）；必须用 flowchart TD 从上到下排列，不要用 LR 横向排列——AI 解释面板横向空间有限，横向会把文字压得看不清",
   parse: "选中的是外语句子时，拆出值得学的词语、搭配与句型，逐项说明",
   html: "只有静态组件都表达不了的交互演示才用 html；必须自包含、不引用任何外部资源",
-  image: "根据上下文能判断出材料讲的主题、或其中某个关键内容是一个**确定的具体对象**（人物、地点、建筑、作品、物种、化学物质、天体、器物、事件等）时，就给它配图——不要求原文用的是全名或无歧义的写法，由你结合上下文确定它到底指什么"
+  image: "根据上下文能判断出材料讲的主题、或其中某个关键内容是一个**确定的具体对象**（地点、建筑、作品、物种、化学物质、天体、器物、事件等）时，就给它配图——不要求原文用的是全名或无歧义的写法，由你结合上下文确定它到底指什么"
 };
 
 /** 目录顺序：学术阅读里最常命中的在前（术语 / 例子 / 类比 / 量级），html 不进目录（只作兜底，不主动引导） */
@@ -92,7 +94,23 @@ export interface AppendixOptions {
   /** v49.250 / D423：追加「语句拆解」必出段（普通解释；简明解读忽略） */
   parse?: boolean;
   outLang?: string;
+  /** v49.251 / D424：追加「人物名牌」段（独立于目录，不占组件名额） */
+  persons?: boolean;
 }
+
+// v49.251 / D424：人物名牌段。本名写法由软件从本地知识全谱取，模型只负责指认；native / lang 仅供互证与兜底
+const PERSON_EXAMPLE = '{"type":"person","items":[{"said":"〈原文里的写法〉","name":"〈通行中文全名〉","alias":"〈英文全名〉","native":"〈母语写法〉","lang":"〈母语的语言码，如 de〉"}]}';
+const personSection = (ste: boolean) => [
+  "",
+  "【人物名牌（不计入上面的组件数量）】",
+  "材料或问题在谈某位真实人物时，输出一个人物名牌，软件会显示他的本名、发音和肖像。没有这样的人物就不输出。",
+  ste ? `block 写成：${PERSON_EXAMPLE}` : `放在「直答」之后，格式与其他组件相同：\n\`\`\`nui\n${PERSON_EXAMPLE}\n\`\`\``,
+  "- said 逐字照抄选中文本或问题里的人名；「老师」「他」「这位哲学家」等称呼不是人名，不算。name 与 alias 写这个人的完整名称，由你结合上下文判断是谁。",
+  "- native 写他母语里的通行名字（德国人写德文，俄国人写俄文字母，日本人写日文汉字）；lang 写该语言的代码。没把握就省略这两项。",
+  "- 全部人物写在同一个组件里，至多 4 人，只选与解释最相关的。",
+  "- 以下情况不输出：人名只作术语的一部分（如牛顿力学、图灵机）；只出现在引文出处、参考文献或致谢里；虚构或神话人物；普通私人；只有姓氏而上下文判断不出是谁。",
+  "- 不要写 Q 号、网址、国籍或生卒年。正文照常用原文的译名，不必再括注本名或读音。"
+];
 
 // v49.250 / D423：语句拆解段（独立于可选组件目录，不占「至多 4 个」名额）
 const PARSE_SECTION = [
@@ -122,13 +140,15 @@ export const STE_BLOCKED_KINDS: ReadonlySet<PresentationKind> = new Set<Presenta
 
 export function presentationAppendix(kinds: PresentationKind[], opts: AppendixOptions | boolean = false): string {
   const o: AppendixOptions = typeof opts === "boolean" ? { catalog: opts } : opts;
-  const images = o.images?.slice(0, 5) ?? [];
+  // D424：人物归名牌，不再作为配图候选
+  const images = (o.images ?? []).filter((i) => i.kind !== "person").slice(0, 5);
   const withParse = !!o.parse && !o.ste;
   const allowed = (k: PresentationKind) => Object.prototype.hasOwnProperty.call(EXAMPLES, k) && k !== "parse" && !(withParse && k === "breakdown") && !(o.ste && STE_BLOCKED_KINDS.has(k)) && !(o.exclude ?? []).includes(k);
+  const withPersons = !!o.persons;
   const uniq = [...new Set(kinds)].filter((k) => k !== "image" && allowed(k));
   const withImages = allowed("image") && (images.length > 0 || !!o.imagesOn);
   const list = [...uniq, ...CATALOG_ORDER.filter((k) => k === "image" ? withImages : o.catalog && !uniq.includes(k) && allowed(k))];
-  if (!list.length && !withParse) return "";
+  if (!list.length && !withParse && !withPersons) return "";
   const out: string[] = o.ste
     ? [
         "",
@@ -157,10 +177,10 @@ export function presentationAppendix(kinds: PresentationKind[], opts: AppendixOp
   list.forEach((k, i) => out.push(entry(k, i + 1)));
   if (withImages) {
     out.push(
-      "- 先结合选区、上下文和用户问题判断这里指的到底是哪一个对象（例如材料只写「康德」或「Kant」，但讲的是哲学，就是伊曼努尔·康德）。原文可以只写简称、姓氏、片段或别称。",
-      "- subject 写该对象的**完整标准名称**（百科词条名，如「伊曼努尔·康德」），不要照抄原文的简称；alias 写它的另一语言完整名称（如「Immanuel Kant」）。",
-      "- kind 只能是：person 人物、place 地点、building 建筑、artifact 器物、flag 旗帜徽章、work 作品、document 文献、event 事件、taxon 物种、chemical 化学物质、astronomy 天体、anatomy 解剖结构、structure 分子/晶体结构、object 其他具体事物。",
-      "- 材料里有多个确定的核心对象时（例如同时提到康德和柏拉图），分别为它们各配一张，每张一个独立代码块，几张连续放在一起（软件会把它们并排成一组）。同一对象只配一次，至多 4 张。不要给图片地址、链接或 Q 号。软件会自行解析和取图。",
+      "- 先结合选区、上下文和用户问题判断这里指的到底是哪一个对象（例如材料只写「圣母院」，但讲的是巴黎的哥特建筑，就是巴黎圣母院）。原文可以只写简称、片段或别称。人物不配图，由人物名牌显示。",
+      "- subject 写该对象的**完整标准名称**（百科词条名，如「巴黎圣母院」），不要照抄原文的简称；alias 写它的另一语言完整名称（如「Notre-Dame de Paris」）。",
+      "- kind 只能是：place 地点、building 建筑、artifact 器物、flag 旗帜徽章、work 作品、document 文献、event 事件、taxon 物种、chemical 化学物质、astronomy 天体、anatomy 解剖结构、structure 分子/晶体结构、object 其他具体事物。",
+      "- 材料里有多个确定的核心对象时（例如同时提到万神殿和斗兽场），分别为它们各配一张，每张一个独立代码块，几张连续放在一起（软件会把它们并排成一组）。同一对象只配一次，至多 4 张。不要给图片地址、链接或 Q 号。软件会自行解析和取图。",
       "- 抽象概念、泛类上位词、结合上下文仍判断不出指哪一个的对象、虚构人物、临床病变或血腥图，以及材料中已有插图的同一对象，都不要配图。",
       ...(images.length ? ["本地图库在材料里识别到的对象（仅供参考，不限于此；按上下文确定所指后再写完整名称）："] : [])
     );
@@ -169,6 +189,7 @@ export function presentationAppendix(kinds: PresentationKind[], opts: AppendixOp
       out.push(`- ${JSON.stringify(name)}（类别 ${kind}；${sources.join("、") || "无本地图源记录"}）`);
     }
   }
+  if (withPersons) out.push(...personSection(!!o.ste));
   if (withParse) {
     out.push(...PARSE_SECTION);
     if (o.outLang) out.push(`- 本次回答的正文、标题与组件说明一律用${o.outLang}书写；只有引用的外语原文保持原样，说明文字不要跟随原文的字形。`);

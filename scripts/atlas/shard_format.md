@@ -21,6 +21,7 @@ node/<i>.json.gz     i = 0..len(nodeStarts)-1
 edge/<i>.json.gz     i = 0..len(edgeStarts)-1
 name/<sha1(norm)[:P]>.json.gz     P = namePrefix lowercase hex chars -> 16^P files (4096 for P=3)
 img/<i>.json.gz      optional (D369), i = 0..len(imgStarts)-1
+pname/<i>.json.gz    optional (D424), i = 0..len(pnameStarts)-1
 ```
 
 ### node/<i> and edge/<i> (size-packed)
@@ -68,6 +69,18 @@ are retained in SQLite. `counts.img` counts node IDs and `counts.imgFiles` count
 shard files. Both counts and `imgStarts` are omitted for Atlases without image
 tables. Format 1 omits image shards.
 
+### pname/<i>
+
+Optional native names of people, size-packed with its own `manifest.pnameStarts`.
+
+```json
+{"7186":{"n":[["Marie Curie","fr","native"],["Maria Skłodowska","pl","birth"]],"l":"pl:m,fr:u"}}
+```
+
+`n`: `[text, lang, role(, kana)]`, main name first, role `native` / `birth` / `other`. `l`: the person's languages, `m` mother
+tongue, `u` used, `c` country. `a`: TTS accent id (omitted when unknown). `n` is absent when no native form is certain.
+`counts.pname`, `counts.pnameFiles` and `pnameStarts` are omitted for Atlases without the `person_name` table.
+
 ### manifest.json (format 2)
 
 ```json
@@ -76,7 +89,7 @@ tables. Format 1 omits image shards.
  "nodeStarts":[1,2471,…], "edgeStarts":[1,18,…]}
 ```
 
-- `version` = source `meta.built_at`, with `-img-<meta.images_built_at>` appended for merged image Atlases. A changed version invalidates the client cache.
+- `version` = source `meta.built_at`, with `-img-<meta.images_built_at>` appended for merged image Atlases and `-names-<meta.names_built_at>` for Atlases with person names. A changed version invalidates the client cache.
 - `schema` = source `meta.schema` (`1` = no `t` in name entries / no `def_*` in nodes; `2` = D318 sense data).
 - No per-file sha256 map by default (`--checksums` adds `"files": {"node/0.json.gz": "<sha256>", …}`).
 - `counts.edge` for `--limit-ids` runs counts edges with `src < N` only.

@@ -231,7 +231,7 @@ const COUNT_ONLY = {
   "批量操作语义由参数 op 决定（T7 埋点细分）": ["cards:batch"],
   "卡片辨析链接（并入 card.edited 预留）": ["card-links:add", "card-links:update", "card-links:listForCard"],
   "媒体资产写入（非学习行为）": ["assets:saveImage", "assets:saveAudio", "assets:fetchRemote", "dict:fetchAudio"],
-  "在线配图及图片缓存（非学习行为）": ["genui:imageCandidates", "genui:imageResolve", "genui:imageToAsset", "genui:imageDataUrl", "genui:imageClearCache"],
+  "在线配图及图片缓存（非学习行为）": ["genui:imageCandidates", "genui:imageResolve", "genui:imageToAsset", "genui:imageDataUrl", "genui:imageClearCache", "person:resolve"],
   "发音与朗读（v49.220 / D392：联网合成与本地音频缓存，不构成学习行为）": [
     "tts:getConfig", "tts:setConfig", "tts:synthesize", "tts:pin", "tts:replaceAsset", "tts:test", "tts:discover", "tts:listModels", "tts:listVoices", "tts:clearCache", "tts:stats",
   ],

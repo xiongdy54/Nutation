@@ -10,6 +10,61 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.19",
+    date: "2026-12-23",
+    items: [
+      {
+        kind: "new",
+        text: {
+          zh: "制卡台新增「输入题」，取代原来的「翻转问答」：正面写问题，背面写要求输入的内容。复习时会自动出现输入框，输入后按回车核对，软件会标出差异并给出评分建议，再按一次回车采纳建议，也可以按 1–4 自己改判。以前做过的翻转卡照常复习。词典与外语查词新增「看释义输入」「听发音输入」「原句输入」三种候选卡，与原有四种共七种，语句拆解的搭配也多一张输入题；AI 制卡在内容需要逐字准确，或你在设置里勾选了「需要练习拼写的语言」时，也会生成输入题，候选草稿可在问答题和输入题之间切换。词典入口统一改称「词典卡片」。",
+          en: "The card workbench now offers typed-answer cards in place of reversed Q&A: write the question on the front and the required answer on the back. During review an input box appears automatically; type your answer and press Enter to check it, and the app highlights differences and suggests a rating that you accept with Enter or override with 1–4. Cards made earlier as reversed Q&A keep working as before. Dictionary and foreign-language lookup also adds three typed-answer forms — type from the definition, type what you hear, and fill the blank in the original sentence — for seven candidate forms in total, and sentence analysis adds a typed-answer card for collocations. AI card creation produces typed-answer cards when accuracy matters word for word or when you select languages to practice spelling for in Settings, and drafts can switch between Q&A and typed answers. Dictionary entries are now labelled Dictionary cards."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "AI 解释新增「人物名牌」。选中文本或追问谈到真实人物时，解释会显示人物的母语本名与发音，并补充通行译名、原文写法，以及有用的英语名、出生名或其他常用名；有肖像时会一并展示，也可以放大查看原图。本名优先采用知识全谱中收录的写法；未收录时，才使用 AI 给出的写法并明确标注。正文仍保留原文中的译名与人名，不改写引文。",
+          en: "AI explanations now include person nameplates. When selected text or a follow-up asks about real people, the explanation shows each person's native-language name and pronunciation, along with the common translated name, how it was written in the source, and useful English, birth or other familiar names. When a portrait is available, it appears too and can be opened at full size. Native names use spellings from the knowledge atlas first; only when the atlas has no spelling does the app use one supplied by AI, and it labels that spelling as unverified. The explanation keeps the translated name and wording used in the source and does not rewrite quotations."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "设置 → 发音与朗读新增「各语言的模型与音色」。可以为不同语言分别选择语音服务、模型和音色，朗读或试听该语言时自动使用；未添加的语言继续使用默认服务，模型与音色留空时沿用该服务自己的设置。每条规则都可以单独测试或移除，系统语音也可指定该语言使用的语音。",
+          en: "Settings → Pronunciation & speech now includes “Model and voice per language.” You can choose a speech service, model, and voice for different languages, and they apply automatically when reading or previewing that language. Languages you don’t add keep using the default service, and blank model or voice fields use that service’s own settings. Each rule can be tested or removed independently, and system speech can target a specific voice for that language."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "人物信息的呈现也做了整理：发音尽量遵循人物本来使用的语言与口音；同一回答及后续追问中，同一人只出现一个名牌；名牌肖像与其他配图重复时不会显示两次。缺少本名、语音或肖像时只展示已有内容；简明解读中不展示未经核对的写法，离线时仍可使用已收录的数据。",
+          en: "Person details are also presented more cleanly: pronunciation follows the person's own language and accent whenever possible, each person gets only one nameplate across an explanation and its follow-ups, and a portrait is not shown twice when it also appears as another illustration. If a native name, voice or portrait is unavailable, only the details that are available are shown. Brief explanations omit unverified spellings, and locally stored data remains available offline."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复升级到 v0.0.18 后，检查更新总是提示「网络连接失败或更新服务暂不可用」的问题。现在 GitHub 与 CNB 的更新检查都能正常完成；其中一个来源暂时不可用时，另一个来源仍可独立完成检查。",
+          en: "Fixed update checks always reporting a network failure after upgrading to v0.0.18. Checks now complete normally for both GitHub and CNB, and either source can still check for updates independently when the other is unavailable."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "制卡台的手动制卡更顺手：问答题和输入题现在也能像填空题一样，直接插入图片、音频，或把选中的文字变成发音按钮；切换题型时内容会按页签方向轻微滑入，输入框在雨林皮肤下统一为圆角描边样式（浅色和深色都适用），输入题的「Aa」按钮与答案框对齐，填空题的工具行在窄窗口中自动换行。空字段的占位提示也正常显示。",
+          en: "Manual card creation in the workbench is smoother: Q&A and typed-answer cards can now insert images and audio, or turn selected text into a pronunciation button, just like cloze cards; switching card types slides the content slightly in the direction of the tabs, inputs use matching rounded outlines in the Rainforest skin in both light and dark modes, the typed-answer “Aa” button lines up with the answer box, and the cloze toolbar wraps cleanly in narrow windows. Placeholder hints in empty fields now display properly."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复在制卡台选择要插入的图片或音频文件后，文件没有出现在题面、答案或填空文本中的问题。",
+          en: "Fixed choosing an image or audio file to insert in the card workbench not adding the file to the question, answer, or cloze text."
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.18",
     date: "2026-12-22",
     items: [

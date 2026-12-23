@@ -133,6 +133,33 @@ function defaultWait(ms, signal) {
   });
 }
 
+/** 语言标签 → 按语言配置的键（与渲染层 accents.ts 的 baseLangOf 同口径） */
+function ruleLangOf(tag) {
+  const b = String(tag || "").toLowerCase().split(/[-_]/)[0];
+  return { no: "nb", nn: "nb", iw: "he", yue: "zh", cmn: "zh" }[b] || b;
+}
+
+/** 单条「按语言」规则：服务必填；模型 / 音色留空＝沿用该服务自己的设置 */
+function normalizeLangRule(v) {
+  if (!v || typeof v !== "object" || !core.PROVIDERS.includes(v.provider)) return null;
+  return { provider: v.provider, model: taskSetting(v.model), voice: taskSetting(v.voice) };
+}
+
+function readLangRules(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [lang, v] of Object.entries(raw)) {
+    const rule = /^[a-z]{2,3}$/.test(lang) ? normalizeLangRule(v) : null;
+    if (rule) out[lang] = rule;
+  }
+  return out;
+}
+
+/** 从音色名（en-GB-SoniaNeural、cmn-CN-Chirp3-…）取地区；取不到返回空 */
+function localeOfVoice(name) {
+  return (/^([a-z]{2,3}-(?:[A-Z][a-z]{3}-)?[A-Z]{2})-/.exec(name) || [])[1] || "";
+}
+
 /**
  * @param {{
  *   userData: string,
@@ -322,6 +349,7 @@ function createTtsService({ userData, fetch, vault, aiPresetKey = async () => ""
     return {
       provider: core.PROVIDERS.includes(taskProvider) ? taskProvider : "system",
       gender: raw.gender === "male" ? "male" : "female",
+      byLang: readLangRules(raw.byLang),
       cacheLimitMB: Number.isFinite(limit) && limit >= 50 && limit <= 4000 ? limit : DEFAULT_CACHE_MB,
       local: {
         baseUrl: core.normalizeLocalBaseUrl(str(lo.baseUrl, core.DEFAULTS.local.baseUrl)),
@@ -473,6 +501,7 @@ function createTtsService({ userData, fetch, vault, aiPresetKey = async () => ""
     return {
       provider: cfg.provider,
       gender: cfg.gender,
+      byLang: cfg.byLang,
       cacheLimitMB: cfg.cacheLimitMB,
       encryptionStrength: strength,
       geminiModels: core.GEMINI_MODELS,
@@ -687,6 +716,12 @@ function createTtsService({ userData, fetch, vault, aiPresetKey = async () => ""
     const cfg = readConfig();
     if (core.PROVIDERS.includes(p.provider)) cfg.provider = p.provider;
     if (p.gender === "male" || p.gender === "female") cfg.gender = p.gender;
+    if (p.byLang && typeof p.byLang === "object" && !Array.isArray(p.byLang)) {
+      // 逐语言合并；值为 null＝删除该语言的单独配置
+      const removed = Object.keys(p.byLang).filter((lang) => p.byLang[lang] === null);
+      cfg.byLang = { ...cfg.byLang, ...readLangRules(p.byLang) };
+      for (const lang of removed) delete cfg.byLang[lang];
+    }
     if (p.cacheLimitMB !== undefined) {
       const n = Math.round(Number(p.cacheLimitMB));
       if (Number.isFinite(n) && n >= 50 && n <= 4000) cfg.cacheLimitMB = n;
@@ -1508,9 +1543,9 @@ function createTtsService({ userData, fetch, vault, aiPresetKey = async () => ""
 
   async function runGemini(cfg, key, req) {
     const model = cfg.gemini.model;
-    const fallback = core.GEMINI_FALLBACK_VOICE[req.gender];
+    const fallback = cfg.gemini.voice || core.GEMINI_FALLBACK_VOICE[req.gender];
     let voice = null;
-    if (!core.geminiIsLegacy(model)) {
+    if (!cfg.gemini.voice && !core.geminiIsLegacy(model)) {
       voice = await cachedVoice(`g|${req.locale}|${req.voiceSearch}|${req.gender}`, async () => core.pickGeminiVoice(await http(core.geminiVoicesUrl(req), { headers: { "x-goog-api-key": key } }, "json"), req));
     }
     const attempt = async (v, matched) => {
@@ -1531,6 +1566,11 @@ function createTtsService({ userData, fetch, vault, aiPresetKey = async () => ""
 
   async function runAzure(cfg, key, req) {
     const region = cfg.azure.region;
+    if (cfg.azure.voice) {
+      const voice = cfg.azure.voice;
+      const { url, init } = core.buildAzureRequest({ key, region, voice, voiceLocale: localeOfVoice(voice), req });
+      return { bytes: await http(url, init, "bytes"), voice, accentMode: req.steer ? "none" : "voice" };
+    }
     const list = await cachedVoice(`a|${region}`, () => http(core.azureVoicesUrl(region), { headers: { "Ocp-Apim-Subscription-Key": key } }, "json"));
     const ranked = core.rankAzureVoices(list || [], req);
     if (!ranked.length) throw Object.assign(new Error("该服务没有这种语言 / 口音的音色"), { code: "unsupported" });
@@ -1595,7 +1635,9 @@ function createTtsService({ userData, fetch, vault, aiPresetKey = async () => ""
   }
 
   async function runGoogle(cfg, key, req) {
-    const voices = await cachedVoice(`go|${req.providerLocale.google || req.locale}|${req.gender}`, async () => core.rankGoogleVoices(await http(core.googleVoicesUrl(key, req), {}, "json"), req));
+    const own = cfg.google.voice || "";
+    if (own) req = { ...req, providerLocale: { ...req.providerLocale, google: localeOfVoice(own) || req.providerLocale.google } };
+    const voices = own ? [{ name: own }] : await cachedVoice(`go|${req.providerLocale.google || req.locale}|${req.gender}`, async () => core.rankGoogleVoices(await http(core.googleVoicesUrl(key, req), {}, "json"), req));
     const name = voices && voices[0] ? voices[0].name : "";
     const { url, init } = core.buildGoogleRequest({ key, voice: name, req });
     const json = await http(url, init, "json");
@@ -1698,9 +1740,10 @@ function createTtsService({ userData, fetch, vault, aiPresetKey = async () => ""
         tokenDigest: token ? core.sha256(JSON.stringify(["tts-token", token])) : ""
       };
     }
-    if (provider === "gemini") return { model: cfg.gemini.model };
+    if (provider === "gemini") return { model: cfg.gemini.model, voice: cfg.gemini.voice };
     if (provider === "openai") return { model: cfg.openai.model, voice: cfg.openai.voice, baseUrl: cfg.openai.baseUrl };
-    if (provider === "azure") return { baseUrl: cfg.azure.region };
+    if (provider === "azure") return { baseUrl: cfg.azure.region, voice: cfg.azure.voice };
+    if (provider === "google") return { voice: cfg.google.voice };
     if (provider === "elevenlabs") return { model: cfg.elevenlabs.model, voice: cfg.elevenlabs.voice };
     if (provider === "volc") return { model: cfg.volc.model, voice: cfg.volc.voice };
     if (provider === "qwen") return { model: cfg.qwen.model, voice: cfg.qwen.voice, baseUrl: `${cfg.qwen.workspaceId}|${cfg.qwen.region}` };
@@ -1714,11 +1757,16 @@ function createTtsService({ userData, fetch, vault, aiPresetKey = async () => ""
    * 返回 { ok:true, src, provider, voice, accentMode, cached } | { ok:false, code, message }
    */
   async function synthesize(input, opts = {}) {
-    const cfg = readConfig();
+    let cfg = readConfig();
     const req = core.normalizeRequest({ ...(input || {}), gender: cfg.gender });
     if (!req) return { ok: false, code: "request", message: "朗读内容为空或语言无效" };
-    const provider = opts.provider && core.PROVIDERS.includes(opts.provider) ? opts.provider : cfg.provider;
-    if (provider === "system") return { ok: false, code: "system", message: "" };
+    // 按语言配置：该语言有单独规则时用它的服务 / 模型 / 音色；测试指定服务（opts.provider）不受影响
+    const rule = opts.provider ? null : cfg.byLang[ruleLangOf(req.locale)] || null;
+    const provider = opts.provider && core.PROVIDERS.includes(opts.provider) ? opts.provider : rule ? rule.provider : cfg.provider;
+    if (provider === "system") return { ok: false, code: "system", message: "", ...(rule && rule.voice ? { voice: rule.voice } : {}) };
+    if (rule) {
+      cfg = { ...cfg, [provider]: { ...cfg[provider], ...(rule.model ? { model: rule.model } : {}), ...(rule.voice ? { voice: rule.voice } : {}) } };
+    }
     if (provider === "local" && !cfg.local.baseUrl) return { ok: false, code: "local_config", message: "请先填写本机 TTS 服务地址" };
     if (provider === "local" && !cfg.local.model) return { ok: false, code: "local_config", message: "请先填写本机 TTS 模型标识" };
     if (provider === "httptask" && !cfg.httptask.baseUrl) return { ok: false, code: "httptask_config", message: "请先填写异步 TTS 服务地址" };

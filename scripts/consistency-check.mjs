@@ -136,6 +136,7 @@ const TEXTAREA_WHITELIST = [
   "src/components/AnswerJudgeModal.tsx",
   "src/components/AnnotationEditor.tsx",
   "src/components/reader/AnnotationPanel.tsx",
+  "src/components/editor/PlainAnswerField.tsx",
 ];
 const REACTMARKDOWN_ALLOW = "src/components/editor/ReadMarkdown.tsx";
 

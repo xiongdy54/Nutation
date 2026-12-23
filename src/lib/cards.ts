@@ -8,6 +8,9 @@ export type { CardQualifier, QualifierStance } from "./disambiguateText";
 export { applyCardTextEdit } from "./disambiguateUi";
 import { clampPct, normalizeShape, occlusionShapes, type OcclusionShape } from "./occlusion";
 import { settingsStore } from "./settings";
+import { extractAnswer, typedAnswerProblem, wrapAnswer, type AnswerSpec } from "./typedAnswer";
+import { languageLabel } from "./dict";
+import { mediaPreviewText } from "./media/mediaSegments";
 // v49.8（D182）：AI 输出语言随界面语言（general explain 注入指令行；zh-CN 零变化）
 import { getLocale } from "./i18n";
 // v48.51（D91）：简明解读的 CLP pack 注入（回退链 + 格式化）
@@ -221,6 +224,8 @@ export interface CardDraft {
   back: string;
   /** v49.239 / D412：AI 制卡附带的背面原声附件（朗读选区原声）；候选卡不显示，接受时落 cards.back_attachment_markdown */
   backAttachmentMarkdown?: string | null;
+  /** v49.254 / D427：输入题的核对方式；接受时随卡落 cards.answer_spec_json */
+  answerSpec?: AnswerSpec | null;
   /** v49.241 / D414：机械候选草稿携带的词典快照（朗读台「词典四卡」）；接受时随卡落 cards.dict_json */
   dictJson?: CardRecord["dictJson"];
   /** v49.250 / D423：机械候选草稿自带的同源键（语句拆解按学习点同源）；接受时作为显式键传入 */
@@ -685,6 +690,38 @@ export function parseFollowUps(summaries: unknown): FollowUpGroup[] {
   return out;
 }
 
+/** v49.254 / D427：AI 输出的输入题 → 落库形状。模型只给答案原文，代码包装由本机完成；
+ *  不适合逐字输入的降为问答题并提示，不让整批草稿作废。 */
+function normalizeTypedDraft(c: CardDraft): void {
+  if (c.cardType !== "typed") return;
+  const raw = c as CardDraft & { answerNote?: unknown };
+  // 模型仍可能自己加了代码标记：剥掉再包
+  const answer = extractAnswer(c.back)?.answer ?? String(c.back ?? "");
+  const note = typeof raw.answerNote === "string" ? stripAiMedia(raw.answerNote) : "";
+  const problem = typedAnswerProblem(answer);
+  c.cloze = null;
+  if (problem) {
+    c.cardType = "qa";
+    c.answerSpec = null;
+    if (note) c.back = `${c.back}\n\n${note}`;
+    const old = c.warnings as unknown;
+    c.warnings = [...(Array.isArray(old) ? old.map(String) : typeof old === "string" && old ? [old] : []), `已改为问答题：${problem}`];
+    return;
+  }
+  c.back = wrapAnswer(answer, note);
+  c.answerSpec = { v: 1, kind: "text" };
+}
+
+/** D427：草稿在问答题与输入题之间切换（只用于尚未接受的草稿——接受后互转会改变已有记忆数据的回忆任务）。
+ *  返回 null＝答案不适合逐字输入。 */
+export function switchTypedDraft(d: CardDraft): Partial<CardDraft> | null {
+  if (d.cardType === "typed") return { cardType: "qa", answerSpec: null };
+  const got = extractAnswer(d.back);
+  const answer = got?.answer ?? mediaPreviewText(d.back).trim();
+  if (typedAnswerProblem(answer)) return null;
+  return { cardType: "typed", answerSpec: { v: 1, kind: "text" }, back: wrapAnswer(answer, got?.note ?? "") };
+}
+
 /** C-09：单张 AI 草稿的形状校验。提示词用 front/back，DB 侧快照用 frontMarkdown/backMarkdown，两套命名都要认。
  *  cloze 卡以挖空文本（cloze 或 front 里的 {{cN::}}）为准，背面允许留空。 */
 function cardDraftProblem(c: unknown): string | null {
@@ -765,8 +802,10 @@ export function extractJson(raw: string): GenResult {
       for (const c of parsed.cards) {
         const raw = c as unknown as Record<string, unknown>;
         for (const k of ["front", "back", "cloze", "mnemonic", "example"]) {
-          if (typeof raw[k] === "string") raw[k] = stripAiMedia(raw[k] as string);
+          // D427：输入题的 back 是待逐字核对的原文，会被包进代码，不做媒体改写
+          if (typeof raw[k] === "string" && !(k === "back" && raw.cardType === "typed")) raw[k] = stripAiMedia(raw[k] as string);
         }
+        normalizeTypedDraft(c);
       }
       return parsed;
     } catch (err) {
@@ -974,6 +1013,10 @@ export const cardGenerator: {
       sur && (sur.before || sur.after)
         ? `【前后文（只用于判断这段话是谁的观点、在什么前提下成立；禁止对前后文出卡）】\n${sur.before}\n〔选区〕\n${sur.after}`
         : "";
+    // v49.254 / D427：用户明确勾选的「需要练习拼写的语言」（不从用户记忆推断）
+    const spellLangs = await settingsStore.get<string[]>("app", "spellingLangs", []);
+    const spellBlock = Array.isArray(spellLangs) && spellLangs.length
+      ? `【需要练习拼写的语言】\n${spellLangs.map((l) => languageLabel(String(l))).join("、")}` : "";
     const relatedLines = (context.relatedCards ?? []).filter(Boolean).slice(0, 6);
     const user = [
       `【材料】\n${sourceText}`,
@@ -986,6 +1029,7 @@ export const cardGenerator: {
       relatedLines.length ? `【相关已有卡（含答案，用于发现答案冲突与限定缺失；禁止重复或换皮）】\n${relatedLines.join("\n")}` : "",
       context.userProfile ? `【用户画像（R9 个性化例子优先用）】\n${context.userProfile}` : "",
       memoryBlock || "",
+      spellBlock,
       kpBlock,
       atlasCand.block,
       senseBlock
@@ -1259,7 +1303,7 @@ export const cardGenerator: {
         .join("\n\n") +
         // D299 第三轮：简明解读同样可用组件（未传呈现计划时为空串——提示词基线逐字不变）；
         // D301：追问直答不带组件；结构化模式下组件写进 JSON components
-        (question ? "" : presentationAppendix(opts.presentation?.kinds ?? [], { catalog: opts.presentation?.catalog ?? false, ste: true, exclude: contract === "v7" ? ["glossary"] : [] }));
+        (question ? "" : presentationAppendix(opts.presentation?.kinds ?? [], { catalog: opts.presentation?.catalog ?? false, ste: true, persons: opts.presentation?.persons, exclude: contract === "v7" ? ["glossary"] : [] }));
       // v48.103（D148）：受控语言改写是精度任务，0.7→0.3；v49.134（D301）：再降到 0.1（同输入多次生成的差异是「不稳定」的直接来源）。
       const base: ChatMessage[] = [
         { role: "system", content: sys },
@@ -1649,6 +1693,8 @@ export interface CardRecord {
   backMarkdown: string;
   /** v49.239 / D412：背面原声附件（独立列；空/NULL=无附件，旧卡不回填） */
   backAttachmentMarkdown?: string | null;
+  /** v49.254 / D427：输入题的核对方式（非输入题为 null） */
+  answerSpec?: AnswerSpec | null;
   contextPrefix: string | null;
   contextRef: {
     documentId?: string;
@@ -1978,6 +2024,7 @@ export async function createAcceptedCard(
       backMarkdown: dd.back || "",
       // v49.239 / D412：背面原声附件独立列（不混入 back_markdown；旧卡/无附件为 null）
       backAttachmentMarkdown: dd.backAttachmentMarkdown || null,
+      answerSpec: dd.cardType === "typed" ? dd.answerSpec ?? null : null,
       // 同答卡存 []（渲染端约定空=遮全部 ord）；分答拆卡后每张带 [自己的 ord]
       clozeOrds: dd.clozeOrds ?? [],
       occlusionJson: dd.occlusion

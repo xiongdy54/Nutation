@@ -50,6 +50,8 @@ export const COMMANDS: CommandDef[] = [
   { id: "review.good",        title: "评分 Good",  scene: "复习", defaultKey: "3" },
   { id: "review.easy",        title: "评分 Easy",  scene: "复习", defaultKey: "4" },
   // v22 增补（用户需求：误评无撤回）：一步撤销最近一次可撤销的评分
+  // v49.254 / D427：输入题核对后采纳建议评分（只在有建议时生效）
+  { id: "review.acceptSuggested", title: "采纳建议评分", scene: "复习", defaultKey: "Enter" },
   { id: "review.undo",        title: "撤销评分",   scene: "复习", defaultKey: "Z" },
   { id: "review.markSuspend", title: "标记并暂停", scene: "复习", defaultKey: "Q" },
   { id: "review.skip",        title: "跳过",       scene: "复习", defaultKey: "W" },
