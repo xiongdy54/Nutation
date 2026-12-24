@@ -6,7 +6,8 @@ import { buildVocabCardDrafts, clozeToInput, cueName, languageLabel, normalizeWo
 import { wrapAnswer } from "../typedAnswer";
 import { t } from "../i18n";
 import { buildAudioMarkdown } from "../media/audioToken";
-import { locatePart, parseItemHref, parseLangTag, type ParseBlock, type ParseItem } from "./spec";
+import { checkedItemHref, checkedSpeech, type CheckedItem } from "./parseVerify";
+import { locatePart, parseLangTag, type ParseBlock, type ParseItem } from "./spec";
 import { contrastable, type ParseDetail } from "./parseDetail";
 
 const formOf = (i: ParseItem) => i.form ?? i.text;
@@ -41,7 +42,12 @@ export function clozeSentence(sentence: string, text: string): string | null {
 const kana = (x: string) => x.normalize("NFKC").replace(/[\s・.-]/g, "").replace(/[\u30a1-\u30f6]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
 
 /** 词典读音优先；词形不一致的命中（词干还原等）不采用 */
-function resolveReading(lang: string, item: ParseItem, hit?: DictionaryEntry | null): { reading: string | null; pronunciation: string | null; warning?: string } {
+function resolveReading(lang: string, item: CheckedItem, hit?: DictionaryEntry | null): { reading: string | null; pronunciation: string | null; warning?: string } {
+  // D432：日语条目已按词典核对过，直接采用结论
+  if (lang === "ja" && item.check && item.check.status !== "unverified") {
+    const { status, aiReading } = item.check;
+    return { reading: item.reading ?? null, pronunciation: null, warning: status === "conflict" ? t("词典读音为 {dict}，AI 给出 {ai}，请核对", { dict: item.reading ?? "", ai: aiReading ?? "" }) : undefined };
+  }
   const spelled = lang === "ja" || lang === "zh"; // 读音是假名 / 拼音；其余语言为音标
   const ai = item.reading?.trim() || null;
   const same = !!hit && normalizeWord(hit.word) === normalizeWord(formOf(item));
@@ -59,12 +65,13 @@ export function buildParseDrafts(block: ParseBlock, items: ParseItem[], opts: { 
   return items.flatMap((item) => (item.kind === "word" ? wordDrafts(block, item, lang, opts) : usageDrafts(block, item, lang, opts.sourceTitle)));
 }
 
-function wordDrafts(block: ParseBlock, item: ParseItem, lang: string, opts: { sourceTitle?: string | null; dict?: ReadonlyMap<string, DictionaryEntry> }): CardDraft[] {
+function wordDrafts(block: ParseBlock, item: CheckedItem, lang: string, opts: { sourceTitle?: string | null; dict?: ReadonlyMap<string, DictionaryEntry> }): CardDraft[] {
   const word = formOf(item);
   const hit = opts.dict?.get(word);
   const { reading, pronunciation, warning } = resolveReading(lang, item, hit);
   const entry: DictionaryEntry = {
     word,
+    ...(item.check ? { speech: checkedSpeech(item) } : {}),
     reading,
     pronunciation,
     audio: null,
@@ -88,11 +95,11 @@ function wordDrafts(block: ParseBlock, item: ParseItem, lang: string, opts: { so
 }
 
 /** 搭配与句型：同一学习点的几张卡同源（错开日期复习），不同学习点互不影响 */
-function usageDrafts(block: ParseBlock, item: ParseItem, lang: string, sourceTitle?: string | null): CardDraft[] {
+function usageDrafts(block: ParseBlock, item: CheckedItem, lang: string, sourceTitle?: string | null): CardDraft[] {
   const form = formOf(item);
   const pattern = item.kind === "pattern";
   const label = pattern ? "句型" : "搭配";
-  const href = parseItemHref(block, item);
+  const href = checkedItemHref(block, item);
   const audio = href ? buildAudioMarkdown("", href) : "";
   const reading = !pattern && item.reading ? `（${item.reading}）` : "";
   const head = [`${form}${reading}`, audio].filter(Boolean).join(" ");
@@ -103,7 +110,7 @@ function usageDrafts(block: ParseBlock, item: ParseItem, lang: string, sourceTit
     sourceRef: sourceTitle ? { title: sourceTitle } : null,
     prioritySuggestion: 50,
     siblingKey: usageSiblingKey(lang, item),
-    ...(reading ? { warnings: [t("读音未经词典核对")] } : {})
+    ...(reading && item.check?.status !== "verified" ? { warnings: [t("读音未经词典核对")] } : {})
   };
   const out: CardDraft[] = [
     {

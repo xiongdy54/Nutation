@@ -1924,8 +1924,10 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   }
 
   /** v49.250 / D423：语句拆解 → 固定卡型候选（不经 AI）。词语的读音先查本地词典，查不到不阻塞 */
-  async function makeParseCards(block: ParseBlock, items: ParseItem[]) {
-    if (!items.length) return;
+  async function makeParseCards(block: ParseBlock, picked: ParseItem[]) {
+    if (!picked.length) return;
+    // D432：制卡前先按词典核对原形与读音，卡面不直接采用 AI 的写法
+    const items = await (await import("./genui/parseVerify")).verifyParseItems(block, picked);
     const { buildParseDrafts, lookupForms } = await import("./genui/parseCards");
     const dict = new Map<string, DictionaryEntry>();
     const forms = lookupForms(block, items);

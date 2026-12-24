@@ -98,8 +98,8 @@ function localProvider(): DictionaryProvider {
     license: PROVIDER_META.local.license,
     attributionRequired: true,
     lookup: async (rawText, ctx) => {
-      const cands = wordCandidates(rawText);
-      for (const cand of cands) {
+      // 变形候选由 DictionaryManager 逐个传入；这里再展开一次会让未命中的查询成平方增长
+      for (const cand of [normalizeWord(rawText)]) {
         const hits = (await window.dictAPI?.lookupLocal(cand)) ?? [];
         // v38（D35）：多来源命中同一词头按来源语言优先（精确匹配 > 未知语言 > 原序），
         // 日语「山」不再被先入库的 CC-CEDICT 抢走命中
@@ -243,7 +243,7 @@ export async function playEntryAudio(d: { word?: string; audio?: string | null; 
 
 /** 复习卡单词发音（v32 用户定稿：设置 audioSource="online" 时优先在线真人音频、缺失回落 TTS；
  *  v49.220 / D392 起 TTS 本身为「云端优先、失败回落系统语音」；v49.237 / D410 起在线音频经主进程固化）。 */
-export async function playVocabAudio(d: { word?: string; audio?: string | null; language?: string | null }): Promise<void> {
+export async function playVocabAudio(d: { word?: string; speech?: string; audio?: string | null; language?: string | null }): Promise<void> {
   const mode = await settingsStore.get<"tts" | "online">("app", "dictAudioSource", "tts");
   if (mode === "online" && d.audio) {
     const src = await resolveVocabAudioSrc(d.audio);
@@ -252,7 +252,7 @@ export async function playVocabAudio(d: { word?: string; audio?: string | null; 
       return;
     }
   }
-  speakText(d.word ?? "", ttsLangTag(d.language ?? ""));
+  speakText(d.speech || d.word || "", ttsLangTag(d.language ?? ""));
 }
 
 /**
@@ -260,13 +260,13 @@ export async function playVocabAudio(d: { word?: string; audio?: string | null; 
  * 如实返回 code="recording"（录音是固定的，不存在重新生成）；否则与 speakText 同一请求参数强制重新合成并播放。
  */
 export async function regenerateWordAudio(
-  d: { word?: string; language?: string | null },
+  d: { word?: string; speech?: string; language?: string | null },
   recording: boolean
 ): Promise<RegenerateResult> {
   const word = String(d.word ?? "").trim();
   if (recording) return { ok: false, code: "recording" };
   if (!word) return { ok: false, code: "request" };
-  return regenerateAudio({ id: word, source: { text: word, lang: ttsLangTag(d.language ?? ""), kind: "word" } });
+  return regenerateAudio({ id: word, source: { text: d.speech || word, lang: ttsLangTag(d.language ?? ""), kind: "word" } });
 }
 
 /** 播放已落盘音频（bookasset:// / nuitts://）；远程 URL 一律不直连（调用方须先经主进程固化） */

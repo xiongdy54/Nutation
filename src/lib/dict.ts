@@ -5,6 +5,7 @@
 // Manager 通过注入的 provider 对象工作（lookup(rawText, ctx)），因此 node 单测无需网络。
 // i18n：仅用户可见的报错前缀走 t()（查询词/词典数据仍按原文入库；L420 的「超时」子串匹配
 // 依赖 zh 报错原文，保持不译以免控制流分叉）。
+import { deinflect, speechText } from "./jaInflect";
 import { BLANK, wrapAnswer, type AnswerSpec } from "./typedAnswer";
 import { t } from "./i18n";
 import type { CardDraft } from "./cards";
@@ -36,6 +37,8 @@ export type DictCapability =
 export type DictSourceMode = "local" | "online" | "auto";
 
 export interface DictionaryEntry {
+  /** 交给语音服务的文字（缺省由词形与读音决定） */
+  speech?: string;
   word: string;
   reading?: string | null;
   pronunciation?: string | null;
@@ -138,50 +141,19 @@ export function englishStems(word: string): string[] {
   return out;
 }
 
-// 日语活用微表（P2 接 MeCab/Kuromoji 前的轻量版）：ます/た/て 系 → 辞書形候选
-const JA_TA_MAP: [RegExp, string][] = [
-  [/した$/, "する"], [/きた$/, "くる"], [/した$/, "す"],
-  [/った$/, "う"], [/った$/, "つ"], [/った$/, "る"],
-  [/んだ$/, "ぬ"], [/んだ$/, "ぶ"], [/んだ$/, "む"],
-  [/いた$/, "く"], [/いだ$/, "ぐ"],
-  [/た$/, "る"], [/だ$/, "ぐ"],
-];
-const JA_MASU_MAP: [RegExp, string][] = [
-  [/しました$/, "する"], [/きました$/, "くる"],
-  [/ました$/, "る"], [/います$/, "いる"], [/きます$/, "く"],
-  [/ぎます$/, "ぐ"], [/します$/, "す"], [/ちます$/, "つ"],
-  [/にます$/, "ぬ"], [/びます$/, "ぶ"], [/みます$/, "む"], [/ります$/, "る"],
-];
-const JA_TE_MAP: [RegExp, string][] = [
-  [/して$/, "する"], [/きて$/, "くる"],
-  [/って$/, "う"], [/って$/, "つ"], [/って$/, "る"],
-  [/んで$/, "ぬ"], [/んで$/, "ぶ"], [/んで$/, "む"],
-  [/いて$/, "く"], [/いで$/, "ぐ"],
-];
-
+// v49.259 / D432：日语活用还原统一走 jaInflect（语句拆解与词典查词同一套规则、同一优先顺序）
+const JA_STEM_MAX = 40;
 export function japaneseStems(word: string): string[] {
   const out: string[] = [];
-  for (const table of [JA_MASU_MAP, JA_TA_MAP, JA_TE_MAP]) {
-    for (const [re, dictEnd] of table) {
-      if (!re.test(word)) continue;
-      const stem = word.replace(re, "");
-      if (!stem) continue;
-      // 一段动词：食べまし+た → 食べる
-      const ichidan = `${stem}る`;
-      if (!out.includes(ichidan)) out.push(ichidan);
-      // 五段/サ変：話し+た → 話す（用映射尾还原）
-      const godan = `${stem}${dictEnd}`;
-      if (godan !== ichidan && !out.includes(godan)) out.push(godan);
-    }
-  }
-  // 見逃した → 見逃す 等「し→す」在上表已覆盖；ない形：食べない → 食べる
-  const nai = word.match(/^(.*)ない$/);
-  if (nai && nai[1]) {
-    const c = `${nai[1]}る`;
-    if (!out.includes(c)) out.push(c);
+  const push = (w: string) => { if (w !== word && !out.includes(w)) out.push(w); };
+  for (const { base } of deinflect(word).slice(0, JA_STEM_MAX)) {
+    push(base);
+    // 词典只收「勉強」不收「勉強する」；单字词干不适用
+    if (base.length >= 4 && base.endsWith("する") && HAN_STEM.test(base.slice(0, -2))) push(base.slice(0, -2));
   }
   return out;
 }
+const HAN_STEM = /\p{Script=Han}/u;
 
 /** 候选查询队列：规范形 → 英语词干 → 日语词干（去重保序，确定性）。
  *  纯大小写差异的原串不入队（moral/Moral 同词，重复查询只会让超时/错误翻倍——v32 修复）。 */
@@ -335,7 +307,8 @@ export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, ki
   const cue = cueName(entry.language);
   const wordLine = `${foreign}${reading}${phon ? ` ${phon}` : ""}`;
   // v49.237 / D409：听音卡题面用无标签令牌（不泄露答案明文）；其余三卡在背面词头行后追加同一令牌
-  const npHref = buildNuispeakHref(dictLangTag(entry.language), foreign);
+  const spoken = entry.speech ?? (entry.language === "ja" ? speechText(foreign, entry.reading || entry.pronunciation) : foreign);
+  const npHref = buildNuispeakHref(dictLangTag(entry.language), spoken);
   const audioToken = npHref ? buildAudioMarkdown("", npHref) : "";
   const withToken = (line: string) => [line, audioToken].filter(Boolean).join(" ");
   // D427：输入题的答案是第一段代码，读音 / 音标 / 发音 / 释义作为补充说明在核对后显示
@@ -451,6 +424,7 @@ export function buildVocabCardDrafts(entry: DictionaryEntry, ctx: ReadingContext
     dictJson: {
       providerId: entry.source,
       word: entry.word,
+      ...(entry.speech ? { speech: entry.speech } : {}),
       normalizedWord: entry.normalizedWord,
       language: entry.language,
       audio: entry.audio ?? null,
@@ -596,6 +570,8 @@ export function resolveLookupLanguage(input: LookupLanguageInput): string {
 export interface LocalHit extends DictionaryEntry {
   /** 命中来源的词典语言（dict_sources.lang；StarDict/DSL 手动导入等未知来源为空） */
   sourceLanguage?: string;
+  /** 该词头的全部读音（D433；仅日语本地词典有，旧导入的词典为空） */
+  readings?: string[];
 }
 
 /** 本地多来源命中同一词头时的语言优先（v38 D35）：sourceLanguage 精确匹配 > 未知语言（空）> 原序。

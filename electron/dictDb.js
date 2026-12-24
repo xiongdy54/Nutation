@@ -42,10 +42,14 @@ async function open() {
       // 结果入应用日志，见 backup.js buildZipInWorker）；损坏仍可被查询路径实时暴露。
       db.exec(`CREATE TABLE IF NOT EXISTS dict_entries (
         source_id TEXT NOT NULL, headword TEXT NOT NULL, headword_norm TEXT NOT NULL,
-        phonetic TEXT, pos TEXT, html TEXT,
+        phonetic TEXT, pos TEXT, html TEXT, readings TEXT,
         PRIMARY KEY (source_id, headword_norm)
       )`);
       db.exec("CREATE INDEX IF NOT EXISTS idx_dict_entries_norm ON dict_entries(headword_norm)");
+      // v49.260 / D433：旧库补列（只改表结构，不重写数据）
+      if (!db.pragma("table_info(dict_entries)").some((c) => c.name === "readings")) {
+        db.exec("ALTER TABLE dict_entries ADD COLUMN readings TEXT");
+      }
       return db;
     })();
     openPromise.catch(() => {
@@ -77,19 +81,28 @@ async function insertRows(sourceId, rows, cap = 3500000, onProgress = null) {
   const yieldNow = () => new Promise((r) => setImmediate(r));
   try {
     // 语句对象循环复用（§3.1：无 bind/step/reset/free；better-sqlite3 语句天然可复用）
-    const stmt = db.prepare("INSERT OR IGNORE INTO dict_entries (source_id, headword, headword_norm, phonetic, pos, html) VALUES (?,?,?,?,?,?)");
+    const stmt = db.prepare("INSERT OR IGNORE INTO dict_entries (source_id, headword, headword_norm, phonetic, pos, html, readings) VALUES (?,?,?,?,?,?,?)");
+    // D433：同一归一词头已在库时（重新导入，或全半角 / 兼容汉字撞键）只把读音并进去，释义等不动
+    const oldReadings = db.prepare("SELECT readings FROM dict_entries WHERE source_id = ? AND headword_norm = ?");
+    const setReadings = db.prepare("UPDATE dict_entries SET readings = ? WHERE source_id = ? AND headword_norm = ?");
     // for await：同时兼容数组与 async generator（iterEcdictSqlite 流式产出，免整体物化）
     for await (const r of rows) {
       if (!r || !r.headword) continue;
       if (count >= cap) { capped = true; break; }
-      stmt.run([
+      const norm = String(r.headword).normalize("NFKC").toLowerCase();
+      const added = stmt.run([
         String(sourceId),
         String(r.headword),
-        String(r.headword).normalize("NFKC").toLowerCase(),
+        norm,
         String(r.phonetic || "").slice(0, 120),
         String(r.pos || "").slice(0, 80),
         String(r.html || "").slice(0, 800),
+        r.readings?.length ? r.readings.join("\n") : null,
       ]);
+      if (!added.changes && r.readings?.length) {
+        const old = String(oldReadings.get([String(sourceId), norm])?.readings || "").split("\n").filter(Boolean);
+        setReadings.run([[...new Set([...old, ...r.readings])].join("\n"), String(sourceId), norm]);
+      }
       count++;
       // 大词典（数十万行）同步循环会堵死主进程（窗口无响应）——定期让出 + 上报进度
       if (count % 5000 === 0) {
@@ -111,7 +124,7 @@ async function insertRows(sourceId, rows, cap = 3500000, onProgress = null) {
 async function lookup(word) {
   await open();
   const norm = String(word || "").normalize("NFKC").toLowerCase();
-  return db.prepare("SELECT source_id, headword, phonetic, pos, html FROM dict_entries WHERE headword_norm = ? LIMIT 20").all([norm]);
+  return db.prepare("SELECT source_id, headword, phonetic, pos, html, readings FROM dict_entries WHERE headword_norm = ? LIMIT 20").all([norm]);
 }
 
 async function removeSource(sourceId) {

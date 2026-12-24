@@ -8,6 +8,7 @@ import { copyBlock } from "../../lib/genui/clipboard";
 import { blockToMarkdown, PARSE_KIND_LABEL, PARSE_KINDS, parseItemHref, parseLangTag, parseSegments, type ParseBlock, type ParseItem } from "../../lib/genui/spec";
 import { contrastable, type ParseDetail, type ParseSwap } from "../../lib/genui/parseDetail";
 import { dictReading, usefulReading } from "../../lib/genui/readings";
+import { checkedItemHref, surfaceHref, verifyParseItems, type CheckedItem } from "../../lib/genui/parseVerify";
 import AudioChip from "../media/AudioChip";
 import { useGenUIActions } from "./GenUIContext";
 
@@ -27,6 +28,14 @@ export default function ParseView({ block, label }: { block: ParseBlock; label: 
   const actions = useGenUIActions();
   const full = actions.surface === "panel";
   const lang = parseLangTag(block);
+  // D432：原形与读音先由词典核对；核对完成前显示 AI 的内容，不标记结论
+  const [checked, setChecked] = useState<{ block: ParseBlock; items: CheckedItem[] } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void verifyParseItems(block, block.items).then((items) => { if (alive) setChecked({ block, items }); });
+    return () => { alive = false; };
+  }, [block]);
+  const shown: CheckedItem[] = checked?.block === block ? checked.items : block.items;
   const segments = useMemo(() => parseSegments(block), [block]);
   const rows = useRef<Array<HTMLLIElement | null>>([]);
   const [active, setActive] = useState(-1);
@@ -63,7 +72,7 @@ export default function ParseView({ block, label }: { block: ParseBlock; label: 
       return next;
     });
   const copy = async () => {
-    if (!(await copyBlock(block))) return;
+    if (!(await copyBlock({ ...block, items: shown }))) return;
     setCopied(true);
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setCopied(false), 1400);
@@ -118,6 +127,7 @@ export default function ParseView({ block, label }: { block: ParseBlock; label: 
                     <ParseRow
                       block={block}
                       item={item}
+                      checked={shown[i] ?? item}
                       lang={lang}
                       picking={picking}
                       picked={picked.has(i)}
@@ -150,7 +160,7 @@ export default function ParseView({ block, label }: { block: ParseBlock; label: 
             <>
               <button type="button" className="nui-tool" onClick={() => void copy()}>{copied ? T("已复制") : T("复制")}</button>
               <span className="nui-toolbar-gap" />
-              {actions.makeCards && <button type="button" className="nui-tool" onClick={() => actions.makeCards?.(blockToMarkdown(block))}>{T("AI 制卡")}</button>}
+              {actions.makeCards && <button type="button" className="nui-tool" onClick={() => actions.makeCards?.(blockToMarkdown({ ...block, items: shown }))}>{T("AI 制卡")}</button>}
               {actions.makeParseCards && <button type="button" className="nui-tool nui-tool-primary" onClick={() => setPicking(true)}>{T("选择多项制卡")}</button>}
             </>
           )}
@@ -160,14 +170,16 @@ export default function ParseView({ block, label }: { block: ParseBlock; label: 
   );
 }
 
-function ParseRow({ block, item, lang, picking, picked, busy, onPick, onMake }: {
-  block: ParseBlock; item: ParseItem; lang: string; picking: boolean; picked: boolean; busy: boolean;
+function ParseRow({ block, item: raw, checked: item, lang, picking, picked, busy, onPick, onMake }: {
+  block: ParseBlock; item: ParseItem; checked: CheckedItem; lang: string; picking: boolean; picked: boolean; busy: boolean;
   onPick: () => void; onMake?: () => void;
 }) {
   const T = useT();
   const actions = useGenUIActions();
   const term = item.form ?? item.text;
-  const href = parseItemHref(block, item);
+  const check = item.check;
+  const href = checkedItemHref(block, item);
+  const inSentence = surfaceHref(block, item);
   const reading = usefulReading(term, item.reading);
   const [open, setOpen] = useState(false);
   const canExplain = actions.surface === "panel" && !!actions.explainPart;
@@ -175,7 +187,7 @@ function ParseRow({ block, item, lang, picking, picked, busy, onPick, onMake }: 
     <>
       <div className="nui-parse-head">
         {picking && <input type="checkbox" checked={picked} onChange={onPick} aria-label={T("选择 {term}", { term })} />}
-        {href && <AudioChip href={href} sourceLabel={item.text} />}
+        {href && <AudioChip href={href} sourceLabel={check ? term : item.text} />}
         <div className="nui-parse-title">
           <span className="nui-parse-term" lang={lang}>{term}</span>
           {(reading || item.pos) && (
@@ -194,9 +206,45 @@ function ParseRow({ block, item, lang, picking, picked, busy, onPick, onMake }: 
         )}
       </div>
       <div className="nui-parse-meaning">{item.meaning}</div>
-      {item.rule && <div className="nui-parse-note"><span className="nui-parse-key">{T("接续")}</span>{item.rule}</div>}
+      <ParseFacts item={item} lang={lang} inSentence={inSentence} />
+      {check?.aiForm && <div className="nui-parse-note">{T("AI 给出的原形是 {ai}，已按词典改为 {dict}", { ai: check.aiForm, dict: term })}</div>}
+      {check?.status === "conflict" && <div className="nui-parse-note">{T("词典读音为 {dict}，AI 给出 {ai}，请核对", { dict: item.reading ?? "", ai: check.aiReading ?? "" })}</div>}
+      {check?.status === "unverified" && item.kind === "word" && <div className="nui-parse-note">{T("原形与读音未经词典核对")}</div>}
+      {open && !picking && <ParseDetailView block={block} item={raw} lang={lang} />}
+    </>
+  );
+}
+
+/** 条目的附加信息：左列标签、右列内容，各行对齐。句中形先给结果，变化过程作为次要的一行 */
+function ParseFacts({ item, lang, inSentence }: { item: CheckedItem; lang: string; inSentence: string | null }) {
+  const T = useT();
+  const { chain, variant, surfaceReading } = item.check ?? {};
+  if (!chain && !variant && !item.rule && !item.steps && !item.warn) return null;
+  const reading = usefulReading(item.text, surfaceReading);
+  return (
+    <dl className="nui-parse-facts">
+      {chain && (
+        <>
+          <dt>{T("句中变形")}</dt>
+          <dd>
+            <div className="nui-parse-form">
+              <span className="nui-parse-surface" lang={lang}>{item.text}</span>
+              {reading && <span className="nui-parse-meta" lang={lang}>{reading}</span>}
+              {inSentence && <AudioChip className="nui-parse-say" href={inSentence} sourceLabel={item.text} />}
+            </div>
+            {/* 只有一步的变化，原形与句中形已说明一切 */}
+            {chain.length > 2 && (
+              <ol className="nui-parse-chain" lang={lang}>
+                {chain.map((s, i) => <li key={i}>{s}</li>)}
+              </ol>
+            )}
+          </dd>
+        </>
+      )}
+      {variant && <><dt>{T("也作")}</dt><dd lang={lang}>{variant}</dd></>}
+      {item.rule && <><dt>{T("接续")}</dt><dd>{item.rule}</dd></>}
       {item.steps && (
-        <div className="nui-parse-steps" lang={lang}>
+        <dd className="nui-parse-steps" lang={lang}>
           {item.steps.map((s, i) => (
             <span key={i} className="nui-parse-step">
               {i > 0 && <span className="nui-parse-arrow">→</span>}
@@ -205,11 +253,10 @@ function ParseRow({ block, item, lang, picking, picked, busy, onPick, onMake }: 
               ))}
             </span>
           ))}
-        </div>
+        </dd>
       )}
-      {item.warn && <div className="nui-parse-note"><span className="nui-parse-key">{T("注意")}</span>{item.warn}</div>}
-      {open && !picking && <ParseDetailView block={block} item={item} lang={lang} />}
-    </>
+      {item.warn && <><dt>{T("注意")}</dt><dd>{item.warn}</dd></>}
+    </dl>
   );
 }
 

@@ -1,0 +1,37 @@
+{
+  "comment": "句点不是句号的判定规则（单一真源）：before 匹配句点前的文字，after 匹配句点后（去空白）的文字，任一条同时命中即不断句。主进程 electron/sentenceBoundary.js 与渲染层 src/lib/sentenceBoundary.ts 共用。",
+  "rules": [
+    {
+      "note": "称谓：后面必有人名，永不断句",
+      "before": "(?:^|[^\\p{L}\\p{N}.])(?:Mr|Mrs|Ms|Mx|Dr|Prof|Messrs|Mme|Mlle|Mmes|Rev|Hon|Capt|Cmdr|Col|Gen|Lt|Sgt|Cpl|Maj|Adm|Gov|Sen|Rep|Pres|Supt|Insp|Fr|Hr|Dra|Srta|Sra|Mt)$",
+      "after": "\\S"
+    },
+    {
+      "note": "行文缩写：后面必有下文，永不断句",
+      "before": "(?:^|[^\\p{L}\\p{N}.])(?:e\\.g|i\\.e|vs|cf|viz|approx|z\\.B|d\\.h|bzw)$",
+      "after": "\\S",
+      "flags": "iu"
+    },
+    {
+      "note": "编号缩写：后接数字才不断句（No. 5 / Fig. 2 / Jan. 3）",
+      "before": "(?:^|[^\\p{L}\\p{N}.])(?:No|Nos|Nr|Fig|Figs|Vol|Vols|pp|p|Ch|Chap|Sec|Eq|Eqs|Ref|Refs|Art|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)$",
+      "after": "[\"'“‘(\\[«]*\\p{N}",
+      "flags": "iu"
+    },
+    {
+      "note": "可在句末也可在句中的缩写：后面是常见句首词才断句",
+      "before": "(?:^|[^\\p{L}\\p{N}.])(?:Jr|Sr|St|Ste|Ave|Blvd|Ph\\.D|M\\.D|B\\.A|M\\.A|al|Inc|Ltd|Co|Corp|Dept|Univ|(?:\\p{Lu}\\.)+\\p{Lu})$",
+      "after": "[\"'“‘(\\[«]*(?!(?:The|This|That|These|Those|He|She|It|We|They|You|I|His|Her|Its|Our|Their|My|Your|A|An|And|But|Or|So|Then|There|Here|When|While|Where|What|Who|Why|How|If|In|On|At|As|For|After|Before|However|Although|Because|Since|Once|No|Yes|Not|Now)(?![\\p{L}\\p{N}]))[\\p{L}\\p{N}(]"
+    },
+    {
+      "note": "人名首字母（J. Smith / George R. R. Martin）；单独的 I 多为代词，不算",
+      "before": "(?:^|[^\\p{L}\\p{N}.])(?!I$)\\p{Lu}$",
+      "after": "(?!(?:The|This|That|These|Those|He|She|It|We|They|You|I|His|Her|Its|Our|Their|My|Your|A|An|And|But|Or|So|Then|There|Here|When|While|Where|What|Who|Why|How|If|In|On|At|As|For|After|Before|However|Although|Because|Since|Once|No|Yes|Not|Now)(?![\\p{L}\\p{N}]))\\p{Lu}"
+    },
+    {
+      "note": "连续首字母里的 I（I. M. Pei）",
+      "before": "(?:^|[^\\p{L}\\p{N}.])I$",
+      "after": "\\p{Lu}\\."
+    }
+  ]
+}

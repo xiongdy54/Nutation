@@ -1,6 +1,7 @@
 // D301：「简明解读」v5 结构化输出——程序切句、JSON 解析（含流式中途的残缺 JSON）、确定性渲染、规范校验（steLint）、修复指令。
 // 模型只输出 JSON；版式（节标题 / 机器标记 / 组件位置）一律由本模块生成，模型无法写错。
 // 校验结果驱动 cards.ts 的定向修复回合（违规即带清单重写，质量优先，回合数有上限）。
+import { isAbbreviationDot } from "./sentenceBoundary";
 import { parseUIBlock } from "./genui/spec";
 import { STE_BLOCKED_KINDS, type PresentationKind } from "./genui/prompt";
 
@@ -88,8 +89,6 @@ export function measure(s: string, lang: SteOutLang): number {
 
 // ---------- 程序切句 ----------
 
-const ABBR = /(?:^|\s)(?:e\.g|i\.e|etc|vs|cf|al|Dr|Mr|Mrs|Ms|Prof|Fig|Figs|No|Vol|pp|St|Jr|Sr|[A-Z])$/;
-
 /** 按句末标点切句（中日：。！？；英文：.!? 后接空白且非缩写）。分号不切。纯标点碎片并入前句 */
 export function splitSentences(text: string): string[] {
   const src = String(text ?? "").replace(/\r\n?/g, "\n").trim();
@@ -106,7 +105,8 @@ export function splitSentences(text: string): string[] {
   for (let i = 0; i < src.length; i++) {
     const c = src[i];
     if (c === "\n") {
-      if (src[i + 1] === "\n" || /[。！？.!?」』”"）)]$/.test(buf.trim())) push();
+      if (isAbbreviationDot(src, i - 1)) buf += " ";
+      else if (src[i + 1] === "\n" || /[。！？.!?」』”"）)]$/.test(buf.trim())) push();
       else buf += " ";
       continue;
     }
@@ -119,8 +119,7 @@ export function splitSentences(text: string): string[] {
       const next = src[i + 1];
       if (next === undefined) push();
       else if (/\s/.test(next)) {
-        const head = buf.slice(0, -1);
-        if (c === "." && ABBR.test(head)) continue;
+        if (isAbbreviationDot(src, i)) continue;
         const after = src.slice(i + 1).trimStart()[0] || "";
         if (c === "." && /[a-z]/.test(after)) continue;
         push();

@@ -1455,6 +1455,7 @@ ipcMain.handle("dict:lookupLocal", async (_e, word) => {
       word: r.headword,
       reading: null,
       pronunciation: r.phonetic || null,
+      readings: String(r.readings || "").split("\n").filter(Boolean),
       audio: null,
       definitions: String(r.html || "").split(/\n|\\n/).filter(Boolean).slice(0, 6),
       partOfSpeech: cleanPos ? [cleanPos] : [],

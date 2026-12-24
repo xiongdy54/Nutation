@@ -1052,6 +1052,58 @@ export function placePersons(markdown: string, opts: { groundSource?: string; sh
   return join(body ? Math.min(pos, rest.length) : at);
 }
 
+// ---------- v49.261 / D434：出现语句拆解时置顶 ----------
+// 外语解释里语句拆解组件（原句与整句译文都在组件内）应紧接朗读台之后、位于 AI 输出最前面；
+// 正文与其他组件按原顺序跟在后面。只在渲染前移动，回答原文、复制与制卡材料不变。
+const PARSE_FENCE_OPEN = /^\s*```\s*([A-Za-z0-9_-]*)\s*$/;
+const PARSE_FENCE_CLOSE = /^\s*```\s*$/;
+
+/**
+ * 把会显示的语句拆解围栏（能解析为 parse，且传入出处时通过 groundBlock 落地校验，与 GenUIBlock 同判据）
+ * 移到回答最前面，多个按原顺序连续置顶；流式中途未闭合的围栏补齐结束行再移动。
+ * 没有会显示的语句拆解时原样返回。
+ */
+export function placeParseFirst(markdown: string, ground?: string, groundSource?: string): string {
+  const src = String(markdown ?? "");
+  if (!/"type"\s*:\s*"parse"/.test(src)) return src;
+  const lines = src.split("\n");
+  const checked = ground !== undefined || groundSource !== undefined;
+  const moved: Array<{ start: number; end: number; text: string }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!PARSE_FENCE_OPEN.test(lines[i])) continue;
+    const close = lines.findIndex((l, j) => j > i && PARSE_FENCE_CLOSE.test(l));
+    const body = lines.slice(i + 1, close < 0 ? lines.length : close).join("\n").trim();
+    if (body.startsWith("{") && /"type"\s*:\s*"parse"/.test(body)) {
+      const r = parseUIBlock(body);
+      // groundBlock 只在 ground 为字符串时才做落地校验；只传出处（groundSource）时以它补位，parse 分支仍读 groundSource
+      if (r.ok && r.block.type === "parse" && (!checked || !!groundBlock(r.block, ground ?? groundSource, { groundSource }))) {
+        const end = close < 0 ? lines.length : close + 1;
+        moved.push({
+          start: i,
+          end,
+          text: lines.slice(i, end).join("\n") + (close < 0 ? "\n```" : "")
+        });
+      }
+    }
+    i = close < 0 ? lines.length : close;
+  }
+  if (!moved.length) return src;
+  const taken = new Set<number>();
+  for (const m of moved) for (let k = m.start; k < m.end; k++) taken.add(k);
+  const rest = lines.filter((_, idx) => !taken.has(idx));
+  // 去掉移走围栏留下的多余空行（围栏内原样保留）
+  const cleaned: string[] = [];
+  let fenced = false;
+  for (const line of rest) {
+    if (!fenced && !line.trim() && (!cleaned.length || !cleaned[cleaned.length - 1].trim())) continue;
+    cleaned.push(line);
+    if (line.trim().startsWith("```")) fenced = !fenced;
+  }
+  while (cleaned.length && !cleaned[cleaned.length - 1].trim()) cleaned.pop();
+  const top = moved.map((m) => m.text).join("\n\n");
+  return cleaned.length ? `${top}\n\n${cleaned.join("\n")}` : top;
+}
+
 // ---------- D300：组件内容落地校验 ----------
 // 根因：提示词里的组件目录给的是「完整可照抄的示范」，弱模型会把示范里的词条原样抄进回答（实机：选中一段与单位毫无关系的
 // 叔本华译文，回答里却出现示范用的真实词条）。提示词侧已改为占位示范，这里再做确定性兜底：

@@ -10,6 +10,40 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.21",
+    date: "2026-12-24",
+    items: [
+      {
+        kind: "improved",
+        text: {
+          zh: "外语语句拆解现在支持对照本地词典核对词语的原形和读音，核对结果与词典查词保持一致：词条显示并朗读原形；原形被词典改正或读音与词典不同时会明确提示，词典未收录的词语会标注「未经词典核对」，制卡和复制也使用核对后的写法。日语词语另外会显示句中变形、变化过程与同一词的另一种写法，带送假名的词按假名朗读；词典查词中的日语还原也改用同一套规则。",
+          en: "Foreign-language sentence analysis now supports checking words against your local dictionaries, so base forms and readings agree with dictionary lookup: each entry shows and pronounces the base form, when the dictionary corrects a base form or gives a different reading the app says so, words not found in the dictionary are marked as unchecked, and card creation and copying use the checked forms. For Japanese words, the form used in the sentence also gets its own reading, pronunciation and change sequence, an alternative spelling of the same word is noted, words written with okurigana are pronounced from their kana reading, and dictionary lookup uses the same conjugation rules."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复日语语句拆解把一词多读的词语误判为读音不符的问题：日语词典现在会保留词条的全部读音，「開く」同时收录「ひらく」和「あく」，句子里读作「あいた」的「開いた」不再提示请核对。已经安装的日语词典需要重新下载或导入一次才会生效。",
+          en: "Fixed Japanese sentence analysis wrongly flagging words that have more than one reading: Japanese dictionaries now keep every reading of an entry, so 開く stores both ひらく and あく and a correct reading such as あいた for 開いた is no longer flagged. Japanese dictionaries you have already installed need to be downloaded or imported once more for this to take effect."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "外语解释中，AI 不再在语句拆解之外重复写出整句译文，原句译文统一显示在语句拆解组件内；语句拆解组件现在总是显示在朗读组件下方、AI 回答的最前面，正文与其余内容依次排在后面。",
+          en: "In foreign-language explanations, AI no longer repeats the full-sentence translation outside the sentence analysis component, so the translation appears once inside it; sentence analysis is now always shown right below the reading component at the top of the AI response, with the rest of the explanation following below."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复朗读组件中英文人名缩写的句点被错误当作断句句号的问题：遇到「Mr.」「Mrs.」「Ms.」「Dr.」「Prof.」等称谓、「J. R. R. Tolkien」这类人名首字母，以及「No. 5」「Fig. 2」这类编号缩写时，原本会被从缩写处拆成多行、逐句朗读时在句中停顿；现在会作为同一句连续显示并朗读。中文和日文等其他语言的分句保持不变。",
+          en: "Fixed English abbreviations being mistaken for the end of a sentence in the reading-aloud component: honorifics like “Mr.,” “Mrs.,” “Ms.,” “Dr.,” and “Prof.,” name initials like “J. R. R. Tolkien,” and numbered abbreviations such as “No. 5” and “Fig. 2” no longer split a sentence across lines or pause playback mid-sentence; they now stay in one sentence for display and playback. Sentence splitting in Chinese, Japanese, and other languages is unchanged."
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.20",
     date: "2026-12-24",
     items: [
@@ -24,7 +58,7 @@ export const CHANGELOG: ChangelogEntry[] = [
   },
   {
     version: "0.0.19",
-    date: "2026-12-24",
+    date: "2026-12-23",
     items: [
       {
         kind: "new",
@@ -52,6 +86,13 @@ export const CHANGELOG: ChangelogEntry[] = [
         text: {
           zh: "人物信息的呈现也做了整理：发音尽量遵循人物本来使用的语言与口音；同一回答及后续追问中，同一人只出现一个名牌；名牌肖像与其他配图重复时不会显示两次。缺少本名、语音或肖像时只展示已有内容；简明解读中不展示未经核对的写法，离线时仍可使用已收录的数据。",
           en: "Person details are also presented more cleanly: pronunciation follows the person's own language and accent whenever possible, each person gets only one nameplate across an explanation and its follow-ups, and a portrait is not shown twice when it also appears as another illustration. If a native name, voice or portrait is unavailable, only the details that are available are shown. Brief explanations omit unverified spellings, and locally stored data remains available offline."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "设置页重新整理了布局与视觉。",
+          en: "The settings page has a refreshed layout and visual design."
         }
       },
       {

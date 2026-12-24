@@ -14,7 +14,7 @@ import { isImeComposing } from "../lib/ime";
 import ReadMarkdown from "./editor/ReadMarkdown";
 import { GenUIPanelSurface } from "./genui/GenUIContext";
 import CardSuggestions from "./genui/CardSuggestions";
-import { normalizeAiFlowDirection, normalizeComponentFences, placeImages, placePersons, answerPersons, type PersonItem, type ImageGrounding } from "../lib/genui/spec";
+import { normalizeAiFlowDirection, normalizeComponentFences, placeImages, placePersons, placeParseFirst, answerPersons, groundingText, type PersonItem, type ImageGrounding } from "../lib/genui/spec";
 import { parseFollowUps, type CardDraft, type CardGenMode, type FollowUpGroup, type OcclusionRegion } from "../lib/cards";
 import { isLikelySameText, parseSteMarkers, stripSteMarkers, type ExplainModePref } from "../lib/explainRouter";
 import Dropdown from "./Dropdown";
@@ -157,7 +157,11 @@ export function AnswerBlock({ answer, ground, groundSource, imageCandidates, sho
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const ste = answer.startsWith("<!--ste:");
-  const rendered = placeImages(placePersons(normalizeAiFlowDirection(normalizeComponentFences(stripSteMarkers(answer))), { groundSource, shown: shownPersons, keepPlace: ste }));
+  const base = placeImages(placePersons(normalizeAiFlowDirection(normalizeComponentFences(stripSteMarkers(answer))), { groundSource, shown: shownPersons, keepPlace: ste }));
+  // v49.261 / D434：出现「语句拆解」时把它移到回答最前面（朗读台在回答区之外，组件紧接朗读台之下）
+  const rendered = base.includes('"type":"parse"')
+    ? placeParseFirst(base, groundSource === undefined ? groundingText(...ground) : undefined, groundSource === undefined ? undefined : groundingText(groundSource))
+    : base;
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
   const copy = async () => {
     const ok = await copyText(answerPlainText(ref.current, stripSteMarkers(answer).trim()));

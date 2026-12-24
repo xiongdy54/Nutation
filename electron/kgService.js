@@ -4,6 +4,7 @@
 // 历史保持度：按 review_logs 用 ts-fsrs 重放每张卡的稳定性（末段以 fsrs_json 实际状态为准，保证「现在」与 LM-1 一致）。
 const { fsrs, generatorParameters, createEmptyCard } = require("ts-fsrs");
 const kgCore = require("./kgCore");
+const { isAbbreviationDot } = require("./sentenceBoundary");
 const kgEdges = require("./kgEdges");
 const { normName } = require("./kgSenseCore");
 const lmParams = require("./lmParams");
@@ -711,7 +712,7 @@ function sentenceSpans(text) {
       continue;
     }
     if (start < 0) start = i;
-    if (SENTENCE_END.has(ch)) {
+    if (SENTENCE_END.has(ch) && !isAbbreviationDot(src, i)) {
       push(start, i + 1);
       start = -1;
     }

@@ -11,9 +11,16 @@ import { copyAudioMarkdown } from "../../lib/media/copyAudio";
 import { useGenUIActions } from "./GenUIContext";
 import { speechItemAudioMarkdown } from "../../lib/genui/spec";
 import { isVocabSelection } from "../../lib/dict";
+import { mergeAbbreviationSplits } from "../../lib/sentenceBoundary";
 import { joinCjkBreaks, stripRuby } from "../../lib/reader/furiganaText";
 
 function segments(text: string, granularity: "sentence" | "word", lang: string): string[] {
+  const parts = rawSegments(text, granularity, lang);
+  // 系统切句会把 Mr. / Mrs. / J. 的点当句号，按共用规则并回
+  return granularity === "sentence" ? mergeAbbreviationSplits(parts) : parts;
+}
+
+function rawSegments(text: string, granularity: "sentence" | "word", lang: string): string[] {
   try {
     const Segmenter = (Intl as unknown as { Segmenter?: new (l: string, o: { granularity: string }) => { segment: (s: string) => Iterable<{ segment: string }> } }).Segmenter;
     if (Segmenter) return Array.from(new Segmenter(lang, { granularity }).segment(text), (x) => x.segment).filter(Boolean);

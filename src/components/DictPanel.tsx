@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { CardDraft } from "../lib/cards";
 import type { DictionaryEntry, ReadingContext, VocabDraft } from "../lib/dict";
 import { buildVocabDrafts, editVocabDraft, vocabDraftToCardDraft } from "../lib/dict";
+import { speechText } from "../lib/jaInflect";
 import { DEFAULT_POPUP_FIELDS, playEntryAudio, regenerateWordAudio, speakText, ttsLangTag } from "../lib/dictClient";
 import { IconVolume } from "./icons";
 import { RegenGlyph, useRegenerate } from "./media/useRegenerate";
@@ -159,12 +160,14 @@ export function DictPanel({
   );
 
   // 「重新生成发音」：有真人录音时点击播放的是录音（不可重新生成），否则重新合成 TTS
-  const regen = useRegenerate(entry ? () => regenerateWordAudio(entry, !!entry.audio) : null);
+  // D432：日语按词典假名朗读，避免语音服务读错汉字
+  const speech = entry ? (entry.language === "ja" ? speechText(entry.word, entry.reading || entry.pronunciation) : entry.word) : "";
+  const regen = useRegenerate(entry ? () => regenerateWordAudio({ ...entry, speech }, !!entry.audio) : null);
   const speak = () => {
     if (!entry) return;
     // v49.237 / D410：在线真人音频经主进程固化后播放（渲染层不直连）；无音频 / 固化失败回落 TTS
     void playEntryAudio(entry).then((played) => {
-      if (!played) speakText(entry.word, ttsLangTag(entry.language));
+      if (!played) speakText(speech, ttsLangTag(entry.language));
     });
   };
 

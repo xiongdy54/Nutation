@@ -1,6 +1,7 @@
 // D124 学习者模型 LM-1（设计 docs/design/LEARNER-MODEL-REDESIGN-D124.md §6.1/§6.2）：纯文本与内容单元切分。
-// 纯函数、零 IO；依赖方向 lmParams ← lmText（§0.1-10），只允许 require ./lmParams 与 node 内置。
+// 纯函数、零 IO；依赖方向 lmParams ← lmText（§0.1-10），只允许 require ./lmParams、./sentenceBoundary（同为纯函数）与 node 内置。
 const lmParams = require("./lmParams");
+const { isAbbreviationDot } = require("./sentenceBoundary");
 
 // 设计稿 §6.1：无标题材料的首个单元标题（单元标题是落库数据；lmStrings 只服务 lmRecommend，
 // 依赖方向禁止 lmText 反向引用，故此处为具名常量，出处＝设计稿 §6.1 第 1 条）。
@@ -44,6 +45,20 @@ function markdownToPlain(md) {
 
 function splitSentences(text) {
   const src = String(text ?? "");
+  const out = [];
+  let join = false;
+  for (const s of rawSentences(src)) {
+    const prev = out[out.length - 1];
+    if (join && prev.end === s.start) {
+      prev.text += s.text;
+      prev.end = s.end;
+    } else out.push(s);
+    join = isAbbreviationDot(src, s.start + s.text.trimEnd().length - 1);
+  }
+  return out;
+}
+
+function rawSentences(src) {
   const out = [];
   if (typeof Intl !== "undefined" && Intl.Segmenter) {
     const seg = new Intl.Segmenter(undefined, { granularity: "sentence" });

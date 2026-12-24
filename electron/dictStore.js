@@ -134,27 +134,61 @@ async function* parseCedictText(text) {
   }
 }
 
-/** JMdict（JMdict_e.gz 解压后的 XML）：每个 entry 取 keb/reb 与英文 gloss */
+/** D433：读音并入列表（去重、保序；上限防异常数据撑大行） */
+function addReading(list, reading) {
+  const r = String(reading || "").trim();
+  if (r && list.length < 12 && !list.includes(r)) list.push(r);
+}
+
+/** JMdict（JMdict_e.gz 解压后的 XML）：每个 entry 取首个 keb、全部 reb 与英文 gloss；
+ *  同一词头可分属多条词条（開く＝ひらく / あく），须扫完汇总读音后再产出（释义取首条） */
 async function* parseJmdictXml(xml) {
   const entryRe = /<entry>([\s\S]*?)<\/entry>/g;
+  const merged = new Map();
+  // weak：该词头只是这条词条的次要读音，释义让位给以它为首读音的词条
+  const put = (headword, readings, html, pos, weak = false) => {
+    let row = merged.get(headword);
+    if (!row) merged.set(headword, (row = { headword, phonetic: "", html, pos, readings: [], weak }));
+    else if (row.weak && !weak) Object.assign(row, { html, pos, weak });
+    for (const r of readings) addReading(row.readings, r);
+  };
+  /** 第二个及以后的汉字写法：不建行，只给同写法的词头补读音 */
+  const extra = new Map();
   let m;
   let n = 0;
   while ((m = entryRe.exec(xml)) && n < 500000) {
     const block = m[1];
-    const keb = (block.match(/<keb>([^<]*)<\/keb>/) || [])[1] || null;
-    const reb = (block.match(/<reb>([^<]*)<\/reb>/) || [])[1] || null;
+    const [keb, ...otherKebs] = [...block.matchAll(/<keb>([^<]*)<\/keb>/g)].map((k) => k[1]);
+    const kana = [...block.matchAll(/<r_ele>([\s\S]*?)<\/r_ele>/g)]
+      .map(([, ele]) => ({
+        reb: (ele.match(/<reb>([^<]*)<\/reb>/) || [])[1] || "",
+        nokanji: /<re_nokanji\s*\/?>/.test(ele),
+        restr: [...ele.matchAll(/<re_restr>([^<]*)<\/re_restr>/g)].map((r) => r[1]),
+      }))
+      .filter((r) => r.reb);
     const glosses = [...block.matchAll(/<gloss[^>]*>([^<]*)<\/gloss>/g)].map((g) => g[1]);
     if (glosses.length > 0) {
       const html = glosses.slice(0, 8).join("\n").slice(0, 500);
       const pos = [...block.matchAll(/<pos>([^<]*)<\/pos>/g)].map((p) => p[1].replace(/&apos;/g, "'")).slice(0, 3).join("/");
-      const seen = new Set();
-      for (const hw of [keb, reb]) {
-        if (!hw || seen.has(hw)) continue;
-        seen.add(hw);
-        yield { headword: hw, phonetic: reb || "", html, pos };
+      const readingsOf = (k) => kana.filter((r) => !r.nokanji && (!r.restr.length || r.restr.includes(k))).map((r) => r.reb);
+      if (keb) put(keb, readingsOf(keb), html, pos);
+      kana.forEach((r, i) => put(r.reb, [r.reb], html, pos, i > 0));
+      for (const k of otherKebs) {
+        if (!extra.has(k)) extra.set(k, []);
+        extra.get(k).push(...readingsOf(k));
       }
     }
     if (++n % YIELD_EVERY === 0) await yieldNow();
+  }
+  for (const [headword, readings] of extra) {
+    const row = merged.get(headword);
+    if (row) for (const r of readings) addReading(row.readings, r);
+  }
+  let out = 0;
+  for (const row of merged.values()) {
+    row.phonetic = row.readings[0] || "";
+    yield row;
+    if (++out % YIELD_EVERY === 0) await yieldNow();
   }
 }
 
@@ -214,6 +248,14 @@ function kaikkiJaReading(o) {
   return "";
 }
 
+/** D433：一行里的全部纯假名读音（带音调等附加符号的串不收），外加首选读音 */
+function kaikkiJaReadings(o, first) {
+  const list = [];
+  const all = (Array.isArray(o.sounds) ? o.sounds : []).flatMap((s) => ["other", "form", "hira", "kana"].map((k) => String(s?.[k] ?? "").trim()));
+  for (const r of [first, ...all]) if (/^[ぁ-ゖァ-ヺー]+$/.test(r)) addReading(list, r);
+  return list;
+}
+
 /**
  * kaikki zhwiktionary 原始提取（raw-wiktextract-data.jsonl[.gz]，v38 D35）：
  * 中文维基词典全语言词条，每行一个 JSON 对象，按 lang_code==="ja" 过滤出日语词条（中文释义）。
@@ -264,9 +306,10 @@ async function* parseKaikkiJsonlFile(filePath, onScanProgress = null) {
       if (prev) {
         for (const d of defs) if (!prev.defs.includes(d)) prev.defs.push(d);
         if (!prev.phonetic && reading) prev.phonetic = reading;
+        for (const r of kaikkiJaReadings(o, reading)) addReading(prev.readings, r);
         if (!prev.pos && pos) prev.pos = pos;
       } else {
-        merged.set(word, { phonetic: reading, defs, pos });
+        merged.set(word, { phonetic: reading, defs, pos, readings: kaikkiJaReadings(o, reading) });
       }
     }
   } finally {
@@ -275,7 +318,7 @@ async function* parseKaikkiJsonlFile(filePath, onScanProgress = null) {
   }
   let n = 0;
   for (const [headword, v] of merged) {
-    yield { headword, phonetic: v.phonetic, html: v.defs.join("\n").slice(0, 500), pos: v.pos };
+    yield { headword, phonetic: v.phonetic, html: v.defs.join("\n").slice(0, 500), pos: v.pos, readings: v.readings };
     if (++n % YIELD_EVERY === 0) await yieldNow();
   }
 }
@@ -336,8 +379,23 @@ async function* iterJamdictSqlite(bytes) {
     }
   }
   gstmt.free();
-  const estmt = db.prepare("SELECT e.idseq AS idseq, k.text AS kanji, ka.text AS kana FROM Entry e LEFT JOIN Kanji k ON k.idseq = e.idseq LEFT JOIN Kana ka ON ka.idseq = e.idseq");
-  const seenHw = new Set();
+  // D433：读音限定沿用 jamdict 的 Kana.nokanji 与 KNR（re_restr）；缺列 / 缺表时不限定
+  const nokanji = db.exec("PRAGMA table_info(Kana)")[0]?.values.some((r) => r[1] === "nokanji") ? "ka.nokanji" : "0";
+  const restr = new Map();
+  if (tables.includes("KNR")) {
+    for (const [kid, text] of db.exec("SELECT kid, text FROM KNR")[0]?.values ?? []) {
+      const arr = restr.get(kid);
+      if (arr) arr.push(String(text));
+      else restr.set(kid, [String(text)]);
+    }
+  }
+  const estmt = db.prepare(`SELECT e.idseq AS idseq, k.text AS kanji, ka.ID AS kid, ka.text AS kana, ${nokanji} AS nokanji FROM Entry e LEFT JOIN Kanji k ON k.idseq = e.idseq LEFT JOIN Kana ka ON ka.idseq = e.idseq ORDER BY e.idseq, k.ID, ka.ID`);
+  const merged = new Map();
+  const row = (headword, html) => {
+    let r = merged.get(headword);
+    if (!r) merged.set(headword, (r = { headword, phonetic: "", html, pos: "", readings: [] }));
+    return r;
+  };
   let n = 0;
   while (estmt.step()) {
     const r = estmt.getAsObject();
@@ -346,18 +404,24 @@ async function* iterJamdictSqlite(bytes) {
     const defs = glossMap.get(String(r.idseq));
     if (!defs || defs.length === 0) continue;
     const html = defs.join("\n").slice(0, 500);
-    if (kanji && !seenHw.has(kanji)) {
-      seenHw.add(kanji);
-      yield { headword: kanji, phonetic: kana, html, pos: "" };
+    if (kanji) {
+      const head = row(kanji, html);
+      const only = restr.get(r.kid);
+      if (kana && !Number(r.nokanji) && (!only || only.includes(kanji))) {
+        if (!head.phonetic) head.phonetic = kana;
+        addReading(head.readings, kana);
+      }
     }
-    if (kana && kana !== kanji && !seenHw.has(kana)) {
-      seenHw.add(kana);
-      yield { headword: kana, phonetic: "", html, pos: "" };
-    }
+    if (kana && kana !== kanji) row(kana, html);
     if (++n % YIELD_EVERY === 0) await yieldNow();
   }
   estmt.free();
   db.close();
+  let out = 0;
+  for (const v of merged.values()) {
+    yield v;
+    if (++out % YIELD_EVERY === 0) await yieldNow();
+  }
 }
 
 /** sqlite 词典库类型探测（.db/.zip 内 .db 的路由依据）：jamdict schema 优先于 ECDICT */

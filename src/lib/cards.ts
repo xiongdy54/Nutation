@@ -1746,7 +1746,7 @@ export interface CardRecord {
   /** v46（M14-UM2，§4.18-10）：记忆溯源——{line: 逐字引用的记忆行, verified: 本地子串校验结果}；null=未用记忆 */
   memoryRefJson?: { line: string; verified: boolean } | null;
   /** v32（M7）：词典条目快照（providerId/word/normalizedWord/language/audio/kind…）——单词卡发音、溯源与按钮入位用 */
-  dictJson: { providerId?: string; word?: string; normalizedWord?: string; language?: string; audio?: string | null; kind?: string; kinds?: string[]; snapshotAt?: number } | null;
+  dictJson: { providerId?: string; word?: string; speech?: string; normalizedWord?: string; language?: string; audio?: string | null; kind?: string; kinds?: string[]; snapshotAt?: number } | null;
   createdAt: number;
   updatedAt: number;
 }
