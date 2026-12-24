@@ -61,6 +61,7 @@ jobs:
         run: npm ci
 
       # U-06：npm 只装宿主架构的可选依赖，跨架构出包需显式补目标架构 fsrs 平台包。
+      # D431：两个架构都显式安装，不依赖 runner 自身架构（mac runner 换成 Intel 后曾漏装 arm64）。
       # D274 起 `@napi-rs/**` 已从安装包排除（主进程只做 PDF 文本抽取），不再安装目标架构 canvas。
       # better-sqlite3 v13 的 prebuilds/ 已内置全平台，由 afterPack 按目标架构裁剪。
       - name: Install cross-arch native optional deps
@@ -70,9 +71,9 @@ jobs:
           # --force：平台分包声明了 os/cpu 限制，宿主架构不符时 npm 会拒装（EBADPLATFORM）；
           # 这里就是要装「非宿主」平台包，必须跳过该校验（仅作用于显式包）。
           case "${{ runner.os }}" in
-            Windows) npm install --no-save --force "fsrs-rs-nodejs-win32-arm64-msvc@$VER" ;;
-            macOS)   npm install --no-save --force "fsrs-rs-nodejs-darwin-x64@$VER" ;;
-            Linux)   npm install --no-save --force "fsrs-rs-nodejs-linux-arm64-gnu@$VER" ;;
+            Windows) npm install --no-save --force "fsrs-rs-nodejs-win32-x64-msvc@$VER" "fsrs-rs-nodejs-win32-arm64-msvc@$VER" ;;
+            macOS)   npm install --no-save --force "fsrs-rs-nodejs-darwin-x64@$VER" "fsrs-rs-nodejs-darwin-arm64@$VER" ;;
+            Linux)   npm install --no-save --force "fsrs-rs-nodejs-linux-x64-gnu@$VER" "fsrs-rs-nodejs-linux-arm64-gnu@$VER" ;;
             *)       echo "unknown os"; exit 1 ;;
           esac
 
@@ -173,12 +174,61 @@ jobs:
             release/latest*.yml
           if-no-files-found: error
 
+  # D431：发布前在真实的 ARM / Intel Mac 上验包：签名封印完整、原生模块可加载、应用能启动。
+  # 0.0.18 / 0.0.19 的 arm64 包缺 fsrs 原生模块、启动即崩，而构建全绿——此 job 不过则不发布。
+  smoke-mac:
+    name: smoke mac (${{ matrix.arch }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+          - os: macos-15-intel
+            arch: x64
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-macos-*
+          merge-multiple: true
+          path: release
+      - name: Verify signature, native modules and launch
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            ZIP=$(ls release/*-arm64-mac.zip)
+          else
+            ZIP=$(ls release/*-mac.zip | grep -v arm64)
+          fi
+          ditto -x -k "$ZIP" app
+          APP="$PWD/app/Nutation.app"
+          BIN="$APP/Contents/MacOS/Nutation"
+          [ "$(uname -m | sed s/x86_64/x64/)" = "${{ matrix.arch }}" ]
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          ASAR="$APP/Contents/Resources/app.asar" ELECTRON_RUN_AS_NODE=1 "$BIN" -e '
+            const m = process.env.ASAR + "/node_modules/";
+            const { FSRS } = require(m + "fsrs-rs-nodejs"); new FSRS([]);
+            const D = require(m + "better-sqlite3"); new D(":memory:").close();
+            console.log("native ok", process.platform, process.arch);'
+          "$BIN" > launch.log 2>&1 &
+          PID=$!
+          sleep 20
+          cat launch.log
+          if ! kill -0 "$PID" 2>/dev/null; then echo "::error::app exited during startup"; exit 1; fi
+          kill "$PID" || true
+          if grep -qE "App threw an error during load|Uncaught Exception|Cannot find module|ERR_DLOPEN_FAILED" launch.log; then
+            echo "::error::app failed during startup"; exit 1
+          fi
+
   # v49.108 / D274：发布侧补全（保持 electron-builder --publish never 的纪律，
   # 由独立 job 用 runner 自带 gh 发布）。tag v* 推送时把三平台产物 + latest*.yml +
   # *.blockmap 一并上传；blockmap 是 electron-updater 差分下载的前提（此前线上 404）。
   publish:
     name: publish GitHub Release
-    needs: build
+    needs: [build, smoke-mac]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

@@ -18,6 +18,7 @@
 // universal 构建不裁（保留全部，避免误删）。
 const fs = require("fs");
 const path = require("path");
+const { execFileSync } = require("child_process");
 
 // builder-util 的 Arch 枚举：ia32=0, x64=1, armv7l=2, arm64=3, universal=4
 const ARCH_NAMES = { 0: "ia32", 1: "x64", 2: "armv7l", 3: "arm64", 4: "universal" };
@@ -96,6 +97,55 @@ function pruneNative(context) {
   return { removed, platform, arch, skipped: false };
 }
 
+// D431：缺目标架构的原生模块时直接让打包失败。0.0.18 / 0.0.19 的 mac arm64 包就是缺了
+// fsrs-rs-nodejs-darwin-arm64，构建却全绿，用户一启动就崩。
+function missingNative(context) {
+  const platform = platformName(context);
+  const arch = archName(context);
+  const keep = keepPrebuilds(platform, arch);
+  if (!keep) return [];
+  const modulesDir = path.join(resourcesDir(context), "app.asar.unpacked", "node_modules");
+  const list = (dir) => {
+    try {
+      return fs.readdirSync(dir);
+    } catch {
+      return [];
+    }
+  };
+  const missing = [];
+  const prebuilds = list(path.join(modulesDir, "better-sqlite3", "prebuilds"));
+  if (!prebuilds.includes(`${platform}-${arch}.node`)) missing.push(`better-sqlite3 ${platform}-${arch}`);
+  const prefix = `fsrs-rs-nodejs-${platform}-${arch}`;
+  const hasFsrs = list(modulesDir).some(
+    (name) => name.startsWith(prefix) && list(path.join(modulesDir, name)).some((f) => f.endsWith(".node"))
+  );
+  if (!hasFsrs) missing.push(prefix);
+  return missing;
+}
+
+// D431：没有开发者证书时 electron-builder 会完全跳过签名，改过内容的 .app 没有资源封印，
+// Apple 芯片上下载后会被判「已损坏」。这里补 ad-hoc 签名；配置了证书则交给 electron-builder。
+// ad-hoc 不等于公证：首次打开仍需用户在「隐私与安全性」中放行。
+function adhocSignMac(context) {
+  if (platformName(context) !== "darwin" || process.platform !== "darwin") return false;
+  if (process.env.CSC_LINK || process.env.CSC_NAME) return false;
+  const resources = resourcesDir(context);
+  const app = path.resolve(resources, "..", "..");
+  const sign = (args) => execFileSync("codesign", ["--force", "--sign", "-", ...args], { stdio: "inherit" });
+  // --deep 不会处理 Resources 下的散装 Mach-O，原生模块须先单独签。
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".node")) sign([full]);
+    }
+  };
+  walk(path.join(resources, "app.asar.unpacked"));
+  sign(["--deep", app]);
+  execFileSync("codesign", ["--verify", "--deep", "--strict", app], { stdio: "inherit" });
+  return true;
+}
+
 module.exports = async function afterPack(context) {
   const result = pruneNative(context);
   if (result.skipped) {
@@ -106,5 +156,14 @@ module.exports = async function afterPack(context) {
     `[after-pack-prune-native] ${result.platform}/${result.arch}：移除 ${result.removed.length} 项` +
       (result.removed.length ? `（${result.removed.join(", ")}）` : "")
   );
+  const missing = missingNative(context);
+  if (missing.length) {
+    throw new Error(
+      `[after-pack] ${result.platform}/${result.arch} 安装包缺少原生模块：${missing.join(", ")}。` +
+        "请先用 npm install --no-save --force 补装目标架构的平台包（见 .github/workflows/build.yml）。"
+    );
+  }
+  if (adhocSignMac(context)) console.log(`[after-pack] ${result.platform}/${result.arch}：已补 ad-hoc 签名`);
 };
 module.exports.pruneNative = pruneNative;
+module.exports.missingNative = missingNative;

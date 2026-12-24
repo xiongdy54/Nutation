@@ -10,6 +10,19 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.20",
+    date: "2026-12-24",
+    items: [
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复 v0.0.18 和 v0.0.19 在 Apple 芯片（M 系列）的 Mac 上一启动就闪退的问题。受影响的用户请从下载页重新下载安装，原有学习数据不受影响。",
+          en: "Fixed v0.0.18 and v0.0.19 crashing on launch on Macs with Apple silicon (M-series). If you are affected, please download and install the app again; your study data is not affected."
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.19",
     date: "2026-12-24",
     items: [

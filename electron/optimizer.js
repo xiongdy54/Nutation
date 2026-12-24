@@ -1,7 +1,8 @@
 // FSRS 参数优化器（v12；v23 改造：配置走 fsrs_configs 不可变快照 + settings.app.fsrsConfigId 指针，D20）
 // 从 review_logs + cards 构建时序复习序列，训练个性化权重；delta_t 由 canonical 函数构建（§4.4.8，
 // 与调度器 elapsed_days 同语义）；应用/重置只移动指针、绝不修改配置内容（§4.4.10 不可变）。
-const { FSRS, FSRSItem, FSRSReview } = require("fsrs-rs-nodejs");
+// D431：原生训练模块按需加载——它只服务参数优化，缺失或损坏时不得拖垮整个应用启动。
+const loadFsrs = () => require("fsrs-rs-nodejs");
 const { calculateFsrsDeltaT } = require("./fsrsTime");
 const { DEFAULT_CONFIG_ID, DEFAULT_SCHEDULER_OPTIONS, FSRS_WEIGHTS_LEN, isValidWeights } = require("./fsrsConfig");
 
@@ -51,6 +52,7 @@ function sequenceTrainable(reviews) {
 
 // 每卡时序序列 → FSRSItem[]（仅训练路径构造原生对象）
 function buildTrainSet(db) {
+  const { FSRSItem, FSRSReview } = loadFsrs();
   const items = [];
   let reviewCount = 0;
   let cardCount = 0;
@@ -94,6 +96,7 @@ async function train(db, onProgress) {
   if (items.length === 0) {
     throw new Error("暂无复习记录，无法优化。先复习一些卡片吧。");
   }
+  const { FSRS } = loadFsrs();
   const f = new FSRS([]);
   const weights = await f.computeParameters(items, {
     // 审计 #4：numEpochs 属于 TrainingConfig（fsrs-rs-nodejs index.d.ts：ComputeParametersOption
