@@ -943,6 +943,8 @@ export const en: Record<string, string | { one: string; other: string }> = {
 
   // —— 复习 / 摘录复习 / AI 判答（ReviewView / ExtractReviewView / AnswerJudgeModal；RATING/VERDICT 档名为动态键）——
   "AI 判答": "AI judge",
+  "正面": "Front",
+  "背面": "Back",
   "题面": "Question",
   "输入你认为的答案…": "Type the answer as you'd say it…",
   "让 AI 判断": "Let AI judge",

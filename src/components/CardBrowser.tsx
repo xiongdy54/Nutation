@@ -29,6 +29,8 @@ import { useOverlayBackdrop } from "../lib/overlayDismiss";
 import { buildLineageTree, type LineageExtractRow, type LineageNode } from "../lib/cardLineage";
 // v48.61（D104）：背面辅助字段区（app.cardFaceExtras 三开关，与复习页同一组件）
 import CardFaceExtrasBlock from "./CardFaceExtras";
+import { CardCue } from "./genui/DraftFace";
+import { vocabFace } from "../lib/vocabFace";
 import { TypedAnswerFace, TypedPrompt, type TypedSession } from "./TypedAnswer";
 import { typedOf } from "../lib/typedAnswer";
 // v48.63（D107）：标签功能总开关——批量打标/详情标签区/构建器标签条件受其控制
@@ -119,7 +121,10 @@ function dueText(c: CardRecord): string {
 function frontPreview(c: CardRecord): string {
   const text = c.frontMarkdown || c.noteText;
   if (c.cardType === "imageOcclusion") return t("[图片遮挡] {text}", { text: mediaPreviewText(text) });
-  return mediaPreviewText(c.cardType === "cloze" ? parseCloze(text).render(null) : text);
+  const face = vocabFace(c.contextPrefix, text);
+  const shown = mediaPreviewText(c.cardType === "cloze" ? parseCloze(face.front).render(null) : face.front);
+  // 听音卡的题面只有发音按钮：列表里补上题头与单词，否则各行无法区分
+  return /[\p{L}\p{N}]/u.test(shown) ? shown : [face.prefix, c.dictJson?.word, shown].filter(Boolean).join(" · ");
 }
 
 // 来源展示：书名可能自带《》（导入时保留原书名），已带则不再包一层
@@ -2623,6 +2628,10 @@ export function CardFace({
   }
 
   const frontText = card.frontMarkdown || card.noteText;
+  // 语言卡：题头写明语言与作答方向，题面只留内容；旧句式的卡片在这里归一，编辑仍针对原文
+  const face = vocabFace(card.contextPrefix, frontText);
+  const cue = face.prefix ? <CardCue text={face.prefix} className="review-prefix" /> : null;
+  const hintLine = face.hint ? <p className="card-hint"><span>{T("提示")}</span>{face.hint}</p> : null;
 
   // v32（M7）单词卡发音按钮：听音卡嵌题面内、其余卡嵌答案区（dict_json.kind 分流；
   // 存量无 kind 卡按 front 前缀「发音：」判定）。stopPropagation 防触发翻面。
@@ -2693,7 +2702,7 @@ export function CardFace({
     //     正面所有空一起挖成[…]，背面按文本顺序列出每个空的答案；
     //   分答卡（per-blank 拆卡后每张 clozeOrds=[自己的 ord]）——只遮自己那空，
     //     其余空以原文正常显示在正面，背面只给本空答案。
-    const parsed = parseCloze(frontText);
+    const parsed = parseCloze(face.front);
     const maskOrds = card.clozeOrds && card.clozeOrds.length > 0 ? card.clozeOrds : parsed.ords;
     const masked = parsed.renderDetail(maskOrds);
     // 背面问题区与正面共用同一渲染——翻面前后逐字相同，挖空始终遮蔽（用户需求）
@@ -2709,23 +2718,24 @@ export function CardFace({
     return flipWrap(
       <>
         <div className="review-front">
-          {card.contextPrefix && <span className="review-prefix mono">{card.contextPrefix}</span>}
+          {cue}
           {md(questionText)}
+          {hintLine}
         </div>
       </>,
       <>
         <div className="review-back-q">
-          {card.contextPrefix && <span className="review-prefix mono">{card.contextPrefix}</span>}
+          {cue}
           {onEdit ? (
             <EditableField
               value={frontText}
               required
-              display={md(questionText)}
+              display={<>{md(questionText)}{hintLine}</>}
               onCommit={(t) => onEdit({ frontMarkdown: t, noteText: t })}
               renderEditor={(p) => <ClozeDraftEditor value={p.value} onDone={p.onDone} />}
             />
           ) : (
-            md(questionText)
+            <>{md(questionText)}{hintLine}</>
           )}
         </div>
         <div className="review-back-a">
@@ -2745,23 +2755,23 @@ export function CardFace({
   // v49.254 / D427：输入题——正面作答，背面核对。答案数据不完整时按问答卡显示。
   const typed = typedOf(card);
   if (typed) {
-    const prefix = card.contextPrefix && <span className="review-prefix mono">{card.contextPrefix}</span>;
+    const faceBody = <>{md(face.front)}{hintLine}</>;
     return flipWrap(
       <div className="review-front">
-        {prefix}
+        {cue}
         {typedSession ? (
-          <TypedPrompt key={typedSession.nonce} front={frontText} typed={typed} session={typedSession} extra={dj && isListeningVocab ? speakBtn : null} />
+          <TypedPrompt key={typedSession.nonce} front={face.front} typed={typed} session={typedSession} extra={<>{hintLine}{dj && isListeningVocab ? speakBtn : null}</>} />
         ) : (
-          md(frontText)
+          faceBody
         )}
       </div>,
       <>
         <div className="review-back-q">
-          {prefix}
+          {cue}
           {onEdit ? (
-            <EditableField value={frontText} required onCommit={(t) => onEdit({ frontMarkdown: t, noteText: t })} renderEditor={editMd} />
+            <EditableField value={frontText} display={faceBody} required onCommit={(t) => onEdit({ frontMarkdown: t, noteText: t })} renderEditor={editMd} />
           ) : (
-            md(frontText)
+            faceBody
           )}
         </div>
         <div className="review-back-a">
@@ -2781,19 +2791,19 @@ export function CardFace({
   return flipWrap(
     <>
       <div className="review-front">
-        {card.contextPrefix && <span className="review-prefix mono">{card.contextPrefix}</span>}
-        {md(frontText)}
+        {cue}
+        {md(face.front)}
         {/* v32（M7）：听音卡发音按钮嵌入题面字段（存量无 kind 卡按 front 前缀「发音：」判定） */}
         {dj && isListeningVocab && speakBtn}
       </div>
     </>,
     <>
       <div className="review-back-q">
-        {card.contextPrefix && <span className="review-prefix mono">{card.contextPrefix}</span>}
+        {cue}
         {onEdit ? (
-          <EditableField value={frontText} required onCommit={(t) => onEdit({ frontMarkdown: t, noteText: t })} renderEditor={editMd} />
+          <EditableField value={frontText} display={md(face.front)} required onCommit={(t) => onEdit({ frontMarkdown: t, noteText: t })} renderEditor={editMd} />
         ) : (
-          md(frontText)
+          md(face.front)
         )}
         {dj && isListeningVocab && speakBtn}
       </div>

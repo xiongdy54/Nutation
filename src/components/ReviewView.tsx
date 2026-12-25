@@ -1445,7 +1445,6 @@ export default function ReviewView({
                   <span className="grade-name">
                     {T(RATING_LABEL[p.rating])}
                   </span>
-                  {p.rating === suggested && <span className="grade-suggest">{T("建议")} · {bindingHint("review.acceptSuggested")}</span>}
                   <span className="grade-due mono">{p.dueText}</span>
                 </button>
               );

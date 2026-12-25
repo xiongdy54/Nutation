@@ -182,6 +182,12 @@ function cropImageDataUrl(dataUrl: string, bbox: OcclusionRect): Promise<string>
   });
 }
 
+/** 一批候选的标识（编辑、接受不改变它） */
+export function panelRunKey(p: Pick<AiPanelState, "kind" | "text" | "batchId" | "startedAt"> | null | undefined): string {
+  return p ? [p.kind, p.batchId ?? "", p.startedAt ?? "", p.text].join("|") : "";
+}
+const draftKey = (d: CardDraft) => [d.cardType, d.contextPrefix ?? "", d.cloze || d.front, d.back].join("|");
+
 /** AI 面板状态（原 Reader.tsx 内联类型，逐字搬入） */
 export interface AiPanelState {
   kind: "explain" | "cards" | "occlusion";
@@ -381,8 +387,15 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     };
   }
   const aiCancelRef = useRef<{ cards: (() => void) | null; explain: (() => void) | null }>({ cards: null, explain: null });
+  /** 本地制卡（词典 / 语句拆解）的先后序号：查词是异步的，后点的为准 */
+  const localRunSeq = useRef(0);
+  /** 当前原句里已接受的本地候选 */
+  const localAcceptedRef = useRef<{ text: string; keys: Set<string> }>({ text: "", keys: new Set() });
+  /** 正在入库的候选：连点「接受」只入库一次 */
+  const acceptingRef = useRef(new Set<string>());
   function beginAIRun(kind: "cards" | "explain"): number {
     aiRunSeq.current[kind] += 1;
+    if (kind === "cards") localRunSeq.current += 1; // 还在查词的本地制卡让位给这一轮
     aiCancelRef.current[kind]?.();
     aiCancelRef.current[kind] = null;
     return aiRunSeq.current[kind];
@@ -1320,7 +1333,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         "card-generation"
       );
       setCardsPanel((p) => {
-        if (!p || !p.drafts) return p;
+        if (!p || !p.drafts || panelRunKey(p) !== panelRunKey(panel)) return p; // 期间已换成另一批候选
         const start = p.drafts.length;
         const supplemental = new Set(p.supplemental ?? []);
         for (let k = 0; k < result.cards.length; k++) supplemental.add(start + k);
@@ -1350,6 +1363,19 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
 
   async function acceptDraft(draft: CardDraft, draftIndex: number, edited?: Partial<CardDraft>) {
     if (cardsPanel?.accepted?.has(draftIndex)) return; // 防重复入队
+    const lock = `${panelRunKey(cardsPanel)}#${draftIndex}`;
+    if (acceptingRef.current.has(lock)) return;
+    acceptingRef.current.add(lock);
+    try {
+      await acceptDraftOnce(draft, draftIndex, edited);
+    } finally {
+      acceptingRef.current.delete(lock);
+    }
+  }
+
+  async function acceptDraftOnce(draft: CardDraft, draftIndex: number, edited?: Partial<CardDraft>) {
+    const run = panelRunKey(cardsPanel);
+    const localText = cardsPanel?.localTitle ? cardsPanel.text : null;
     const d = { ...draft, ...edited };
     // v48.60（D101 §1.4④）：批注标签继承——草稿无标签时并入来源摘录的批注标签（用户事后可改）；
     // v48.63（D107）：标签总开关关闭时不继承（AI 卡不带标签落库）
@@ -1373,8 +1399,10 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       // v48（M15，D41-⑥）：同一导图节点产出的多卡同日只放行一张（M12 同源延后语义）
       siblingKey: mmNodeId ? `act:mindmap-${mmNodeId}` : d.siblingKey
     });
+    if (localText !== null && localAcceptedRef.current.text === localText) localAcceptedRef.current.keys.add(draftKey(draft));
+    // 入库期间候选可能已换成另一批，序号不能标到新的一批上
     setCardsPanel((p) =>
-      p && p.drafts
+      p && p.drafts && panelRunKey(p) === run
         ? { ...p, accepted: new Set([...(p.accepted ?? []), draftIndex]) }
         : p
     );
@@ -1870,6 +1898,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     const raw = String(rawText ?? "").normalize("NFKC").trim();
     if (!raw) return;
     if (!isVocabSelection(raw)) throw new Error(T("仅支持单个单词或短语（最多 3 个词、30 字以内）"));
+    const seq = ++localRunSeq.current;
     const loc = A().lookupLocator();
     const reading = buildReadingContext({
       selectedText: raw,
@@ -1889,6 +1918,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     }
     const sourceTitle = A().labels.sourceTitle || T("词典:{source}", { source: entry.source });
     const drafts = buildVocabCardDrafts(entry, reading, { sourceTitle });
+    if (seq !== localRunSeq.current) return;
+    beginAIRun("cards");
     setCardsPanel({
       kind: "cards",
       text: raw,
@@ -1902,30 +1933,32 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     });
   }
 
-  /** v49.250 / D423：写入本地候选。同一原句的候选逐次追加（不冲掉还没接受的），题面相同的不重复 */
+  /**
+   * 写入本地候选：每次制卡都换成当前内容的候选，不与上一次的混在一起。
+   * 同一原句里已经接受过的卡片仍标为已接受，回头再点同一个词不会重复入库。
+   */
   function pushLocalDrafts(text: string, localTitle: string, drafts: CardDraft[]) {
-    setCardsPanel((p) => {
-      const same = p?.kind === "cards" && p.localTitle === localTitle && p.text === text && !p.running;
-      const prev = same ? p.drafts ?? [] : [];
-      const known = new Set(prev.map((d) => `${d.cardType}|${d.front}`));
-      return {
-        kind: "cards",
-        text,
-        running: false,
-        drafts: [...prev, ...drafts.filter((d) => !known.has(`${d.cardType}|${d.front}`))],
-        accepted: same ? p.accepted ?? new Set<number>() : new Set<number>(),
-        blockReasons: [],
-        kps: [],
-        localVocab: true,
-        localTitle,
-        startedAt: Date.now()
-      };
+    beginAIRun("cards"); // 仍在生成的 AI 候选不得随后覆盖这一批
+    if (localAcceptedRef.current.text !== text) localAcceptedRef.current = { text, keys: new Set() };
+    const done = localAcceptedRef.current.keys;
+    setCardsPanel({
+      kind: "cards",
+      text,
+      running: false,
+      drafts,
+      accepted: new Set(drafts.flatMap((d, i) => (done.has(draftKey(d)) ? [i] : []))),
+      blockReasons: [],
+      kps: [],
+      localVocab: true,
+      localTitle,
+      startedAt: Date.now()
     });
   }
 
   /** v49.250 / D423：语句拆解 → 固定卡型候选（不经 AI）。词语的读音先查本地词典，查不到不阻塞 */
   async function makeParseCards(block: ParseBlock, picked: ParseItem[]) {
     if (!picked.length) return;
+    const seq = ++localRunSeq.current;
     // D432：制卡前先按词典核对原形与读音，卡面不直接采用 AI 的写法
     const items = await (await import("./genui/parseVerify")).verifyParseItems(block, picked);
     const { buildParseDrafts, lookupForms } = await import("./genui/parseCards");
@@ -1943,11 +1976,14 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         })
       );
     }
+    if (seq !== localRunSeq.current) return; // 核对期间又点了别的词：只保留最后一次
     pushLocalDrafts(block.sentence, T("语句拆解 · 本地生成（无需 AI）"), buildParseDrafts(block, items, { sourceTitle: A().labels.sourceTitle, dict }));
   }
 
   async function makeContrastCards(block: ParseBlock, item: ParseItem, detail: ParseDetail) {
+    const seq = ++localRunSeq.current;
     const { buildContrastDrafts } = await import("./genui/parseCards");
+    if (seq !== localRunSeq.current) return;
     pushLocalDrafts(block.sentence, T("语句拆解 · 本地生成（无需 AI）"), buildContrastDrafts(block, item, detail, { sourceTitle: A().labels.sourceTitle }));
   }
 

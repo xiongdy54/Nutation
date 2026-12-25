@@ -5,7 +5,8 @@
 // Manager 通过注入的 provider 对象工作（lookup(rawText, ctx)），因此 node 单测无需网络。
 // i18n：仅用户可见的报错前缀走 t()（查询词/词典数据仍按原文入库；L420 的「超时」子串匹配
 // 依赖 zh 报错原文，保持不译以免控制流分叉）。
-import { deinflect, speechText } from "./jaInflect";
+import { deinflect, isKana, speechText, toHiragana } from "./jaInflect";
+import { cueOf } from "./vocabFace";
 import { BLANK, wrapAnswer, type AnswerSpec } from "./typedAnswer";
 import { t } from "./i18n";
 import type { CardDraft } from "./cards";
@@ -272,6 +273,12 @@ export function cueName(lang: string): string {
   return label === "中文" ? "中文" : label.replace(/语$/, "文");
 }
 
+/** 题头用的语言名；未知语言写「外语」 */
+export function cueLang(lang: string): string {
+  const label = languageLabel(lang);
+  return label === "词汇" ? "外语" : label;
+}
+
 /** 音标规范包裹：无音标→""；已带 / 或 [ →原样；否则包 /…/（ECDICT 音标常为 'mɒrәl 裸串） */
 export function fmtPhonetic(p: string | null | undefined): string {
   const t = String(p ?? "").trim();
@@ -282,11 +289,10 @@ export function fmtPhonetic(p: string | null | undefined): string {
 
 /**
  * 单词卡快照组装（纯函数，D18 合规：每张独立卡，各自独立 FSRS 调度；落库时各自快照文本）。
- * 卡面模板（v32 用户拍板句式；前缀=语言名标签，ECDICT pos 频次码「j:93/n:7」一律不入卡面）：
- *   ① 中→外 front `释义：<释义>（请回忆英文拼写）`（cue 随语言变：日文/法文…） back `词（读法） /音标/`
- *   ② 外→中 front `拼写：<词>（请回忆单词含义）` back `/音标/` + 空行 + 释义（front 不带音标——发音是回忆目标）
- *   ③ 听音 front `发音：（请回忆英文拼写与单词含义）`（无 🔊 字符——功能按钮由 CardFace 嵌入题面内；
- *      音频=TTS 默认/在线音频可切） back 同① + 空行释义
+ * 卡面模板：题头（contextPrefix，见 vocabFace.ts）写明语言与作答方向，题面只放内容本身；ECDICT pos 频次码「j:93/n:7」一律不入卡面：
+ *   ① 释义 → 英语 front `<释义>` back `词（读法） /音标/`
+ *   ② 英语 → 释义 front `<词>` back 读法 / 音标 + 空行 + 释义（front 不带读音——读音是回忆目标）
+ *   ③ 听音 → 英语 · 释义 front 仅发音令牌（不泄露答案） back 同① + 空行释义
  *   ④ 原句挖空 front 原句挖空 + 空行 `（提示：<释义>）`——挖空答案不唯一，用词义锁定（调研结论：
  *      不引本地翻译引擎，词义即查词所得，纯本地零依赖；整句译文入可选池） back 同① + 空行释义
  * kinds：缺省=全部 4 种；传入子集则按全集顺序过滤（非法值忽略）。
@@ -296,15 +302,18 @@ export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, ki
     (kinds ?? VOCAB_KINDS).filter((k): k is VocabKind => VOCAB_KINDS.includes(k))
   );
   const foreign = entry.word;
-  const reading = entry.reading && entry.reading !== foreign ? `（${entry.reading}）` : "";
-  const phon = fmtPhonetic(entry.pronunciation);
+  // 日语词典常把假名放在音标字段：一律当作读音，不再写成 /たべる/，也不重复
+  const kanaPron = entry.language === "ja" && !!entry.pronunciation && isKana(toHiragana(entry.pronunciation));
+  const readingText = String(entry.reading || (kanaPron ? entry.pronunciation : "") || "").trim();
+  const readingLine = readingText !== foreign ? readingText : "";
+  const reading = readingLine ? `（${readingLine}）` : "";
+  const phon = kanaPron ? "" : fmtPhonetic(entry.pronunciation);
   const zh = entry.definitions.slice(0, 2).join("；") || "(暂无释义)";
   const sentence = ctx.sentence || ctx.selectedText;
   const clozeText = sentence.includes(ctx.selectedText)
     ? sentence.replace(ctx.selectedText, `{{c1::${escCloze(ctx.selectedText)}}}`)
     : `…{{c1::${escCloze(ctx.selectedText)}}}…（${sentence}）`;
-  const prefix = `${languageLabel(entry.language)}:`;
-  const cue = cueName(entry.language);
+  const lang = cueLang(entry.language);
   const wordLine = `${foreign}${reading}${phon ? ` ${phon}` : ""}`;
   // v49.237 / D409：听音卡题面用无标签令牌（不泄露答案明文）；其余三卡在背面词头行后追加同一令牌
   const spoken = entry.speech ?? (entry.language === "ja" ? speechText(foreign, entry.reading || entry.pronunciation) : foreign);
@@ -312,35 +321,35 @@ export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, ki
   const audioToken = npHref ? buildAudioMarkdown("", npHref) : "";
   const withToken = (line: string) => [line, audioToken].filter(Boolean).join(" ");
   // D427：输入题的答案是第一段代码，读音 / 音标 / 发音 / 释义作为补充说明在核对后显示
-  const sayLine = withToken([reading, phon].filter(Boolean).join(" "));
+  const sayLine = withToken([readingLine, phon].filter(Boolean).join(" "));
   const inSentence = sentence.trim() !== ctx.selectedText.trim() && sentence.includes(ctx.selectedText) ? clozeToInput(clozeText) : null;
   const all: VocabDraft[] = [
     {
       kind: "zh2foreign",
       cardType: "qa",
-      front: `释义：${zh}（请回忆${cue}拼写）`,
+      front: zh,
       back: withToken(wordLine),
       cloze: null,
-      contextPrefix: prefix,
+      contextPrefix: cueOf(lang, "form"),
       example: sentence,
     },
     {
       kind: "foreign2zh",
       cardType: "qa",
-      front: `拼写：${foreign}（请回忆单词含义）`,
-      // foreign2zh 的 front 不放令牌（发音是回忆目标）；令牌入背面音标行首
-      back: [withToken(phon), zh].filter(Boolean).join("\n\n"),
+      front: foreign,
+      // foreign2zh 的 front 不放令牌（发音是回忆目标）；读音、音标与令牌入背面首行
+      back: [sayLine, zh].filter(Boolean).join("\n\n"),
       cloze: null,
-      contextPrefix: prefix,
+      contextPrefix: cueOf(lang, "meaning"),
       example: sentence,
     },
     {
       kind: "listening",
       cardType: "qa",
-      front: `发音：${audioToken}（请回忆${cue}拼写与单词含义）`,
+      front: audioToken || "🔊",
       back: `${withToken(wordLine)}\n\n${zh}`,
       cloze: null,
-      contextPrefix: prefix,
+      contextPrefix: cueOf(lang, "both", "word", true),
       example: sentence,
     },
     {
@@ -349,37 +358,37 @@ export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, ki
       front: `${clozeText}\n\n（提示：${zh}）`,
       back: `${withToken(wordLine)}\n\n${zh}`,
       cloze: clozeText,
-      contextPrefix: prefix,
+      contextPrefix: cueOf(lang, "cloze"),
       example: sentence,
     },
     {
       kind: "spelling",
       cardType: "typed",
-      front: `释义：${zh}（请输入${cue}拼写）`,
+      front: zh,
       back: wrapAnswer(foreign, sayLine),
       answerSpec: spellingSpec(entry.language),
       cloze: null,
-      contextPrefix: prefix,
+      contextPrefix: cueOf(lang, "form"),
       example: sentence,
     },
     ...(audioToken ? [{
       kind: "dictation" as const,
       cardType: "typed" as const,
-      front: `发音：${audioToken}（请输入听到的${cue}单词）`,
+      front: audioToken,
       back: wrapAnswer(foreign, [sayLine, zh].filter(Boolean).join("\n\n")),
       answerSpec: spellingSpec(entry.language),
       cloze: null,
-      contextPrefix: prefix,
+      contextPrefix: cueOf(lang, "form", "word", true),
       example: sentence,
     }] : []),
     ...(inSentence ? [{
       kind: "clozeInput" as const,
       cardType: "typed" as const,
       front: `${inSentence.front}\n\n（提示：${zh}）`,
-      back: wrapAnswer(inSentence.answer, withToken(wordLine)),
+      back: wrapAnswer(inSentence.answer, inSentence.answer === foreign ? sayLine : withToken(wordLine)),
       answerSpec: spellingSpec(entry.language, true),
       cloze: null,
-      contextPrefix: prefix,
+      contextPrefix: cueOf(lang, "cloze"),
       example: sentence,
     }] : []),
   ];

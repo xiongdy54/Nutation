@@ -2069,7 +2069,9 @@ export async function createAcceptedCard(
     ids.push(created.id);
     // D276（审计 #56）：lint 问题一次批量写（原逐条 addIssue = N 次 checkpoint）；载荷与顺序原样
     await cardsApi.addIssues(issues.map((issue) => ({ cardId: created.id, ...issue, source: "lint" })));
-    const similar = await similaritySearch.findSimilar(dd.front || cloze, 2);
+    // 题面只有发音按钮时没有可比较的文字，不做相似检索（否则所有听音卡互相误报）
+    const probe = dd.front || cloze;
+    const similar = /[\p{L}\p{N}]/u.test(mediaPreviewText(probe)) ? await similaritySearch.findSimilar(probe, 2) : [];
     if (similar.length > 0) {
       await cardsApi.addIssue({
         cardId: created.id,

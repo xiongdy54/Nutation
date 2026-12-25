@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createAcceptedCard, type CardDraft, type CardRecord } from "../lib/cards";
 import { eventBus } from "../lib/eventbus";
+import DraftFace from "./genui/DraftFace";
 import { IconAlert } from "./icons";
 import { useT } from "../lib/i18n";
 
@@ -53,14 +54,9 @@ export default function ContrastDraftList({
       {error && <p className="ai-draft-warnings"><IconAlert size={14} /> {error}</p>}
       {drafts.map((d, i) => (
         /* 已处理态走既有 .ai-draft-accepted（opacity .6 + grey-1 底） */
-        <div key={i} className={`ai-draft ${accepted.has(i) || skipped.has(i) ? "card-fill ai-draft-accepted" : "card-outlined"}`}>
-          <div className="ai-draft-front">
-            <span className="ai-draft-type mono">{d.cardType}</span>
-            {d.contextPrefix && <span className="ai-draft-prefix mono">{d.contextPrefix}</span>}
-            <div className="ai-draft-text">{d.front}</div>
-          </div>
-          <div className="ai-draft-back">{d.back}</div>
-          <div className="ai-actions">
+        <div key={i} className={`ai-draft ${accepted.has(i) || skipped.has(i) ? "card-fill is-done" : "card-outlined"}`}>
+          <DraftFace draft={d} />
+          <div className="ai-actions ai-draft-foot">
             {accepted.has(i) ? (
               <span className="form-hint state-ok">{T("已入库")}</span>
             ) : skipped.has(i) ? (

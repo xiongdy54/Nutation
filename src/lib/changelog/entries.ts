@@ -10,6 +10,33 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.22",
+    date: "2026-12-25",
+    items: [
+      {
+        kind: "improved",
+        text: {
+          zh: "外语单词与语句拆解生成的卡片采用了新的题头与题面：卡片顶部直接写明语言和考查方向，例如「释义 → 英语」「英语 → 释义」「听音 → 英语 · 释义」；题面只显示要回答的内容，不再夹带「释义：」「拼写：」「请回忆…」这类提示语句。已有卡片无需重新制作，打开时会自动按新样式显示，编辑时仍按原本的文字修改。背面统一带读音与发音按钮；日语卡片即使词典把假名写在音标栏，也会按读音显示，每个卡型的背面都能看到假名；挖空题的释义提示单独以小字显示。",
+          en: "Foreign-language vocabulary cards and sentence-analysis cards now use a new header and front: the top of the card states the language and what you need to recall, such as “Meaning → English,” “English → Meaning,” and “Listening → English · Meaning,” while the front shows only the content to answer, without lines like “Meaning:”, “Spelling:”, or “Please recall…”. Cards you already have do not need to be recreated — they appear in the new form automatically, and editing still changes their original text. The back always includes the reading and a pronunciation button; Japanese cards show kana as a reading even when the dictionary stores it in the phonetic field, so every card type shows kana on the back, and cloze hints appear separately in small text."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "制卡台候选卡片重新排版：每张卡分为题头、正面、背面与操作区，正面和背面各有小字标注，背面垫浅底以便区分；已被接受的卡片会收成一行，只显示题头与题面，把位置让给还没处理的卡片。词典面板、对比卡与重新生成弹窗也采用同一卡面。现在每次重新制卡都会用新一批候选替换上一批并回到列表顶部，不再越叠越长；在同一原句里已经接受过的卡片，切换到别的词再切换回来仍会标为已接受，连点「接受」也只会加入一张。",
+          en: "Candidate cards in the card workbench have a new layout: each card is split into a header, front, back, and actions, with small labels marking the front and back and a light background behind the back; accepted cards in the list collapse into a single row showing only their header and front, leaving room for cards you have not handled yet. The dictionary panel, comparison cards, and regenerate dialog use the same card face. Each new card generation now replaces the previous candidates and scrolls back to the top instead of piling up; cards you already accepted from the same original sentence stay marked as accepted when you switch to another word and back, and clicking Accept repeatedly only adds one card."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复制卡台的几处并发问题：连续点击不同词语或不同句子制卡时只保留最后一次的结果，先前还在查询或核对中的候选不会随后覆盖新列表；AI 制卡还在生成时改用本地制卡，迟到的 AI 候选也不会盖掉新候选；只显示发音按钮的听音卡不再被相似卡提醒误判为彼此相似。",
+          en: "Fixed several concurrency issues in the card workbench: when you generate cards for different words or sentences in quick succession, only the latest result is kept and earlier lookups or checks no longer overwrite the new list; starting local card creation while AI card generation is still running no longer lets the late AI result replace the new candidates; and listening cards whose front contains only a pronunciation button are no longer flagged as similar to each other."
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.21",
     date: "2026-12-24",
     items: [

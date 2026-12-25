@@ -4360,38 +4360,84 @@ body.motion-off .regen-glyph.is-busy .regen-glyph-alt { opacity: 0.55; }
 }
 .ai-block-reasons p { margin: 0 0 var(--sp-1); font-weight: 600; }
 .ai-block-reasons ul { margin: 0; padding-left: var(--sp-4); }
+/* 候选卡：一个描边框＝一张卡。题头 / 正面 / 背面 / 操作四段；背面垫一层浅底，左栏小字标明正反 */
 .ai-draft {
-  /* 表面走「卡片四类」：未处理 = .card-outlined（hairline 框），
-     已处理 = .card-fill（灰底、无框）。原先 .ai-draft-accepted 在描边上
-     再叠灰底，同一张卡同时命中两类，是规范点名的混用。 */
-  padding: var(--sp-3);
+  flex: none;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
+  overflow: hidden;
 }
-.ai-draft-accepted { opacity: 0.6; }
-.ai-draft-accepted-badge {
-  font-size: var(--fs-meta);
-  font-weight: 600;
-  color: var(--success);
+.ai-draft + .ai-draft { margin-top: var(--sp-1); }
+.ai-draft.card-outlined { border-color: var(--border-strong); }
+.ai-draft.is-done { opacity: 0.6; }
+.ai-draft-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
 }
-.ai-draft-front { display: flex; flex-direction: column; gap: var(--sp-1); }
-.ai-draft-type,
-.ai-draft-prefix {
+.card-cue { font-size: var(--fs-meta); color: var(--text-secondary); letter-spacing: 0.02em; }
+.card-cue b { font-weight: 600; color: var(--text-primary); }
+.ai-draft-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-left: auto;
   font-size: var(--fs-meta);
   color: var(--text-helper);
 }
-.ai-draft-type { font-weight: 600; text-transform: uppercase; }
-.ai-draft-text { font-size: var(--fs-body); font-weight: 500; }
-.ai-draft-back {
-  font-size: var(--fs-secondary);
-  color: var(--text-secondary);
-  border-top: var(--bw-hairline) solid var(--border-subtle);
-  padding-top: var(--sp-2);
+.ai-draft-meta > * + *::before { content: "·"; margin: 0 var(--sp-1); color: var(--text-helper); }
+.ai-draft-meta .is-warn { color: var(--warning); }
+.ai-draft-side {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: var(--sp-3);
+  padding: var(--sp-3);
 }
-.ai-draft-notes { font-size: var(--fs-meta); color: var(--text-helper); }
+.ai-draft-front { padding-top: var(--sp-1); padding-bottom: var(--sp-4); }
+.ai-draft-back { background: var(--surface-card-fill); border-top: var(--bw-hairline) solid var(--border-subtle); }
+.ai-draft-label { font-size: var(--fs-meta); color: var(--text-helper); user-select: none; }
+.ai-draft-text { min-width: 0; line-height: 1.6; overflow-wrap: anywhere; color: var(--text-primary); }
+.ai-draft-front .ai-draft-text { font-size: 16px; font-weight: 600; }
+.ai-draft-front .ai-draft-text.is-sentence { font-size: 15px; font-weight: 400; }
+.ai-draft-back .ai-draft-text { font-size: var(--fs-body); }
+.ai-draft-text p, .ai-draft-text li { font-size: inherit; line-height: inherit; }
+.ai-draft-text p { margin: 0 0 var(--sp-1); }
+.ai-draft-text > :last-child, .ai-draft-text > :last-child > p:last-child { margin-bottom: 0; }
+.ai-draft-answer { font-weight: 600; }
+/* 挖空题的释义提示：小字一行，不与句子争主次 */
+.card-hint { margin: var(--sp-2) 0 0; font-size: var(--fs-secondary); font-weight: 400; line-height: 1.6; color: var(--text-secondary); letter-spacing: 0; }
+.card-hint > span { margin-right: var(--sp-2); font-size: var(--fs-meta); color: var(--text-helper); }
+.ai-draft-text > .card-hint, .review-front .card-hint, .review-back .card-hint { margin: var(--sp-2) 0 0; font-size: var(--fs-secondary); line-height: 1.6; }
+.ai-draft-foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  border-top: var(--bw-hairline) solid var(--border-subtle);
+}
+.ai-draft-foot.ai-actions { flex-direction: row; }
+.side-dock .ai-draft-foot .ai-actions { margin-top: 0; }
+/* 已接受：收成一行，让出位置给还没处理的卡 */
+.ai-draft-accepted {
+  flex-direction: row;
+  align-items: baseline;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+}
+.ai-draft-accepted-badge { flex: none; font-size: var(--fs-meta); color: var(--success); }
+.ai-draft-accepted-badge svg { vertical-align: -2px; }
+.ai-draft-accepted-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-secondary); color: var(--text-secondary); }
+.ai-draft-type { white-space: nowrap; }
+.ai-draft-notes { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); color: var(--text-helper); }
 .ai-draft-warnings { font-size: var(--fs-meta); color: var(--warning); }
-.ai-draft-issues { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
+.ai-draft-issues { display: flex; flex-direction: column; gap: 2px; }
+/* 质检提示：只用字色分级，不铺色块 */
+.ai-draft-issues .lint { padding: 0; background: none; color: var(--text-helper); }
+.ai-draft-issues .lint-warn { color: var(--warning); }
+.ai-draft-issues .lint-error { color: var(--error); }
 .lint {
   font-size: var(--fs-meta);
   padding: 1px var(--sp-1);
@@ -4742,11 +4788,8 @@ body.motion-off .review-progress > b { transition: none; }
   cursor: default;
 }
 .review-prefix {
-  display: inline-block;
+  display: block;
   font-size: var(--fs-meta);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--text-helper);
   margin-bottom: var(--sp-2);
 }
 .review-front {
@@ -4829,12 +4872,12 @@ body.motion-off .review-progress > b { transition: none; }
 }
 .typed-case:hover { color: var(--text-primary); }
 .typed-case[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
-.review-bar .grade.is-suggested { border-color: var(--accent); }
-.grade-suggest { font-size: var(--fs-meta); color: var(--accent); }
-/* 建议档多一段标签：按内容让宽，避免档名被裁；极窄时只留边框提示 */
-.review-bar .grade-row:has(.is-suggested) { grid-template-columns: repeat(4, minmax(max-content, 1fr)); }
-@container (max-width: 360px) { .review-bar .grade .grade-suggest { display: none; } }
-.review-bar .grade:hover:not([disabled]) .grade-suggest { color: inherit; }
+/* 输入题核对后的建议档：不追加「建议 · 回车」文字，按钮常驻该档 hover 时的整钮强调色填充态 */
+.review-bar .grade-again.is-suggested:not([disabled]) { background: var(--error); border-color: var(--error); color: var(--error-on); }
+.review-bar .grade-hard.is-suggested:not([disabled]) { background: var(--warning); border-color: var(--warning); color: var(--warning-on); }
+.review-bar .grade-easy.is-suggested:not([disabled]) { background: var(--success); border-color: var(--success); color: var(--success-on); }
+.review-bar .grade.recommended.is-suggested:not([disabled]) { background: var(--accent); border-color: var(--accent); color: var(--accent-on); }
+.review-bar .grade.is-suggested:not([disabled]) .grade-due { color: inherit; opacity: 0.85; }
 /* v29（D26）看图问答卡：正面图下方的题面文字（图文混排卡面） */
 .review-front-text {
   font-size: var(--fs-title-l);
@@ -5054,13 +5097,6 @@ body.motion-off .review-progress > b { transition: none; }
   border-top: var(--bw-hairline) solid var(--border-subtle);
   font-size: var(--fs-meta);
   color: var(--text-secondary);
-}
-.ai-draft-supplement {
-  display: inline-block;
-  padding: 0 var(--sp-2);
-  border: 1px solid var(--accent);
-  color: var(--accent);
-  margin-left: var(--sp-2);
 }
 /* ---------- v25 图片聚焦（正文图片点选：上浮 + 周围模糊 + 顶部悬浮选区工具条） ---------- */
 /* 层级：高于阅读器控件与目录，低于 toast；覆盖层自身承载模糊，图片在模糊层之上 */

@@ -4,12 +4,14 @@
 import { useState } from "react";
 import { lintCard, needsAttribution, parseCloze, switchTypedDraft, type CardDraft, type CardQualifier } from "../../lib/cards";
 import { sanitizeDomain } from "../../lib/udc";
-import { IconAlert } from "../icons";
+import { IconAlert, IconCheck } from "../icons";
 import { useT } from "../../lib/i18n";
-import ReadMarkdown from "../editor/ReadMarkdown";
 import { MdField } from "../editor/CardFields";
 import { PlainAnswerField } from "../editor/PlainAnswerField";
 import { typedOf, wrapAnswer } from "../../lib/typedAnswer";
+import { mediaPreviewText } from "../../lib/media/mediaSegments";
+import { vocabFace } from "../../lib/vocabFace";
+import DraftFace from "./DraftFace";
 import KpAttributionChip from "./KpAttributionChip";
 
 // 防 AI 返回字段类型漂移导致渲染崩溃（ruleNotes/warnings 可能是字符串）
@@ -17,6 +19,19 @@ export function toList(v: unknown): string[] {
   if (Array.isArray(v)) return v.map((x) => String(x));
   if (typeof v === "string" && v.trim()) return v.split(/[,;；、]/).map((s) => s.trim()).filter(Boolean);
   return [];
+}
+
+/** 改挖空文本：入库用的是 front（挖空文本 + 可选提示行），两处必须一起改，否则改动不会保存 */
+export function clozePatch(d: CardDraft, next: string): Pick<CardDraft, "cloze" | "front"> {
+  const old = d.cloze || d.front;
+  return { cloze: next, front: old && d.front.includes(old) ? d.front.replace(old, () => next) : d.front || next };
+}
+
+/** 已接受的卡收成一行：题头 + 题面（只有发音的题面靠题头辨认） */
+function acceptedText(d: CardDraft): string {
+  const face = vocabFace(d?.contextPrefix, String(d?.front ?? ""));
+  const text = d?.cardType === "cloze" ? parseCloze(d.cloze || face.front).render(null) : face.front;
+  return [face.prefix.replace(/[:：]\s*$/, ""), mediaPreviewText(text)].filter(Boolean).join("　");
 }
 
 /** D121 §2.6：归属标签文案（模块级纯函数——tr 由调用方传 useT 的 T，node 侧缺省恒等） */
@@ -89,12 +104,8 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
         if (panel.accepted?.has(i)) {
           return (
             <div key={i} className="ai-draft card-fill ai-draft-accepted">
-              <div className="ai-draft-accepted-badge">{T("已加入 FSRS 队列")}</div>
-              <div className="ai-draft-front">
-                <div className="ai-draft-text">
-                  <ReadMarkdown text={String(rawDraft?.front ?? "")} />
-                </div>
-              </div>
+              <span className="ai-draft-accepted-badge"><IconCheck size={14} /> {T("已加入 FSRS 队列")}</span>
+              <span className="ai-draft-accepted-text">{acceptedText(rawDraft)}</span>
             </div>
           );
         }
@@ -131,9 +142,9 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
         const typed = typedOf({ cardType: d.cardType, answerSpec: d.answerSpec, backMarkdown: d.back });
         const occlLabel = d.occlusion?.label ? d.occlusion.label : "";
         return (
-          <div key={i} className="ai-draft">
+          <div key={i} className="ai-draft card-outlined">
             {isEditing ? (
-              <>
+              <div className="ai-draft-foot">
                 {/* v49.237 / D409：草稿内联编辑改用统一 Markdown 编辑器（MdField），读态走 ReadMarkdown */}
                 <MdField
                   value={shownFront}
@@ -169,10 +180,8 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
                     onClick={() => {
                       // 把编辑写回父组件 state（drafts 数组本体）
                       onEdit(i, {
-                        ...(d.cardType === "cloze" ? { cloze: shownFront } : { front: shownFront }),
                         back: typed ? wrapAnswer(editText.back?.trim() ? editText.back : typed.answer, typed.note) : shownBack,
-                        // 编辑后 front/cloze 变了，同步 noteText 的来源字段
-                        front: d.cardType === "cloze" ? d.front : shownFront
+                        ...(d.cardType === "cloze" ? clozePatch(d, shownFront) : { front: shownFront })
                       });
                       setEditValues((v) => {
                         const { [i]: _removed, ...rest } = v;
@@ -184,43 +193,33 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
                     {T("完成")}
                   </button>
                 </div>
-              </>
+              </div>
             ) : (
               <>
-                <div className="ai-draft-front">
-                  <span className="ai-draft-type mono">{d.cardType === "typed" ? T("输入题") : d.cardType}</span>
-                  {/* v30（D27）：分答多空卡徽标——接受时自动拆成每空一张 */}
-                  {d.cardType === "cloze" && d.clozeMode === "per-blank" && (
-                    <span className="ai-draft-supplement mono">
-                      {T("分答·拆{n}张", { n: Math.max(2, parseCloze(d.cloze || d.front || "").ords.length) })}
-                    </span>
-                  )}
-                  {panel.supplemental?.has(i) && <span className="ai-draft-supplement mono">{T("补充")}</span>}
-                  {d.contextPrefix && <span className="ai-draft-prefix mono">{d.contextPrefix}</span>}
-                  {/* D121 §2.6：R21 归属标签——unknown 用既有 warn 色（lint-warn），其余沿用前缀行同款样式 */}
-                  {d.qualifier && (
-                    <span
-                      className={d.qualifier.stance === "unknown" ? "lint lint-warn mono" : "ai-draft-prefix mono"}
-                      title={d.qualifier.note ?? undefined}
-                      data-testid="draft-qualifier"
-                      data-stance={d.qualifier.stance}
-                    >
-                      {qualifierLabel(d.qualifier, T)}
-                    </span>
-                  )}
-                  <div className="ai-draft-text">
-                    <ReadMarkdown
-                      text={
-                        d.cardType === "cloze"
-                          ? (d.cloze || "").replace(/\{\{c\d+::(.*?)(?:::(.*?))?\}\}/g, "〔$1〕")
-                          : d.front
-                      }
-                    />
-                  </div>
-                </div>
-                <div className="ai-draft-back">
-                  <ReadMarkdown text={d.back} />
-                </div>
+                <DraftFace
+                  draft={d}
+                  meta={
+                    <>
+                      {/* v30（D27）：分答多空卡——接受时自动拆成每空一张 */}
+                      {d.cardType === "cloze" && d.clozeMode === "per-blank" && (
+                        <span>{T("分答·拆{n}张", { n: Math.max(2, parseCloze(d.cloze || d.front || "").ords.length) })}</span>
+                      )}
+                      {panel.supplemental?.has(i) && <span>{T("补充")}</span>}
+                      {/* D121 §2.6：R21 归属标签——unknown 用 warn 色 */}
+                      {d.qualifier && (
+                        <span
+                          className={d.qualifier.stance === "unknown" ? "is-warn" : undefined}
+                          title={d.qualifier.note ?? undefined}
+                          data-testid="draft-qualifier"
+                          data-stance={d.qualifier.stance}
+                        >
+                          {qualifierLabel(d.qualifier, T)}
+                        </span>
+                      )}
+                    </>
+                  }
+                />
+                <div className="ai-draft-foot">
                 {/* v49.138 / D305：知识点归属与侧面（接受卡片即确认归属） */}
                 {d.kpAttribution && (
                   <div className="ai-draft-kp">
@@ -228,10 +227,10 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
                   </div>
                 )}
                 {dIsOcc && occlLabel && (
-                  <div className="ai-draft-notes mono">{T("区域 {n} · {label}", { n: (d.ord ?? d.occlusion?.ord ?? 0) + 1, label: occlLabel })}</div>
+                  <div className="ai-draft-notes">{T("区域 {n} · {label}", { n: (d.ord ?? d.occlusion?.ord ?? 0) + 1, label: occlLabel })}</div>
                 )}
                 {toList(d.ruleNotes).length > 0 && (
-                  <div className="ai-draft-notes mono">{toList(d.ruleNotes).join(" · ")}</div>
+                  <div className="ai-draft-notes" title={toList(d.ruleNotes).join(" · ")}>{toList(d.ruleNotes).join(" · ")}</div>
                 )}
                 {toList(d.warnings).length > 0 && (
                   <div className="ai-draft-warnings"><IconAlert size={14} /> {toList(d.warnings).join("；")}</div>
@@ -258,7 +257,7 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
                   </div>
                 )}
                 {/* D121 §2.6：归属未定 / 缺 qualifier 且含观点性措辞 → 单行「补限定」，拼到 front（cloze 卡拼到 cloze 文本）开头 */}
-                {!dIsOcc && (d.qualifier?.stance === "unknown" || (!d.qualifier && needsAttribution(d.cardType === "cloze" ? d.cloze || d.front : d.front, d.contextPrefix))) && (
+                {showLint && !dIsOcc && (d.qualifier?.stance === "unknown" || (!d.qualifier && needsAttribution(d.cardType === "cloze" ? d.cloze || d.front : d.front, d.contextPrefix))) && (
                   <div className="ai-actions" data-testid="draft-add-qualifier">
                     <input
                       className="mono"
@@ -274,7 +273,7 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
                         const text = (qualInput[i] ?? "").trim();
                         if (!text) return;
                         const q: CardQualifier = { stance: "reported", holder: [...text].slice(0, 60).join(""), note: d.qualifier?.note ?? null };
-                        onEdit(i, d.cardType === "cloze" ? { cloze: text + (d.cloze || ""), qualifier: q } : { front: text + d.front, qualifier: q });
+                        onEdit(i, d.cardType === "cloze" ? { ...clozePatch(d, text + (d.cloze || d.front)), qualifier: q } : { front: text + d.front, qualifier: q });
                         setQualInput((v) => {
                           const { [i]: _r, ...rest } = v;
                           return rest;
@@ -313,6 +312,7 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
                       {d.cardType === "qa" ? T("改为输入题") : T("改为问答题")}
                     </button>
                   )}
+                </div>
                 </div>
               </>
             )}

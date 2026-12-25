@@ -31,7 +31,7 @@ import { cardsApi, type CardDraft, type CardRecord } from "../lib/cards";
 import DisambiguateModal from "./DisambiguateModal";
 import type { TagVocabEntry } from "../lib/tags";
 import type { DictionaryEntry, ReadingContext, VocabDraft } from "../lib/dict";
-import type { SelectionActions } from "../lib/useSelectionActions";
+import { panelRunKey, type SelectionActions } from "../lib/useSelectionActions";
 import {
   WB_TOGGLE_EVENT,
   publishWorkbenchState,
@@ -142,6 +142,16 @@ export default function SelectionPanels({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cardsPanel?.kind, cardsPanel?.startedAt]);
   const dockRootRef = useRef<HTMLDivElement | null>(null);
+  // 新的一批候选从头看起：页签隐藏时设置滚动位置无效，等「AI 制卡」显示出来再回顶
+  const cardsScrollRef = useRef<HTMLDivElement | null>(null);
+  const cardsRun = cardsPanel ? panelRunKey(cardsPanel) : "";
+  const shownRunRef = useRef("");
+  useLayoutEffect(() => {
+    const el = cardsScrollRef.current;
+    if (cardsTab !== "aicards" || !el || shownRunRef.current === cardsRun) return;
+    shownRunRef.current = cardsRun;
+    for (const x of [el, el.querySelector<HTMLElement>(".ai-panel-body")]) if (x) x.scrollTop = 0;
+  }, [cardsRun, cardsTab]);
 
   /** 把焦点交给手动表单的第一个可输入字段（点开即可打字，D88 §15 注记延续） */
   const focusManual = () => {
@@ -651,7 +661,7 @@ export default function SelectionPanels({
               />
             }
             aicards={
-              <div className="wb-scroll">
+              <div className="wb-scroll" ref={cardsScrollRef}>
                 {cardsPanel ? (
                   <>
                     {cardsPanel.kind === "occlusion" && <div className="dock-badge mono">图片挖空</div>}

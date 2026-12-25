@@ -21,7 +21,7 @@ import Dropdown from "./Dropdown";
 import OcclusionShapes from "./OcclusionShapes";
 import { IconCheck, IconChevronDown, IconClose, IconCopy, IconPencil } from "./icons";
 import { copyText } from "../lib/genui/clipboard";
-import type { AskThreadItem } from "../lib/useSelectionActions";
+import { panelRunKey, type AskThreadItem } from "../lib/useSelectionActions";
 import { useT } from "../lib/i18n";
 import { aiGateway } from "../lib/ai";
 import { steWeakModel } from "../lib/steJson";
@@ -768,6 +768,7 @@ export default function AIPanel({
 
         {(panel.kind === "cards" || isOcclusion) && (
           <CardSuggestions
+            key={panelRunKey(panel)}
             panel={panel}
             showLint={!panel.localVocab}
             onAccept={onAccept}

@@ -1,9 +1,10 @@
 // v49.250 / D423：语句拆解 → 候选卡（纯函数、不经 AI；设计 docs/design/SENTENCE-PARSE-D423.md 决策 7 / 9）。
 // 基础卡只读取 text / form / reading / pos / meaning / rule；warn 与细讲内容不得出现在卡面上。
-// 卡面固定句式与词典四卡（dict.ts buildVocabDrafts）同口径：中文题面、领域前缀＝语言名。
+// 卡面与词典卡片（dict.ts buildVocabDrafts）同口径：题头写明语言与作答方向，题面只放内容本身。
 import type { CardDraft } from "../cards";
-import { buildVocabCardDrafts, clozeToInput, cueName, languageLabel, normalizeWord, spellingSpec, type DictionaryEntry } from "../dict";
-import { wrapAnswer } from "../typedAnswer";
+import { buildVocabCardDrafts, clozeToInput, cueLang, normalizeWord, spellingSpec, type DictionaryEntry } from "../dict";
+import { extractAnswer, wrapAnswer } from "../typedAnswer";
+import { cueOf } from "../vocabFace";
 import { t } from "../i18n";
 import { buildAudioMarkdown } from "../media/audioToken";
 import { checkedItemHref, checkedSpeech, type CheckedItem } from "./parseVerify";
@@ -89,7 +90,11 @@ function wordDrafts(block: ParseBlock, item: CheckedItem, lang: string, opts: { 
     .map((d) => ({
       ...d,
       ...(d.cardType === "cloze" && cloze ? { cloze, front: `${cloze}\n\n（提示：${item.meaning}）` } : {}),
-      ...(d.answerSpec?.inline && input ? { front: `${input.front}\n\n（提示：${item.meaning}）` } : {}),
+      ...(d.answerSpec?.inline && input ? {
+        front: `${input.front}\n\n（提示：${item.meaning}）`,
+        // 答案是句中的变形：先给它自己的假名，再给原形
+        ...(item.check?.surfaceReading && HAN.test(input.answer) ? { back: wrapAnswer(input.answer, [item.check.surfaceReading, extractAnswer(d.back)?.note].filter(Boolean).join("\n\n")) } : {})
+      } : {}),
       ...(warning ? { warnings: [warning] } : {})
     }));
 }
@@ -98,13 +103,13 @@ function wordDrafts(block: ParseBlock, item: CheckedItem, lang: string, opts: { 
 function usageDrafts(block: ParseBlock, item: CheckedItem, lang: string, sourceTitle?: string | null): CardDraft[] {
   const form = formOf(item);
   const pattern = item.kind === "pattern";
-  const label = pattern ? "句型" : "搭配";
+  const side = pattern ? "pattern" : "phrase";
+  const name = cueLang(lang);
   const href = checkedItemHref(block, item);
   const audio = href ? buildAudioMarkdown("", href) : "";
-  const reading = !pattern && item.reading ? `（${item.reading}）` : "";
+  const reading = item.reading ? `（${item.reading}）` : "";
   const head = [`${form}${reading}`, audio].filter(Boolean).join(" ");
   const base = {
-    contextPrefix: `${languageLabel(lang)}:`,
     domain: ["8"],
     example: block.sentence,
     sourceRef: sourceTitle ? { title: sourceTitle } : null,
@@ -116,23 +121,25 @@ function usageDrafts(block: ParseBlock, item: CheckedItem, lang: string, sourceT
     {
       ...base,
       cardType: "qa",
-      front: pattern ? `句型：「${form}」表示什么意思？` : `搭配：${form}（请回忆含义）`,
-      back: [audio, item.meaning].filter(Boolean).join(" "),
+      contextPrefix: cueOf(name, "meaning", side),
+      front: form,
+      back: [[item.reading, audio].filter(Boolean).join(" "), item.meaning].filter(Boolean).join("\n\n"),
       cloze: null
     },
     {
       ...base,
       cardType: "qa",
-      front: pattern ? `句型：哪个${cueName(lang)}句型表示「${item.meaning}」？` : `搭配：${item.meaning}（请回忆${cueName(lang)}说法）`,
+      contextPrefix: cueOf(name, "form", side),
+      front: item.meaning,
       back: head,
       cloze: null
     }
   ];
   const cloze = clozeSentence(block.sentence, item.text);
-  if (cloze) out.push({ ...base, cardType: "cloze", front: `${cloze}\n\n（提示：${item.meaning}）`, back: head, cloze });
+  if (cloze) out.push({ ...base, cardType: "cloze", contextPrefix: cueOf(name, "cloze"), front: `${cloze}\n\n（提示：${item.meaning}）`, back: head, cloze });
   // D427：搭配写法唯一，可以逐字输入；句型含变项，不出输入题
-  if (!pattern) out.push({ ...base, cardType: "typed", front: `搭配：${item.meaning}（请输入${cueName(lang)}说法）`, back: wrapAnswer(form, [reading, audio].filter(Boolean).join(" ")), answerSpec: spellingSpec(lang), cloze: null });
-  if (pattern && item.rule) out.push({ ...base, cardType: "qa", front: `句型：「${form}」的接续形式是什么？`, back: item.rule, cloze: null });
+  if (!pattern) out.push({ ...base, cardType: "typed", contextPrefix: cueOf(name, "form", side), front: item.meaning, back: wrapAnswer(form, [item.reading, audio].filter(Boolean).join(" ")), answerSpec: spellingSpec(lang), cloze: null });
+  if (pattern && item.rule) out.push({ ...base, cardType: "qa", contextPrefix: cueOf(name, "rule", side), front: form, back: item.rule, cloze: null });
   return out;
 }
 
@@ -147,7 +154,7 @@ export function buildContrastDrafts(block: ParseBlock, item: ParseItem, detail: 
   const lang = baseOf(parseLangTag(block));
   return contrastable(detail).map((x) => ({
     cardType: "qa",
-    contextPrefix: `${languageLabel(lang)}:`,
+    contextPrefix: cueOf(cueLang(lang), "contrast"),
     domain: ["8"],
     front: `「${x.from}」换成「${x.text}」，意思有什么变化？`,
     back: `${x.from}：${x.here}\n\n${x.text}：${x.there}`,

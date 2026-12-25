@@ -14,6 +14,7 @@ import { eventBus } from "../lib/eventbus";
 import { useDialogA11y } from "../lib/dialogA11y";
 import { useOverlayBackdrop } from "../lib/overlayDismiss";
 import { useT } from "../lib/i18n";
+import DraftFace from "./genui/DraftFace";
 import { IconAlert } from "./icons";
 
 const KNOWN_SCOPES: ReadonlySet<string> = new Set([
@@ -162,14 +163,9 @@ export default function RegenCardsModal({
             <p className="form-hint">{T("本次没有产出可接受的卡片（模型未返回草稿）。")}</p>
           )}
           {!running && !error && (drafts ?? []).map((d, i) => (
-            <div key={i} className={`ai-draft ${accepted.has(i) || skipped.has(i) ? "card-fill ai-draft-accepted" : "card-outlined"}`}>
-              <div className="ai-draft-front">
-                <span className="ai-draft-type mono">{d.cardType}</span>
-                {d.contextPrefix && <span className="ai-draft-prefix mono">{d.contextPrefix}</span>}
-                <div className="ai-draft-text">{d.front}</div>
-              </div>
-              <div className="ai-draft-back">{d.back}</div>
-              <div className="ai-actions">
+            <div key={i} className={`ai-draft ${accepted.has(i) || skipped.has(i) ? "card-fill is-done" : "card-outlined"}`}>
+              <DraftFace draft={d} />
+              <div className="ai-actions ai-draft-foot">
                 {accepted.has(i) ? (
                   <span className="form-hint state-ok">{T("已入库（新建卡）")}</span>
                 ) : skipped.has(i) ? (

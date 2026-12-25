@@ -945,6 +945,8 @@ export const ja: Record<string, string | { one: string; other: string }> = {
 
   // —— 復習 / 抽出復習 / AI 判答（ReviewView / ExtractReviewView / AnswerJudgeModal；RATING/VERDICT 档名为动态键）——
   "AI 判答": "AI 判定",
+  "正面": "表",
+  "背面": "裏",
   "题面": "問題文",
   "输入你认为的答案…": "自分の解答を入力…",
   "让 AI 判断": "AI に判定させる",
