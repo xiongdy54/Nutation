@@ -10,7 +10,7 @@ import ReadMarkdown from "../editor/ReadMarkdown";
 export function CardCue({ text, className }: { text: string; className?: string }) {
   const parts = text.trim().replace(/[:：]\s*$/, "").split(/( → | · )/);
   if (!parts[0]) return null;
-  const main = parts[0] === "释义" || parts[0] === "听音" ? 2 : 0;
+  const main = ["释义", "听音", "看图"].includes(parts[0]) ? 2 : 0;
   return (
     <span className={`card-cue${className ? ` ${className}` : ""}`}>
       {parts.map((p, i) => (i === main ? <b key={i}>{p}</b> : p))}
@@ -25,7 +25,7 @@ function faceLang(draft: CardDraft): { front?: string; back?: string } {
   const dj = draft.dictJson as { language?: string; kind?: string } | null | undefined;
   if (!dj?.language) return {};
   if (dj.kind === "zh2foreign" || dj.kind === "spelling") return { back: dj.language };
-  return dj.kind === "foreign2zh" || dj.kind === "cloze" || dj.kind === "clozeInput" ? { front: dj.language } : {};
+  return ["foreign2zh", "cloze", "clozeInput", "reading", "exampleCloze", "exampleInput", "exampleMeaning", "antonym", "etymology", "aiCollocation", "aiScene"].includes(dj.kind ?? "") ? { front: dj.language } : {};
 }
 
 export default function DraftFace({ draft, meta }: { draft: CardDraft; meta?: ReactNode }) {

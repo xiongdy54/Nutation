@@ -1512,7 +1512,7 @@ function createAssetForItem(ownerKey, kind, ext, dataBuf) {
   // D392：卡片发音（kind="tts-audio"）同走资产表——随备份 / 同步走，内容寻址去重规则不变
   // v49.237 / D410：音频扩展名增 m4a；文件名前缀按 kind 区分（tts- / dict- / aud- / img-，occl- 不变）
   const lowExt = String(ext).toLowerCase();
-  const isAudio = ["mp3", "wav", "ogg", "m4a"].includes(lowExt);
+  const isAudio = ["mp3", "wav", "ogg", "m4a", "aac"].includes(lowExt);
   if (!buf.length) throw new Error(isAudio ? "音频数据为空" : "图片数据为空");
   if (buf.length > 10 * 1024 * 1024) throw new Error(isAudio ? "音频超过 10MB" : "图片超过 10MB，请压缩后再制卡");
   const dir = path.join(dataDir(), "assets", itemId);

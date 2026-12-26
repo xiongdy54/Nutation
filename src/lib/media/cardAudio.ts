@@ -1,9 +1,25 @@
 // v49.247 / D420：复习自动发音优先播放卡片**已保存**的音频，不按当前音色重新合成。
-import { isBookassetAudio, isNuittsAudio, matchMarkdownLinks, parseNuispeakHref } from "./audioToken";
+import { backAttachmentAudio, isBookassetAudio, isNuittsAudio, matchMarkdownLinks, parseNuispeakHref } from "./audioToken";
 
 export interface SavedCardAudio {
   href: string;
   title?: string;
+}
+
+/**
+ * v49.264 / D437：没有词典快照的卡（AI 解释 / 语句拆解 / 手动插入）自动发音取哪个按钮——当前面的第一个音频令牌
+ * （已保存与虚拟令牌都算，与点击该按钮同一地址）；背面正文没有时取「原声」附件。该面没有发音按钮时返回 null。
+ */
+export function faceAudio(
+  card: { frontMarkdown?: string | null; backMarkdown?: string | null; backAttachmentMarkdown?: string | null },
+  face: "front" | "back"
+): SavedCardAudio | null {
+  const hit =
+    face === "front"
+      ? backAttachmentAudio(card.frontMarkdown ?? "")
+      : backAttachmentAudio(card.backMarkdown ?? "") ?? backAttachmentAudio(card.backAttachmentMarkdown ?? "");
+  if (!hit) return null;
+  return hit.title ? { href: hit.href, title: hit.title } : { href: hit.href };
 }
 
 /**

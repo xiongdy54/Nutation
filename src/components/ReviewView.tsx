@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { fsrsEngine, type Rating } from "../lib/fsrs";
 import { cardsApi, hasSourceAnchor, type CardRecord, type TodayQueue } from "../lib/cards";
 import { playVocabAudio } from "../lib/dictClient";
-import { savedWordAudio } from "../lib/media/cardAudio";
+import { faceAudio, savedWordAudio } from "../lib/media/cardAudio";
 import { resolveAudioHref } from "../lib/media/audioRedirects";
 import { playAudioToken } from "../lib/media/player";
 import { settingsStore } from "../lib/settings";
@@ -433,16 +433,21 @@ export default function ReviewView({
   // dictAutoSpeak 默认值随 D99 改为开（§7.4 v32 追记六「默认关」作废；显式存过 false 的库不受影响）
   const autoSpokenRef = useRef<string>("");
   useEffect(() => {
-    const dj = current?.dictJson;
-    if (!dj) return;
-    const isListening = dj.kind ? dj.kind === "listening" || dj.kind === "dictation" : String(current?.frontMarkdown ?? "").startsWith("发音：");
-    const face = isListening ? "front" : showBack ? "back" : null;
+    if (!current) return;
+    const dj = current.dictJson;
+    // D437：没有词典快照、但卡面正文带发音按钮的卡，同样按「按钮出现在哪一面就在哪一面读」
+    const inline = dj ? null : faceAudio(current, showBack ? "back" : "front");
+    if (!dj && !inline) return;
+    const isListening = !dj ? false : dj.kind ? dj.kind === "listening" || dj.kind === "dictation" : String(current.frontMarkdown ?? "").startsWith("发音：");
+    const face = inline ? (showBack ? "back" : "front") : isListening ? "front" : showBack ? "back" : null;
     if (!face) return;
-    const key = `${current!.id}:${face}`;
+    const key = `${current.id}:${face}`;
     if (autoSpokenRef.current === key) return;
     autoSpokenRef.current = key;
     void settingsStore.get<boolean>("app", "dictAutoSpeak", true).then((on) => {
-      if (!on || !current?.dictJson) return;
+      if (!on) return;
+      if (inline) return void playAudioToken({ id: `autospeak:${key}:${Date.now()}`, href: resolveAudioHref(inline.href), title: inline.title });
+      if (!dj) return;
       // D420：卡片里已保存的音频优先（不随当前音色变化）；没有保存过或文件缺失才即时合成
       const { frontMarkdown: front, backMarkdown: back } = current;
       const saved = savedWordAudio(isListening ? [front, back] : [back, front], dj.word ?? "");

@@ -1,13 +1,12 @@
 import { langSpeech, resolveVariant } from "./tts/accents";
-import { playSrc, speak, type RegenerateResult } from "./tts/client";
+import { playSrc, speak, startSrc, type RegenerateResult } from "./tts/client";
 import { regenerateAudio } from "./media/regenerate";
-import { isBookassetAudio } from "./media/audioToken";
+import { NUIDICT_AUDIO_RE, isBookassetAudio } from "./media/audioToken";
 // M7 查词客户端（v32，D31）——渲染层唯一查词入口：Manager + Provider 接线 + 设置读取。
 // Provider 数据源：在线经主进程 dict:lookupOnline（net.fetch 代理）；本地经 dict:lookupLocal（SQLite 索引）。
 import {
   DictionaryManager,
   InMemoryDictCache,
-  VOCAB_KINDS,
   extractSentence,
   guessLanguage,
   normalizeWord,
@@ -19,9 +18,15 @@ import {
   type DictionaryProvider,
   type LocalHit,
   type ReadingContext,
-  type VocabKind,
 } from "./dict";
 import { settingsStore } from "./settings";
+import type { CardKindsMap } from "./vocabPresets";
+
+/** D438：统一后的词条内容；t＝词性 / 释义 / 例句 / 同义 / 补充 / 图片，tr＝译文，audio 与 url 为 nuidict:// 地址 */
+export interface MdictItem { t: "pos" | "def" | "ex" | "syn" | "ant" | "note" | "img"; text: string; tr?: string; label?: string; audio?: string; url?: string }
+export interface MdictEntry { id: number; word: string; reading: string; forms: string[]; phons: string[]; sounds: string[]; items: MdictItem[]; /** 所属分册（同一词典内有多种时才给出） */ section?: string; /** D441：中文词头的词条里写明的日文写法与读音 */ ja?: { word: string; reading: string } }
+export interface MdictHit { sourceId: string; name: string; lang: string; word: string; entries: MdictEntry[] }
+export interface MdictReverseGroup { sourceId: string; name: string; lang: string; hits: { word: string; snippet: string; id: number }[] }
 
 declare global {
   interface Window {
@@ -36,7 +41,12 @@ declare global {
       /** v49.237 / D410：在线词典音频经主进程下载固化（返回 { assetPath } 或 { error }） */
       fetchAudio?: (url: string, ownerKey: string) => Promise<{ assetPath?: string; error?: string } | null>;
       pickFile: () => Promise<{ name: string; path: string } | null>;
-      importFile: (filePath: string) => Promise<{ id: string; name: string; format: string; count: number } | null>;
+      importFile: (filePath: string) => Promise<{ id: string; name: string; format: string; count: number; failed?: string[] } | null>;
+      /** v49.265 / D438：MDict 完整词典 */
+      pickFolder: () => Promise<{ name: string; path: string } | null>;
+      search: (words: string[]) => Promise<MdictHit[]>;
+      entry: (sourceId: string, id: number) => Promise<MdictHit | null>;
+      reverse: (text: string) => Promise<MdictReverseGroup[]>;
       download: (item: { id: string; url: string; mirrorUrl?: string; format: string; name: string; estBytes?: number }) => Promise<{ id: string; count: number; file: string; parsed: boolean }>;
       onDownloadProgress: (cb: (msg: { id: string; progress: number; state: string; count?: number }) => void) => () => void;
     };
@@ -114,6 +124,8 @@ function localProvider(): DictionaryProvider {
 export interface DictSettings {
   mode: DictSourceMode;
   popupFields: Record<string, boolean>;
+  /** D439：候选卡片配置（`*`＝全部语言） */
+  cardKinds: CardKindsMap;
 }
 
 export const DEFAULT_POPUP_FIELDS: Record<string, boolean> = {
@@ -126,33 +138,22 @@ export const DEFAULT_POPUP_FIELDS: Record<string, boolean> = {
   synonyms: false,
   antonyms: false,
   etymology: false,
+  notes: false,
+  images: true,
 };
 
 export async function loadDictSettings(): Promise<DictSettings> {
   const mode = await settingsStore.get<DictSourceMode>("app", "dictMode", "auto");
   const popupFields = await settingsStore.get<Record<string, boolean>>("app", "dictPopupFields", DEFAULT_POPUP_FIELDS);
+  // D440：旧键 dictVocabKinds 里的语言桶是旧版面板逐次勾选留下的，会盖过「全部语言」的新配置，故换新键，只沿用「全部语言」一项
+  const saved = await settingsStore.get<CardKindsMap | null>("app", "dictCardKinds", null);
+  const old = saved ? null : await settingsStore.get<CardKindsMap | null>("app", "dictVocabKinds", null);
+  const cardKinds = saved ?? (Array.isArray(old?.["*"]) ? { "*": old["*"] } : {});
   return {
     mode: mode === "local" || mode === "online" ? mode : "auto",
     popupFields: { ...DEFAULT_POPUP_FIELDS, ...(popupFields || {}) },
+    cardKinds: cardKinds && typeof cardKinds === "object" ? cardKinds : {},
   };
-}
-
-// ---------- 单词卡四形式勾选（v32：按语言记忆，照抄 materialTypes 的读全 map→改→回写范式） ----------
-const VOCAB_KINDS_MAP_KEY = "dictVocabKinds";
-
-/** 读某语言上次勾选的卡片形式；从未用过/存了非法值 → 全 4 种（有效值按全集顺序去重） */
-export async function loadVocabKinds(lang: string): Promise<VocabKind[]> {
-  const map = await settingsStore.get<Record<string, VocabKind[]>>("app", VOCAB_KINDS_MAP_KEY, {});
-  const saved = (map[lang] ?? []).filter((k) => VOCAB_KINDS.includes(k));
-  if (saved.length === 0) return [...VOCAB_KINDS];
-  return VOCAB_KINDS.filter((k) => saved.includes(k));
-}
-
-export async function saveVocabKinds(lang: string, kinds: VocabKind[]): Promise<void> {
-  const valid = kinds.filter((k) => VOCAB_KINDS.includes(k));
-  if (valid.length === 0) return; // 全不勾不落盘（UI 已禁止，防御）
-  const map = await settingsStore.get<Record<string, VocabKind[]>>("app", VOCAB_KINDS_MAP_KEY, {});
-  await settingsStore.set("app", VOCAB_KINDS_MAP_KEY, { ...map, [lang]: valid });
 }
 
 export function buildManager(mode: DictSourceMode): DictionaryManager {
@@ -227,7 +228,7 @@ export function ttsLangTag(lang: string): string {
 
 /** v49.237 / D410：在线词典音频经主进程下载固化（或直接使用已固化的 bookasset://），渲染层不再直连远程 URL。 */
 async function resolveVocabAudioSrc(audio: string): Promise<string | null> {
-  if (isBookassetAudio(audio)) return audio;
+  if (isBookassetAudio(audio) || NUIDICT_AUDIO_RE.test(audio)) return audio;
   const r = await window.dictAPI?.fetchAudio?.(audio, "workbench-assets").catch(() => null);
   return r && r.assetPath && isBookassetAudio(r.assetPath) ? r.assetPath : null;
 }
@@ -237,8 +238,16 @@ export async function playEntryAudio(d: { word?: string; audio?: string | null; 
   if (!d.audio) return false;
   const src = await resolveVocabAudioSrc(d.audio);
   if (!src) return false;
-  void playSrc(src);
-  return true;
+  return startSrc(src, src);
+}
+
+/** 查词面板发音：词典录音 → 配置的 TTS → 系统语音（后两级在 speak 内回落） */
+let entrySeq = 0;
+export async function speakEntry(d: { word: string; speech?: string; audio?: string | null; language?: string | null }): Promise<void> {
+  const my = ++entrySeq;
+  // 连点时前一次播放会被打断：由后一次负责，不再回落
+  if ((await playEntryAudio(d)) || my !== entrySeq) return;
+  speakText(d.speech || d.word, ttsLangTag(d.language ?? ""));
 }
 
 /** 复习卡单词发音（v32 用户定稿：设置 audioSource="online" 时优先在线真人音频、缺失回落 TTS；

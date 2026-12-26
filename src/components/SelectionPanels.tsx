@@ -16,12 +16,13 @@
 // 跨页签内容各自保留（文本受控状态不变，解释选单「复制」仍经镜像追加）。
 import ManualCardEditor, { ManualCardForm, type ManualFormHandle } from "./ManualCardEditor";
 import CardDock, { type CardsTab } from "./CardDock";
+import SidePanel from "./SidePanel";
+import { sideMotionMs } from "../lib/railShift";
 import AIPanel, { ChatComposer, ExplainModeBar, ExplainThread, type ChatComposerHandle, type ExplainComposerMode } from "./AIPanel";
 // D144 #5（§4.4）：坞内三按钮选单（解释内容区选区触发）+ 其定位锚类型（placePopover 视口坐标）
 import { DockTrioMenu } from "./DockTrioMenu";
 import type { PopoverRect } from "../lib/popoverPlace";
 import { isImeComposing } from "../lib/ime";
-import { DictPanel } from "./DictPanel";
 import { GenUIActionsContext, type GenUIActions } from "./genui/GenUIContext";
 import { useT } from "../lib/i18n";
 import OcclusionEditor from "./editor/OcclusionEditor";
@@ -39,6 +40,7 @@ import {
   type WorkbenchDockPlacement
 } from "../lib/workbenchLayout";
 
+const DictPanel = lazy(() => import("./DictPanel").then((m) => ({ default: m.DictPanel })));
 const SelectionSpeech = lazy(() => import("./genui/SelectionSpeech"));
 
 /** 无选区/无面板时的自由材料输入：粘贴或输入一段文字 → AI 解释 / AI 制卡（自由模式与独立窗口的主入口）。
@@ -155,20 +157,12 @@ export default function SelectionPanels({
 
   /** 把焦点交给手动表单的第一个可输入字段（点开即可打字，D88 §15 注记延续） */
   const focusManual = () => {
-    // 修订 9：① 等滑入动画结束（制卡台此刻仍在屏幕外 translateX，聚焦屏外元素会让浏览器去滚动
-    // overflow:hidden 的祖先把它「滚进视野」——顶栏随之整体平移，随后弹回）；② preventScroll 双保险；
-    // ③ 聚焦后把可能被带偏的祖先滚动位置归零。
+    // 等滑入动画结束再聚焦；外壳本身不可滚动（.app-shell overflow: clip，D442）
     window.setTimeout(() => {
       const root = document.querySelector('[data-testid="wb-cards"]');
       const first = root?.querySelector('textarea, input:not([type=checkbox]):not([type=range]), [contenteditable="true"]');
       (first as HTMLElement | null)?.focus({ preventScroll: true });
-      for (const el of [document.documentElement, document.body, document.querySelector<HTMLElement>(".app-shell")]) {
-        if (el && (el.scrollLeft || el.scrollTop)) {
-          el.scrollLeft = 0;
-          el.scrollTop = 0;
-        }
-      }
-    }, 300);
+    }, sideMotionMs(true));
   };
 
   // 顶栏按钮 / Ctrl+K → 开合制卡台（每个页面恰有一个宿主挂着本组件）
@@ -580,13 +574,13 @@ export default function SelectionPanels({
   return (
     <GenUIActionsContext.Provider value={genuiActions}>
     <>
-      {dictPanel && (
-        <DictPanel
+      <SidePanel open={!!dictPanel} side="right" width="min(400px, 45vw)">
+        {dictPanel && <Suspense fallback={null}><DictPanel
           panel={dictPanel}
           reading={sel.dictReading}
-          popupFields={sel.dictFields}
           manualLang={sel.dictManualLang}
-          onClose={() => sel.setDictPanel(null)}
+          onClose={sel.closeDictPanel}
+          onLookup={sel.lookupTyped}
           onRetry={() => void sel.runLookup(false, dictPanel.selectedText)}
           onUseLocal={() => void sel.runLookup(true, dictPanel.selectedText)}
           // v38（D35）：面板语言切换——以对应语言重查（"auto"=清除手动选择走自动路由）
@@ -594,9 +588,10 @@ export default function SelectionPanels({
             sel.setDictManualLangBoth(lang === "auto" ? null : lang);
             void sel.runLookup(false, dictPanel.selectedText);
           }}
+          onEditImage={(image) => void sel.openDictImage(image)}
           onAcceptCard={(entry: DictionaryEntry, ctx: ReadingContext, draft: VocabDraft) => sel.acceptVocabCard(entry, ctx, draft)}
-        />
-      )}
+        /></Suspense>}
+      </SidePanel>
       {/* 图片挖空（manualImage 在场＝来自图片聚焦工具条）维持 modal，不入坞（D88/D92 语义不变） */}
       {manualOpen && manualImage && (
         <ManualCardEditor
@@ -613,6 +608,7 @@ export default function SelectionPanels({
           image={occlShown.image}
           origin={occlShown.origin}
           viewer={occlShown.viewer}
+          imageCard={occlShown.imageCard && { label: occlShown.imageCard.label, onUse: (dataUrl) => void sel.useOcclusionImageAsCard(dataUrl) }}
           onAISuggest={sel.runOcclusionSuggest}
           onClose={sel.closeOcclusionEditor}
           onSubmit={sel.submitOcclusionEditor}

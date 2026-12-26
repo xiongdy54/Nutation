@@ -1,13 +1,15 @@
 // 语言卡卡面：题头（「日语 → 释义」：给什么、答什么）与题面内容分开。
 // 题头存 context_prefix，复习 / 浏览 / 导出共用；题面只放内容本身，不写「拼写：」「请回忆…」。
 // 旧模板的卡片不改库，显示时由 vocabFace 归一成同一形式。
-export type CueSide = "word" | "phrase" | "pattern";
-const SIDE_LABEL: Record<CueSide, string> = { word: "", phrase: "搭配", pattern: "句型" };
+export type CueSide = "word" | "phrase" | "pattern" | "example";
+const SIDE_LABEL: Record<CueSide, string> = { word: "", phrase: "搭配", pattern: "句型", example: "例句" };
+/** 填空类题头 */
+const BLANK_CUE = { cloze: "原句填空", example: "例句填空", collocation: "搭配填空", scene: "情景填空" } as const;
 
 /** 题头：ask＝答案是什么（meaning 释义 / form 外语 / rule 接续），heard＝题面只有发音 */
-export function cueOf(lang: string, ask: "meaning" | "form" | "both" | "rule" | "cloze" | "contrast", side: CueSide = "word", heard = false): string {
+export function cueOf(lang: string, ask: "meaning" | "form" | "both" | "rule" | "contrast" | keyof typeof BLANK_CUE, side: CueSide = "word", heard = false): string {
   const name = `${lang}${SIDE_LABEL[side]}`;
-  if (ask === "cloze") return `${lang} · 原句填空`;
+  if (ask in BLANK_CUE) return `${lang} · ${BLANK_CUE[ask as keyof typeof BLANK_CUE]}`;
   if (ask === "contrast") return `${lang} · 辨析`;
   if (ask === "rule") return `${name} → 接续`;
   if (ask === "meaning") return `${name} → 释义`;
@@ -22,7 +24,7 @@ export interface VocabFace {
 }
 
 const LANG_PREFIX = /^(.{1,4}语|中文|词汇)[:：]$/;
-const CUE_PREFIX = /^(?:.{1,4}语|中文|外语) · 原句填空$/;
+const CUE_PREFIX = /^(?:.{1,4}语|中文|外语) · (?:原句|例句|搭配|情景)填空$/;
 const HINT = /\n\n（提示：([^\n]*)）\s*$/;
 
 /** 旧句式 → [题头参数, 题面] */

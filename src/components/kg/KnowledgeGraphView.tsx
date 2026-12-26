@@ -1899,6 +1899,18 @@ function NodeManage({ node, snap, onChanged, onJump, onLinkTo }: { node: GraphNo
   useEffect(() => {
     void reload();
   }, [reload]);
+  const popRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!pick) return;
+    const onDoc = (e: PointerEvent) => {
+      if (popRef.current && !popRef.current.contains(e.target as Node)) {
+        setPick(null);
+        setQ("");
+      }
+    };
+    document.addEventListener("pointerdown", onDoc, true);
+    return () => document.removeEventListener("pointerdown", onDoc, true);
+  }, [pick]);
   const act = async (fn: () => Promise<unknown>) => {
     setErr("");
     try {
@@ -1974,10 +1986,57 @@ function NodeManage({ node, snap, onChanged, onJump, onLinkTo }: { node: GraphNo
           </ul>
         </div>
       )}
-      <div className="kg-actions">
+      <div ref={popRef} className="kg-actions kp-pop-anchor">
         <button className="btn btn-outline btn-sm" onClick={() => { setPick(pick === "relation" ? null : "relation"); setQ(""); }}>{T("添加关系")}</button>
         <button className="btn btn-outline btn-sm" onClick={() => { setPick(pick === "merge" ? null : "merge"); setQ(""); }}>{T("合并到…")}</button>
-        <button className="btn btn-outline btn-sm" data-testid="kg-manage-dissolve" onClick={() => setDissolve(true)}>{T("解散并重挂卡片…")}</button>
+        <button className="btn btn-outline btn-sm" data-testid="kg-manage-dissolve" onClick={() => { setDissolve(true); setPick(null); }}>{T("解散并重挂卡片…")}</button>
+        {pick && (
+          <div className="kp-picker-pop" role="dialog" aria-label={T("搜索知识点")}>
+            {pick === "relation" && !onLinkTo && (
+              <select className="kg-speed" value={relType} aria-label={T("关系类型")} onChange={(e) => setRelType(e.target.value as KnowledgeRelationType)}>
+                {KP_RELATION_TYPES.filter((t) => t !== "analogous_to").map((t) => <option key={t} value={t}>{T(relationLabel(t))}</option>)}
+              </select>
+            )}
+            <span className="tag-input-box expanded">
+              <input
+                value={q}
+                autoFocus
+                placeholder={T("搜索知识点")}
+                aria-label={T("搜索知识点")}
+                onChange={(e) => setQ(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
+                  if (e.key === "Escape") { setPick(null); setQ(""); }
+                }}
+              />
+            </span>
+            <div className="kp-picker-list" role="listbox" aria-label={T("搜索知识点")}>
+              {candidates.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  role="option"
+                  aria-selected={false}
+                  className="tag-suggest-row"
+                  onClick={() => {
+                    if (pick === "merge") {
+                      if (!window.confirm(T("把「{a}」并入「{b}」？卡片与别名归到「{b}」，可随时解除合并。", { a: node.label, b: c.label }))) return;
+                      void act(() => knowledgeApi.mergePoints(node.id, c.id)).then(() => onJump(c.id));
+                    } else if (onLinkTo) {
+                      // v49.148 / D317 §6.4：键盘入口——选好知识点后弹出同一张连线卡片（一句话说明 + 类型）
+                      onLinkTo(c.id);
+                    } else {
+                      void act(() => knowledgeApi.createRelation({ fromKnowledgePointId: node.id, toKnowledgePointId: c.id, relationType: relType }));
+                    }
+                    setPick(null);
+                  }}
+                >
+                  <span className="tag-suggest-path">{c.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
       {dissolve && (
         <Suspense fallback={null}>
@@ -1992,39 +2051,6 @@ function NodeManage({ node, snap, onChanged, onJump, onLinkTo }: { node: GraphNo
           renderSearch={(label, onPick) => <MapSearch label={label} modes={["same"]} onPick={(id, _m, n) => onPick(id, n)} />}
         />
         </Suspense>
-      )}
-      {pick && (
-        <div className="kp-picker">
-          {pick === "relation" && !onLinkTo && (
-            <select className="kg-speed" value={relType} aria-label={T("关系类型")} onChange={(e) => setRelType(e.target.value as KnowledgeRelationType)}>
-              {KP_RELATION_TYPES.filter((t) => t !== "analogous_to").map((t) => <option key={t} value={t}>{T(relationLabel(t))}</option>)}
-            </select>
-          )}
-          <input value={q} autoFocus placeholder={T("搜索知识点")} aria-label={T("搜索知识点")} onChange={(e) => setQ(e.target.value)} />
-          <ul>
-            {candidates.map((c) => (
-              <li key={c.id}>
-                <button
-                  className="kg-link"
-                  onClick={() => {
-                    if (pick === "merge") {
-                      if (!window.confirm(T("把「{a}」并入「{b}」？卡片与别名归到「{b}」，可随时解除合并。", { a: node.label, b: c.label }))) return;
-                      void act(() => knowledgeApi.mergePoints(node.id, c.id)).then(() => onJump(c.id));
-                    } else if (onLinkTo) {
-                      // v49.148 / D317 §6.4：键盘入口——选好知识点后弹出同一张连线卡片（一句话说明 + 类型）
-                      onLinkTo(c.id);
-                    } else {
-                      void act(() => knowledgeApi.createRelation({ fromKnowledgePointId: node.id, toKnowledgePointId: c.id, relationType: relType }));
-                    }
-                    setPick(null);
-                  }}
-                >
-                  {c.label}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
       )}
       {err && <p className="kgv-err">{err}</p>}
     </details>

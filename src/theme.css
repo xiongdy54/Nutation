@@ -189,20 +189,18 @@
   --spring: cubic-bezier(0.34, 1.56, 0.64, 1);   /* 指示条/弹层回弹（原则 6 变体） */
   --dur-hover: 160ms;  /* hover 过渡（skill 原则 9：150-200ms） */
   --dur-press: 60ms;   /* active 按压（skill 原则 9：50-100ms） */
-  --dur-panel: 240ms;  /* 栏/停靠面板开合（摘录轨 + 底栏让位同步） */
-  /* v49.105 / D271：阅读器悬停覆盖层——参考实现源码值（雨林皮肤保留 opacity 140ms / transform 180ms） */
-  --dur-peek: 140ms;
-  --dur-peek-move: 180ms;
-  --ease-peek-move: cubic-bezier(0.32, 0.72, 0, 1);
-  /* Swiss 默认皮肤：左侧栏悬停滑入/滑出（纯位移动效，无透明度混合）。
-     v49.176 / D346：入场曲线首帧位移 ≤50px（原 .22,1,.36,1 首帧 130px＝「弹出」而非滑入）；
-     出场用对称缓入缓出（原出场沿用减速曲线，首帧即跳 90px）。 */
-  --dur-peek-slide: 280ms;
-  --dur-peek-slide-out: 220ms;
-  --ease-peek-slide: cubic-bezier(0.3, 0.3, 0.15, 1);
-  --ease-peek-slide-out: cubic-bezier(0.4, 0, 0.6, 1);
-  /* 收起滑出期（悬停移出 / 取消固定）：轨 z-index 与开关钮遮罩底延迟回落的时长，与滑出同长 */
-  --rail-unpin-dur: var(--dur-peek-slide-out);
+  --dur-panel: 240ms;  /* 面板内折叠等通用面板级过渡（左右侧栏用下方 --side-*） */
+  /* v49.269 / D442：左右侧边栏展开 / 收起的唯一一组 Token（阅读器与摘录页左栏、制卡台、侧边词典、详情面板）。
+     面板过渡（CSS）与正文让位（railShift.playSideShift）同读这一组；皮肤只覆盖这里的值，不写面板选择器。
+     默认（瑞士）：整幅滑入滑出、不淡化，滑完再隐身。入场首帧位移 ≤50px，出场缓入缓出（D346）。 */
+  --side-dur-in: 280ms;
+  --side-dur-out: 220ms;
+  --side-ease-in: cubic-bezier(0.3, 0.3, 0.15, 1);
+  --side-ease-out: cubic-bezier(0.4, 0, 0.6, 1);
+  --side-travel: 100%;        /* 收起态离开原位的距离（左栏向左、右栏向右） */
+  --side-fade-in: 0ms;
+  --side-fade-out: 0ms;
+  --side-fade-out-delay: 220ms;
   --dur-stage: 240ms;  /* 卡片入场（原 120ms 升档，取瑞士风 120-240 区间上限） */
   /* v48.70（D114 §11.2）：设置页 tooltip 进出场（浮层进 150ms / 出 100ms，swiss 浮层档） */
   --dur-tip-in: 150ms;
@@ -754,7 +752,8 @@ select option { background: var(--surface-overlay); color: var(--text-primary); 
   flex-direction: column;
   position: relative;
   z-index: 0;
-  overflow: hidden;
+  /* D442：clip 而非 hidden——hidden 仍可被聚焦 / 脚本滚动，屏幕外的侧栏一旦获得焦点整个画面就会左移 */
+  overflow: clip;
 }
 
 .app-loading {
@@ -3770,16 +3769,6 @@ body.motion-off .annot-media-btn { transition: none; }
   display: flex;
   flex-direction: column;
 }
-/* 入场（D120 §12-4 整改）：width 0→400 动画布局属性违反复合属性纪律——改 translateX(100%)→0
-   （与 side-dock-in 同手法；嵌入 dock 时由 .side-dock .ai-panel 回收为 animation: none）。
-   时长就地 token 化 150ms→--dur-enter（等值）；no-preference 作用域＝reduce 时规则不在场（§3.2）。 */
-@media (prefers-reduced-motion: no-preference) {
-  .ai-panel { animation: ai-panel-in var(--dur-enter) var(--ease); }
-}
-@keyframes ai-panel-in {
-  from { transform: translateX(100%); opacity: 0.4; }
-  to { transform: translateX(0); opacity: 1; }
-}
 .ai-panel-head {
   height: var(--sp-12);
   display: flex;
@@ -3846,7 +3835,9 @@ body.motion-off .annot-media-btn { transition: none; }
 html[data-wb-open="1"][data-wb-place="right"] .app-main { margin-right: var(--wb-w); }
 html[data-wb-anim] .extract-page,
 html[data-wb-anim] .reader-scroll-engine,
-html[data-wb-anim] .reader-engine-viewport {
+html[data-wb-anim] .reader-engine-viewport,
+html[data-side-anim] .reader-scroll-engine,
+html[data-side-anim] .reader-engine-viewport {
   overflow: visible;
 }
 
@@ -3857,6 +3848,7 @@ html[data-wb-anim] .reader-engine-viewport {
   display: flex;
   min-width: 0;
   min-height: 0;
+  will-change: transform;
 }
 .side-dock[data-placement="right"] {
   right: 0;
@@ -3872,16 +3864,88 @@ html[data-wb-anim] .reader-engine-viewport {
   height: 100%;
   flex-direction: column;
 }
+.side-dock[data-placement="right"].is-collapsed {
+  visibility: hidden;
+  opacity: 0;
+  transform: translateX(var(--side-travel));
+}
+
+/* ---------- 侧边栏统一动效（v49.269 / D442） ----------
+   所有左右侧栏的过渡只写在这里。收起态的位移 / 透明度由各面板自己的收起规则取 --side-travel。
+   左侧两栏带 [data-rail-anim] 门：用户手势前（页面挂载）瞬时落位。 */
 @media (prefers-reduced-motion: no-preference) {
-  .side-dock { transition: transform var(--dur-panel) var(--ease), visibility 0s; will-change: transform; }
+  .reader-engine-layout[data-rail-anim] .reader-side-rail .reader-sidebar,
+  .extract-page[data-rail-anim] .extract-annot-rail .annot-side,
+  .side-dock[data-placement="right"].is-collapsed,
+  .side-panel-body {
+    transition: transform var(--side-dur-out) var(--side-ease-out),
+                opacity var(--side-fade-out) linear var(--side-fade-out-delay),
+                visibility 0s linear var(--side-dur-out);
+  }
+  .reader-engine-layout[data-rail-anim] .reader-side-rail.is-peek .reader-sidebar,
+  .reader-engine-layout[data-rail-anim] .reader-side-rail:not(.is-closed) .reader-sidebar,
+  .extract-page[data-rail-anim] .extract-annot-rail.is-peek .annot-side,
+  .extract-page[data-rail-anim] .extract-annot-rail:not(.is-closed) .annot-side,
+  .side-dock[data-placement="right"]:not(.is-collapsed),
+  .side-panel[data-open] > .side-panel-body {
+    transition: transform var(--side-dur-in) var(--side-ease-in),
+                opacity var(--side-fade-in) linear 0s,
+                visibility 0s linear 0s;
+  }
 }
-@keyframes side-dock-in { from { transform: translateX(100%); } to { transform: translateX(0); } }
-.side-dock.is-collapsed { visibility: hidden; transition: transform var(--dur-panel) var(--ease), visibility 0s var(--dur-panel); }
-.side-dock[data-placement="right"].is-collapsed { transform: translateX(calc(100% + 8px)); }
 @media (prefers-reduced-motion: reduce) {
-  .side-dock,
-  .side-dock.is-collapsed { transition: none; }
+  :root {
+    --side-dur-in: 0ms;
+    --side-dur-out: 0ms;
+    --side-fade-in: 0ms;
+    --side-fade-out: 0ms;
+    --side-fade-out-delay: 0ms;
+  }
 }
+body.motion-off {
+  --side-dur-in: 0ms;
+  --side-dur-out: 0ms;
+  --side-fade-in: 0ms;
+  --side-fade-out: 0ms;
+  --side-fade-out-delay: 0ms;
+}
+
+/* 通用侧栏（SidePanel 组件）：外层只占位（展开即一次到位、收起即归零），内层贴边滑动。
+   内层相对宿主容器定位，故宿主需 position: relative。 */
+.side-panel { --side-panel-w: 400px; flex: none; width: 0; } /* 宽度由组件按 width 覆盖 */
+.side-panel[data-open] { width: var(--side-panel-w); }
+.side-panel-body {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: var(--side-panel-w);
+  z-index: var(--z-drawer);
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.side-panel[data-side="right"] > .side-panel-body {
+  right: 0;
+  border-left: var(--bw-hairline) solid var(--border-subtle);
+  transform: translateX(var(--side-travel));
+}
+.side-panel[data-side="left"] > .side-panel-body {
+  left: 0;
+  border-right: var(--bw-hairline) solid var(--border-subtle);
+  transform: translateX(calc(-1 * var(--side-travel)));
+}
+.side-panel[data-open][data-side] > .side-panel-body {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+  will-change: auto; /* 不让面板成为内部 fixed 选单的包含块 */
+}
+.side-panel-body > .ai-panel { flex: 1; min-height: 0; width: auto; max-width: none; border-left: 0; z-index: auto; }
 
 /* 标题行：手动区 / AI 区共用（content-box 48 + 下缘 1px，与摘录页头带同高同线） */
 .wb-head {
@@ -3961,7 +4025,7 @@ html[data-wb-anim] .reader-engine-viewport {
    材料类型行下缘截断——「材料类型」下拉展开只露上缘一条边（用户 2026-10-17 实测）。
    撑满后 body 的 flex:1 延到坞底，选单在下部留白内完整展开；两个皮肤都走此基础规则。 */
 .side-dock .wb-scroll > .ai-panel { min-height: 100%; box-sizing: border-box; }
-.side-dock .ai-panel { width: auto; max-width: none; flex: none; border-left: none; z-index: auto; animation: none; }
+.side-dock .ai-panel { width: auto; max-width: none; flex: none; border-left: none; z-index: auto; }
 /* AI 页签条：复用左栏页签语法（role=tablist/tab、active=.on） */
 .dock-tabs { display: flex; gap: var(--sp-1); min-width: 0; flex: none; }
 .dock-tabs > button[role="tab"] {
@@ -4097,22 +4161,150 @@ html[data-wb-anim] .reader-engine-viewport {
 .ai-suggest .btn { flex: none; white-space: nowrap; }
 
 /* ---------- M7 词典（v32）：单词弹窗 + 下载目录行 ---------- */
-/* --fs-title 在 :root 中不存在（阶梯只有 -l/-s），原写法静默失效并继承 14px；
-   词条是弹窗主内容 → Title L，越大越细 */
-.dict-word { font-size: var(--fs-title-l); font-weight: 300; margin: var(--sp-2) 0; }
-.dict-pron-row { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); }
-.dict-phon { color: var(--text-secondary); }
-.dict-word-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); min-width: 0; }
-.dict-word-row .dict-word { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.dict-lang-select { flex: none; }
-.dict-lang-only { display: flex; justify-content: flex-end; }
-.dict-defs { display: flex; flex-direction: column; gap: var(--sp-1); margin-bottom: var(--sp-2); }
-.dict-def { font-size: var(--fs-body); line-height: 1.7; }
-.dict-card-section {
-  padding-top: var(--sp-3);
-  border-top: var(--bw-hairline) solid var(--border-subtle);
+/* v49.266 / D439：.dict-view＝词典内容区（侧边词典与设置预览共用）。
+   纵向节奏：16px 分隔卡片与区块（＝左右边距），12px 分隔字段，4px 分隔同字段各行 */
+.dict-view { display: flex; flex-direction: column; gap: var(--sp-4); }
+.ai-panel-body.dict-view { padding: 0 var(--sp-4) var(--sp-6); }
+/* v49.268 / D441：标题栏＝查词框。内距与 24 高内容同 .reader-engine-controls，两条底线对齐 */
+.dict-panel > .ai-panel-head { height: auto; gap: var(--sp-2); padding: var(--sp-2); }
+.dict-panel > .ai-panel-head > .icon-btn { width: 24px; height: 24px; }
+.dict-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  height: 28px;
+  margin-block: -2px;
+  border-radius: var(--radius-control);
+  background: var(--grey-1);
+  transition: box-shadow var(--dur-hover) var(--ease-out-soft);
 }
-.dict-meta { font-size: var(--fs-secondary); color: var(--text-secondary); margin-bottom: var(--sp-1); }
+.dict-search:hover { box-shadow: inset 0 0 0 1px var(--border-subtle); }
+.dict-search:focus-within { box-shadow: inset 0 0 0 1px var(--accent); }
+.dict-search > .icon-btn { flex: none; width: 28px; height: 28px; background: transparent; }
+.dict-search > input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0 var(--sp-2) 0 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  caret-color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-secondary);
+}
+.dict-search > input::placeholder { color: var(--text-helper); }
+/* 工具栏：词典页签 + 语言，恒为一行，滚动时留在顶部 */
+.dict-bar {
+  position: sticky;
+  top: -1px; /* 高分屏小数像素取整时，不在工具条上方漏出一线内容 */
+  z-index: 2;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 45px;
+  margin: 0 calc(-1 * var(--sp-4)) calc(-1 * var(--sp-2));
+  padding: 1px var(--sp-2) 0;
+  background: var(--paper);
+}
+.dict-bar > .dict-more { margin-inline-start: var(--sp-2); }
+.dict-tabs { flex: 1 1 auto; min-width: 0; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+.dict-tabs::-webkit-scrollbar { display: none; }
+.dict-tabs > button {
+  flex: 0 0 auto;
+  max-width: 190px;
+  height: 28px;
+  padding: 0 var(--sp-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--fs-secondary);
+  cursor: pointer;
+  transition: background-color var(--dur-hover) var(--ease-out-soft), color var(--dur-hover) var(--ease-out-soft);
+}
+.dict-tabs > button:hover { color: var(--text-primary); }
+.dict-tabs > button[aria-selected="true"] { background: var(--grey-1); color: var(--text-primary); font-weight: 500; }
+.dict-lang-select { flex: none; margin-inline-start: auto; }
+.dict-view .dd-btn { height: 28px; padding: 0 var(--sp-2); border-color: transparent; font-size: var(--fs-secondary); font-weight: 400; color: var(--text-secondary); }
+.dict-view .dd-btn:hover { background: var(--grey-1); border-color: transparent; color: var(--text-primary); }
+/* 词头：词形与发音同一行，读音 / 音标 / 词性在下一行 */
+.dict-records { display: flex; flex-direction: column; gap: var(--sp-4); }
+.dict-record { display: flex; flex-direction: column; gap: var(--sp-3); }
+.dict-record + .dict-record { padding-top: var(--sp-4); border-top: var(--bw-hairline) solid var(--border-subtle); }
+.dict-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--sp-2); }
+.dict-word { font-size: var(--fs-title-l); font-weight: 300; line-height: 1.3; overflow-wrap: anywhere; color: var(--text-primary); }
+.dict-sounds { grid-area: 1 / 2; display: flex; margin-inline-end: -7px; }
+.dict-sub { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0 var(--sp-3); font-size: var(--fs-secondary); line-height: 1.6; color: var(--text-secondary); }
+.dict-head > .dict-sub:first-child { grid-column: 1; }
+.dict-section { color: var(--text-helper); }
+/* 多个词条：词头收成一行，词形、读音、分册名按基线对齐 */
+.is-multi .dict-head { grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline; column-gap: var(--sp-3); }
+.is-multi .dict-word { font-size: var(--fs-title-s); font-weight: 600; }
+.is-multi .dict-sub, .is-multi .dict-head > .dict-sub:first-child { grid-column: 2; }
+.is-multi .dict-sounds { grid-area: 1 / 3; align-self: center; margin-block: -6px; }
+/* 字段网格：标签列 40px、序号列 20px 固定，所有词条、所有字段的正文落在同一条竖线上 */
+.dict-fields { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: var(--sp-3) 0; margin: 0; }
+.dict-fields:empty { display: none; }
+.dict-fields > dt { font-size: var(--fs-meta); line-height: 27px; color: var(--text-helper); white-space: nowrap; user-select: none; }
+.dict-fields > dd { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; }
+.dict-fields > dd > .dict-more { margin-inline-start: 20px; }
+.dict-item { display: flex; align-items: flex-start; }
+.dict-def { flex: 1 1 auto; display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: baseline; min-width: 0; margin: 0; padding: 2px var(--sp-1) 2px 0; border: 0; border-radius: var(--radius-control); background: transparent; font: inherit; text-align: start; }
+.dict-num { font-size: var(--fs-meta); font-variant-numeric: tabular-nums; text-align: center; color: var(--text-helper); }
+.dict-line { min-width: 0; font-size: var(--fs-body); line-height: 1.65; overflow-wrap: anywhere; color: var(--text-primary); }
+.dict-line b { font-weight: 600; }
+.dict-line-label { margin-inline-end: var(--sp-2); font-size: var(--fs-meta); color: var(--text-helper); }
+.dict-tr { display: block; font-size: var(--fs-secondary); color: var(--text-secondary); }
+/* 近义 / 反义词：逐词可点，首词与正文同一竖线 */
+.dict-words { display: flex; flex-wrap: wrap; gap: 2px var(--sp-1); padding-inline-start: calc(20px - var(--sp-1)); }
+.dict-word-pick { padding: 2px var(--sp-1); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-primary); font: inherit; font-size: var(--fs-body); line-height: 1.65; cursor: pointer; }
+.dict-figure { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); padding-inline-start: 20px; }
+.dict-image { padding: 0; border: var(--bw-hairline) solid var(--border-subtle); border-radius: var(--radius-xs); background: none; line-height: 0; cursor: pointer; }
+.dict-image img { display: block; max-width: 100%; max-height: 200px; border-radius: inherit; }
+/* 点选：悬停浅底，选中强调底 */
+button.dict-def { cursor: pointer; }
+button.dict-def, .dict-word-pick { transition: background-color var(--dur-hover) var(--ease-out-soft); }
+button.dict-def:hover, .dict-word-pick:hover { background: var(--grey-1); }
+button.dict-def[aria-pressed="true"], .dict-word-pick[aria-pressed="true"] { background: var(--accent-soft); }
+.dict-def[aria-pressed="true"] .dict-num, .dict-word-pick[aria-pressed="true"] { color: var(--accent); font-weight: 600; }
+.dict-image[aria-pressed="true"] { border-color: var(--accent); outline: 1px solid var(--accent); }
+body.motion-off :is(button.dict-def, .dict-word-pick) { transition: none; }
+.dict-play-sm { flex: none; width: 27px; height: 27px; }
+/* 文字钮：展开、反查、重试 */
+.dict-more { align-self: flex-start; padding: 0; border: 0; background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--fs-secondary); line-height: 1.6; text-align: start; cursor: pointer; }
+.dict-more:hover { color: var(--accent); }
+:is(.dict-tabs > button, .dict-more, .dict-def, .dict-word-pick, .dict-image, .dict-reverse-item):focus-visible { outline: var(--focus-outline-width) solid var(--focus-outline-color); outline-offset: 1px; }
+.dict-meta { font-size: var(--fs-secondary); line-height: 1.6; color: var(--text-secondary); }
+/* 候选卡：间距与侧栏左右边距相同；卡内左右同为 16px */
+.dict-cards { display: flex; flex-direction: column; gap: var(--sp-4); padding-top: var(--sp-4); border-top: var(--bw-hairline) solid var(--border-subtle); }
+.dict-cards .ai-draft + .ai-draft { margin-top: 0; }
+/* 多个词条时的分组标题：与下方卡片成组，与上一组拉开 */
+.dict-cards-title { margin: 0 0 calc(-1 * var(--sp-2)); font-size: var(--fs-secondary); font-weight: 600; line-height: 1.6; color: var(--text-primary); }
+.dict-cards > .ai-draft + .dict-cards-title { margin-top: var(--sp-2); }
+.dict-cards .ai-draft.card-outlined { border-color: var(--border-subtle); }
+.dict-cards .ai-draft-head { padding: var(--sp-3) var(--sp-4) var(--sp-1); }
+.dict-cards .ai-draft-side { padding: var(--sp-3) var(--sp-4); }
+.dict-cards .ai-draft-front { padding-top: var(--sp-1); }
+.dict-cards .ai-draft-foot { padding: var(--sp-3) var(--sp-4); }
+.dict-cards .ai-draft-accepted { padding: var(--sp-2) var(--sp-4); }
+.dict-cards .ai-draft-text p { margin-bottom: var(--sp-2); }
+.dict-cards .ai-draft-text p:last-child { margin-bottom: 0; }
+.dict-cards .ai-draft-text .card-hint { margin-top: var(--sp-2); }
+.dict-cards .ai-draft img { max-width: 100%; max-height: 200px; height: auto; }
+.dict-ai { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); font-size: var(--fs-secondary); line-height: 1.6; color: var(--text-secondary); }
+.dict-reverse { display: flex; flex-direction: column; gap: var(--sp-3); }
+.dict-reverse-source { display: flex; gap: var(--sp-2); font-size: var(--fs-meta); color: var(--text-helper); }
+.dict-reverse-item { display: block; width: 100%; padding: 6px 0; border: 0; background: transparent; color: var(--text-primary); font: inherit; line-height: 1.6; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+.dict-reverse-item:hover { color: var(--accent); }
+body.motion-off .dict-tabs > button { transition: none; }
 .dict-catalog-row {
   display: flex;
   align-items: flex-start;
@@ -6719,39 +6911,20 @@ body.reader-surface {
      （实测每帧数百次强制布局）。轨宽一次落到终态，正文让位改由 src/lib/railShift.ts 的
      transform 平移（FLIP，合成器线程）承担；轨上只剩 z-index 的离散延迟。 */
   .reader-engine-layout[data-rail-anim] .reader-side-rail {
-    transition: z-index 0s linear var(--rail-unpin-dur);
+    transition: z-index 0s linear var(--side-dur-out);
   }
   .reader-engine-layout[data-rail-anim] .reader-side-rail.is-peek,
   .reader-engine-layout[data-rail-anim] .reader-side-rail:not(.is-closed) {
     transition: z-index 0s linear 0s;
   }
   .reader-engine-layout[data-rail-anim] .reader-side-rail::after {
-    transition: opacity 0s linear var(--rail-unpin-dur);
+    transition: opacity 0s linear var(--side-dur-out);
   }
   .reader-engine-layout[data-rail-anim] .reader-side-rail:not(.is-closed)::after,
   .reader-engine-layout[data-rail-anim] .reader-side-rail.is-peek::after {
     transition: opacity 0s linear 0s;
   }
-  /* Swiss 默认皮肤：纯左右滑入/滑出（打开立即显影并滑入，关闭保持不透明至滑出结束后再隐身，
-     避免 opacity+transform 混播闪烁与关闭瞬隐）；仅过渡合成器属性 transform（无 box-shadow 重绘）；
-     固定态直接展开与正文平移同参 240ms --ease；收起（悬停移出 / 取消固定）与正文回位同参。 */
-  .reader-engine-layout[data-rail-anim] .reader-side-rail .reader-sidebar {
-    transition: transform var(--dur-peek-slide-out) var(--ease-peek-slide-out),
-                opacity 0s linear var(--dur-peek-slide-out);
-  }
-  .reader-engine-layout[data-rail-anim] .reader-side-rail.is-peek .reader-sidebar {
-    transition: transform var(--dur-peek-slide) var(--ease-peek-slide),
-                opacity 0s linear 0s;
-  }
-  .reader-engine-layout[data-rail-anim] .reader-side-rail:not(.is-closed) .reader-sidebar {
-    transition: transform var(--dur-panel) var(--ease),
-                opacity 0s linear 0s;
-  }
-  body.motion-off .reader-engine-layout[data-rail-anim] .reader-side-rail,
-  body.motion-off .reader-engine-layout[data-rail-anim] .reader-side-rail::after,
-  body.motion-off .reader-engine-layout[data-rail-anim] .reader-side-rail .reader-sidebar {
-    transition-delay: 0s;
-  }
+  /* 面板本体的过渡见「侧边栏统一动效」（D442） */
 }
 .reader-side-rail .reader-sidebar { height: 100%; }
 .reader-engine-col {
@@ -6796,12 +6969,16 @@ body.reader-surface {
 /* v48.43（D83）：末组（更多/阅读设置/翻页）推到右缘——左侧＝收起/展开 + 选区动作组紧排。
    D88 §5.2 后 pageinfo（span）成为 controls 的末子节点；D254 又加了 .atlas-toolbar-host（div），
    :last-of-type 不再指向工具组，故用显式类保持贴右。 */
-.reader-engine-controls-right { margin-left: auto; }
+.reader-engine-controls-right { margin-left: auto; flex: none; }
 /* D88 §5.2：页码/章节位（meta 档 mono）——数据来自既有 onRelocate locator；
    页码不可得只显示章节，皆无＝宿主不渲染（禁造假）。窄窗最先退让（§11 第一级）。 */
 .reader-pageinfo {
   margin-left: var(--sp-4);
-  flex: none;
+  /* 正文列被侧栏挤窄时只缩页码 / 章节名，不与左侧按钮重叠（窗口宽度的媒体查询看不到侧栏） */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-meta);
@@ -6809,6 +6986,9 @@ body.reader-surface {
   white-space: nowrap;
 }
 @media (max-width: 1150px) { .reader-pageinfo { display: none; } }
+/* 制卡台与侧边词典同时展开：正文列最窄，先撤页码并收紧按钮间距 */
+html[data-wb-open="1"] .reader-body:has(> .side-panel[data-open]) .reader-pageinfo { display: none; }
+html[data-wb-open="1"] .reader-body:has(> .side-panel[data-open]) .reader-engine-controls-right { gap: 0; --reader-lens-pad: var(--sp-1); }
 /* v49.99（D265）：左侧选区动作组退役后，组间分隔线不再有第二组可分隔——规则删除 */
 /* v48.45（D85，用户指令⑤）：右上三钮（翻页/更多/阅读设置）＝**顶栏导航同款**——
    无边框、32 高、secondary 档 500、次文字色、hover grey-1 底（阅读外观按 --reader-fg 混色取档）。
@@ -7339,7 +7519,7 @@ body.reader-surface {
   /* 未展开＝左侧屏幕外 + 透明；展开（固定或悬停）＝归位。过渡见 [data-rail-anim] 块。 */
   opacity: 0;
   pointer-events: none;
-  transform: translateX(-100%); /* Swiss 默认皮肤：从左侧滑入/滑出；雨林覆写见 skins/claude/claude.css */
+  transform: translateX(calc(-1 * var(--side-travel)));
 }
 /* 收起与滑出阶段预留 GPU 合成层（展开静止后退回 auto，避免截断内层 fixed 选单 .zmenu）；
    收起态预先持有 --shadow-float，使 closed <-> peek 期间阴影零重绘、100% 留在合成器线程。
@@ -9309,7 +9489,7 @@ body.motion-off .bg-activity-bar > span { transition: none; }
      卡面 / 头带 / 底栏内列的让位由 src/lib/railShift.ts 的 transform 平移承担。
      固定态与悬停态同层 230（平移中的头带 z 200 不得压到侧栏上）。 */
   .extract-page[data-rail-anim] .extract-annot-rail {
-    transition: z-index 0s linear var(--rail-unpin-dur);
+    transition: z-index 0s linear var(--side-dur-out);
   }
   .extract-page[data-rail-anim] .extract-annot-rail.is-peek,
   .extract-page[data-rail-anim] .extract-annot-rail:not(.is-closed),
@@ -9317,30 +9497,13 @@ body.motion-off .bg-activity-bar > span { transition: none; }
     transition: z-index 0s linear 0s;
   }
   .extract-page[data-rail-anim] .extract-annot-rail::after {
-    transition: opacity 0s linear var(--rail-unpin-dur);
+    transition: opacity 0s linear var(--side-dur-out);
   }
   .extract-page[data-rail-anim] .extract-annot-rail:not(.is-closed)::after,
   .extract-page[data-rail-anim] .extract-annot-rail.is-peek::after {
     transition: opacity 0s linear 0s;
   }
-  /* D272：Swiss 默认皮肤改为纯左右滑入/滑出（与阅读器同参，仅过渡合成器属性）；雨林覆写见 skins/claude/claude.css */
-  .extract-page[data-rail-anim] .extract-annot-rail .annot-side {
-    transition: transform var(--dur-peek-slide-out) var(--ease-peek-slide-out),
-                opacity 0s linear var(--dur-peek-slide-out);
-  }
-  .extract-page[data-rail-anim] .extract-annot-rail.is-peek .annot-side {
-    transition: transform var(--dur-peek-slide) var(--ease-peek-slide),
-                opacity 0s linear 0s;
-  }
-  .extract-page[data-rail-anim] .extract-annot-rail:not(.is-closed) .annot-side {
-    transition: transform var(--dur-panel) var(--ease),
-                opacity 0s linear 0s;
-  }
-  body.motion-off .extract-page[data-rail-anim] .extract-annot-rail,
-  body.motion-off .extract-page[data-rail-anim] .extract-annot-rail::after,
-  body.motion-off .extract-page[data-rail-anim] .extract-annot-rail .annot-side {
-    transition-delay: 0s;
-  }
+  /* 面板本体的过渡见「侧边栏统一动效」（D442） */
   /* D347：制卡台让位与内距换挡（padding / margin-right）改由 railShift 合成器 FLIP 承担，
      不再对 .extract-page-cols / .extract-main / .extract-page-head / .stage-bar 过渡布局属性。 */
 }
@@ -9366,7 +9529,7 @@ body.motion-off .bg-activity-bar > span { transition: none; }
   height: 100%;
   opacity: 0;
   pointer-events: none;
-  transform: translateX(-100%); /* Swiss 默认皮肤：从左侧滑入/滑出；雨林覆写见 skins/claude/claude.css */
+  transform: translateX(calc(-1 * var(--side-travel)));
   will-change: opacity; /* D346：同阅读器侧栏，常驻合成层，展开首帧不重新栅格化 */
 }
 .extract-annot-rail.is-closed:not(.is-peek) .annot-side {
@@ -9920,6 +10083,7 @@ button.crumb-root:hover { color: var(--text-primary); text-decoration: underline
    表面＝--surface-chrome（停靠面板属页面 chrome 而非浮层）；入场走 --dur-enter/--ease-enter
    （浮层进 150ms 硬规则、只动 transform/opacity），reduce 闸外瞬时、motion-off 总开关兜底。 */
 .cb-shell {
+  position: relative; /* 详情侧栏（SidePanel）的定位容器 */
   flex: 1;
   min-height: 0;
   display: flex;
@@ -9930,17 +10094,18 @@ button.crumb-root:hover { color: var(--text-primary); text-decoration: underline
 /* D217：面板展开时条目表宽度不变——min-width＝外壳实测宽度（--cb-list-w 由 CardBrowser 的
    ResizeObserver 供值，减表格自带左右 --sp-4 边距后外缘对齐外壳），题面列不再被挤压省略；
    工具行/页签/吸底批量栏不设 min-width（保持视口宽，恒完整可见、不随横滚移动） */
-.cb-shell:has(> .cb-detail) .cb-table {
+.cb-shell:has(> .side-panel[data-open]) .cb-table {
   min-width: calc(var(--cb-list-w, 100%) - var(--sp-8));
 }
+/* D442：详情滑入期间列表仍画满整宽（内容按半宽排版），面板从上面盖过去，右半边不先变空白 */
+html[data-side-anim] .cb-shell:has(> .side-panel[data-open]) > .queue-wrap { margin-right: -50%; padding-right: 50%; }
 .cb-detail {
-  flex: 0 0 50%;
-  min-width: 0;
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   background: var(--surface-chrome);
-  border-left: var(--bw-hairline) solid var(--border-subtle);
 }
 .cb-detail-head {
   flex: none;
@@ -9962,13 +10127,6 @@ button.crumb-root:hover { color: var(--text-primary); text-decoration: underline
   overflow-y: auto;
   min-height: 0;
   padding: var(--sp-6);
-}
-@keyframes cb-detail-in {
-  from { opacity: 0; transform: translateX(var(--shift-sm)); }
-  to { opacity: 1; transform: none; }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .cb-detail { animation: cb-detail-in var(--dur-enter) var(--ease-enter); }
 }
 /* 当前面板对应的行：主题色整行高亮（D218：原「灰底 + 左缘 2px accent 竖线」按用户指令改整行主题色高亮；
    --accent-soft＝accent 8% 透明混合淡染，两皮肤经各自 accent Token 自动取色） */
@@ -10466,7 +10624,8 @@ html[data-vt-wb="leave-inner"]::view-transition-new(card-dock) { animation: none
    （首屏无 Staging 问题——没有「上一屏」可对比）。
    ========================================================================== */
 @media (prefers-reduced-motion: no-preference) {
-  .app-shell { animation: app-shell-in var(--dur-view) var(--ease-enter) both; }
+  /* backwards 而非 both：播完即撤掉 transform，外壳不长期充当 fixed 元素的包含块（D442） */
+  .app-shell { animation: app-shell-in var(--dur-view) var(--ease-enter) backwards; }
   @keyframes app-shell-in {
     from { opacity: 0; transform: translateY(var(--shift-sm)); }
     to { opacity: 1; transform: none; }
@@ -11613,7 +11772,7 @@ html.wbw-occl-out .occlusion-editor-layer {
   align-items: center;
   /* v11 第四轮：去掉图标后只留文字——显式给出与同排 .btn-sm 一致的横向内边距，
      避免点亮（accent-soft 底）时文字贴边。 */
-  padding: 0 var(--sp-3);
+  padding: 0 var(--reader-lens-pad, var(--sp-3));
 }
 .reader-lens-btn.is-on {
   border-color: var(--accent);
@@ -12718,6 +12877,21 @@ body.motion-off .settings-panel .settings-card input[type="checkbox"]::before { 
 .settings-panel .check-row .check-inline:has(input:checked) { background: var(--accent); color: var(--accent-on); font-weight: 500; }
 .settings-panel .check-row .check-inline:has(input:focus-visible) { outline: var(--focus-outline-width) solid var(--focus-outline-color); outline-offset: 2px; }
 
+/* 查词面板：左侧点选，右侧即时预览（与侧边词典同一组件） */
+.settings-panel .dict-composer { display: grid; grid-template-columns: minmax(0, 1fr) 340px; align-items: start; gap: var(--sp-6); padding: var(--sp-3) 0; }
+.settings-panel .dict-composer h5 { display: flex; align-items: center; justify-content: space-between; min-height: 28px; margin: 0 0 var(--sp-2); font-size: var(--fs-secondary); font-weight: 600; color: var(--text-primary); }
+.settings-panel .dict-composer .check-row + h5 { margin-top: var(--sp-6); }
+.settings-panel .settings-card .dict-composer .check-row { gap: 6px; padding: 0; }
+.settings-panel .dict-composer .check-inline { height: 28px; padding: 0 10px; }
+.settings-panel .dict-composer .dd-btn { height: 28px; }
+.dict-composer-source { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.dict-composer-label { font-size: var(--fs-meta); line-height: 28px; color: var(--text-helper); }
+.settings-panel .dict-composer-note { margin: var(--sp-2) 0 0; font-size: var(--fs-meta); line-height: 1.6; color: var(--text-helper); }
+.dict-composer-preview { position: sticky; top: 0; display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: var(--bw-hairline) solid var(--border-subtle); border-radius: var(--radius-card); background: var(--paper); }
+.settings-panel .dict-composer-preview > input[type="text"] { width: 100%; height: 40px; padding: 0 var(--sp-4); border: 0; border-bottom: var(--bw-hairline) solid var(--border-subtle); border-radius: 0; background: transparent; }
+.dict-composer-preview > .dict-view { height: 460px; padding: 0 var(--sp-4) var(--sp-4); overflow-y: auto; }
+.dict-composer-preview > .dict-view > .dict-meta:first-child { padding-top: var(--sp-4); }
+
 /* 分段控件 */
 .settings-panel .seg-tabs {
   display: inline-flex;
@@ -12983,14 +13157,18 @@ body.theme-dark .settings-panel .seg-tabs button.active { background: color-mix(
 .settings-panel .settings-card .ai-preset-group { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: var(--sp-4); margin: 0; padding: var(--sp-4) 0; }
 .settings-panel .ai-preset-group-label { margin: 0; font-size: var(--fs-secondary); font-weight: 400; line-height: var(--sp-8); letter-spacing: 0; color: var(--text-helper); }
 .settings-panel .ai-preset-group .skin-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); margin: 0; padding: 0; }
-.settings-panel .ai-preset-group .skin-list button {
+/* v49.270 / D443 + v49.271 / D444：预设项容器（选项 + 右侧「注册」按钮，共占一个网格列） */
+.settings-panel .ai-preset-group .ai-preset-item { display: flex; align-items: stretch; gap: var(--sp-1); min-width: 0; }
+.settings-panel .ai-preset-group .ai-preset-btn {
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
+  gap: var(--sp-2);
   height: 34px;
   min-width: 0;
   min-height: 0;
   margin: 0;
-  padding: 0 var(--sp-3);
+  padding: 0 var(--sp-2); /* v49.272 / D445：全部云服务带注册按钮，收窄内距使双列 1024 宽度下名称不截断 */
   border: 0;
   border-radius: var(--radius-control);
   background: var(--set-field-bg);
@@ -13004,8 +13182,31 @@ body.theme-dark .settings-panel .seg-tabs button.active { background: color-mix(
   transition: border-color var(--dur-hover) var(--ease-out-soft), background-color var(--dur-hover) var(--ease-out-soft);
 }
 .settings-panel .ai-preset-name { overflow: hidden; text-overflow: ellipsis; font-weight: inherit; }
-.settings-panel .ai-preset-group .skin-list button:hover { color: var(--accent); }
-.settings-panel .ai-preset-group .skin-list button.active { background: var(--accent); color: var(--accent-on); font-weight: 500; }
+.settings-panel .ai-preset-badge {
+  flex: none;
+  margin-inline-start: auto; /* v49.272 / D445：选项内靠右对齐 */
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+}
+.settings-panel .ai-preset-group .ai-preset-btn:hover { color: var(--accent); }
+.settings-panel .ai-preset-group .ai-preset-btn.active { background: var(--accent); color: var(--accent-on); font-weight: 500; }
+.settings-panel .ai-preset-group .ai-preset-btn.active .ai-preset-badge { background: color-mix(in srgb, var(--accent-on) 18%, transparent); color: var(--accent-on); }
+.settings-panel .ai-preset-group .ai-preset-promo-btn {
+  flex: none;
+  height: 34px;
+  padding: 0 var(--sp-2); /* v49.272 / D445：全部云服务均有注册按钮，收窄内距以适配双列宽度 */
+  border-radius: var(--radius-control);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.settings-panel .ai-preset-group .ai-preset-promo-btn:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.settings-panel .ai-preset-group .ai-preset-promo-btn:active { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .settings-panel .ai-fields { display: block; margin: 0; padding: 0; }
 
 /* ---------- 通知条 ---------- */
@@ -13036,6 +13237,7 @@ body.theme-dark .settings-panel .seg-tabs button.active { background: color-mix(
   .settings-panel .settings-card :is(.settings-row, .form-field, .kgv-row) { grid-template-columns: minmax(0, 1fr); }
   .settings-panel .settings-card :is(.settings-cell-controls, .kgv-dl) { justify-content: flex-start; }
   .settings-panel .form-field > * { justify-self: start; }
+  .settings-panel .dict-composer { grid-template-columns: minmax(0, 1fr); }
   .settings-panel .seg-tabs { height: auto; flex-wrap: wrap; }
   .settings-panel .seg-tabs button { height: 26px; }
   .settings-panel .ai-preset-group .skin-list { grid-template-columns: minmax(0, 1fr); }

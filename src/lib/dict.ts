@@ -11,7 +11,7 @@ import { BLANK, wrapAnswer, type AnswerSpec } from "./typedAnswer";
 import { t } from "./i18n";
 import type { CardDraft } from "./cards";
 // v49.237 / D409：候选卡阶段即产出可播放的内联音频令牌（虚拟 nuispeak:，接受时由 materializeMedia 固化）
-import { buildAudioMarkdown, buildNuispeakHref } from "./media/audioToken";
+import { NUIDICT_AUDIO_RE, buildAudioMarkdown, buildNuispeakHref } from "./media/audioToken";
 
 /** 词典语言码 → BCP-47 标签（与 dictClient.ttsLangTag 同口径的纯函数版，保持 dict.ts 可独立单测） */
 export function dictLangTag(lang: string): string {
@@ -54,6 +54,11 @@ export interface DictionaryEntry {
   language: string;
   normalizedWord: string;
   capabilities: DictCapability[];
+  /** 释义由用户点选，全部写进卡片（缺省只取前两条） */
+  allDefinitions?: boolean;
+  /** D439：带译文与发音的例句、附图（本机词典提供） */
+  exampleItems?: { text: string; tr?: string; audio?: string; /** 所属释义 */ def?: string }[];
+  images?: { url: string; text: string }[];
 }
 
 export interface ReadingContext {
@@ -215,7 +220,7 @@ export function extractSentence(contextText: string, selectedText: string): stri
 }
 
 export interface VocabDraft {
-  kind: VocabKind;
+  kind: PresetKind;
   cardType: "qa" | "cloze" | "typed";
   front: string;
   back: string;
@@ -229,6 +234,8 @@ export interface VocabDraft {
 /** 单词卡四形式（M7 勾选用）：kind 联合类型 + 全集 + 中文标签 */
 // v49.254 / D427：后三种为输入题——看释义输入 / 听发音输入 / 在原句空位输入
 export type VocabKind = "zh2foreign" | "foreign2zh" | "listening" | "cloze" | "spelling" | "dictation" | "clozeInput";
+/** D439：按词典字段预制的其他卡片（组卡见 vocabPresets.ts / vocabAi.ts） */
+export type PresetKind = VocabKind | "reading" | "exampleCloze" | "exampleInput" | "exampleMeaning" | "antonym" | "etymology" | "image" | "aiContrast" | "aiCollocation" | "aiScene";
 export const VOCAB_KINDS: VocabKind[] = ["zh2foreign", "foreign2zh", "listening", "cloze", "spelling", "dictation", "clozeInput"];
 export const VOCAB_KIND_LABEL: Record<VocabKind, string> = {
   zh2foreign: "中→外",
@@ -298,7 +305,7 @@ export function fmtPhonetic(p: string | null | undefined): string {
  * kinds：缺省=全部 4 种；传入子集则按全集顺序过滤（非法值忽略）。
  */
 export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, kinds?: VocabKind[]): VocabDraft[] {
-  const want = new Set<VocabKind>(
+  const want = new Set<PresetKind>(
     (kinds ?? VOCAB_KINDS).filter((k): k is VocabKind => VOCAB_KINDS.includes(k))
   );
   const foreign = entry.word;
@@ -308,7 +315,7 @@ export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, ki
   const readingLine = readingText !== foreign ? readingText : "";
   const reading = readingLine ? `（${readingLine}）` : "";
   const phon = kanaPron ? "" : fmtPhonetic(entry.pronunciation);
-  const zh = entry.definitions.slice(0, 2).join("；") || "(暂无释义)";
+  const zh = (entry.allDefinitions ? entry.definitions : entry.definitions.slice(0, 2)).join("；") || "(暂无释义)";
   const sentence = ctx.sentence || ctx.selectedText;
   const clozeText = sentence.includes(ctx.selectedText)
     ? sentence.replace(ctx.selectedText, `{{c1::${escCloze(ctx.selectedText)}}}`)
@@ -318,7 +325,9 @@ export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, ki
   // v49.237 / D409：听音卡题面用无标签令牌（不泄露答案明文）；其余三卡在背面词头行后追加同一令牌
   const spoken = entry.speech ?? (entry.language === "ja" ? speechText(foreign, entry.reading || entry.pronunciation) : foreign);
   const npHref = buildNuispeakHref(dictLangTag(entry.language), spoken);
-  const audioToken = npHref ? buildAudioMarkdown("", npHref) : "";
+  // D438：本机词典自带真人发音时直接用它，落库时固化
+  const recorded = entry.audio && NUIDICT_AUDIO_RE.test(entry.audio) ? entry.audio : null;
+  const audioToken = recorded || npHref ? buildAudioMarkdown("", recorded || npHref!) : "";
   const withToken = (line: string) => [line, audioToken].filter(Boolean).join(" ");
   // D427：输入题的答案是第一段代码，读音 / 音标 / 发音 / 释义作为补充说明在核对后显示
   const sayLine = withToken([readingLine, phon].filter(Boolean).join(" "));
@@ -522,6 +531,11 @@ export class DictionaryManager {
           const entry = await withTimeout(provider.lookup(cand, providerCtx), this.timeoutMs);
           if (!entry) continue;
           const full: DictionaryEntry = { ...entry, normalizedWord: cand, language: entry.language || language };
+          // D441：日语词只在中文词典里命中时，不采用它的拼音，也不当成中文词
+          if (language === "ja" && (full.language === "zh" || (entry as LocalHit).sourceLanguage === "zh")) {
+            full.language = "ja";
+            if (/\p{Script=Han}/u.test(full.word) && !isKana(toHiragana(full.pronunciation ?? ""))) full.pronunciation = null;
+          }
           if (knownReading && !full.reading) full.reading = knownReading;
           if (provider.supportsCaching) this.cache.set(provider.id, full.language, cand, full);
           return { entry: full, providerId: provider.id, fromCache: false };
@@ -555,6 +569,12 @@ export function guessLanguage(word: string, sentence?: string | null): string {
   if (/[\u4e00-\u9fa5]/.test(word)) return "zh";
   if (/[\uac00-\ud7af]/.test(word)) return "ko";
   return "en";
+}
+
+/** 正文以日语为主（或日外对照）：假名不少于汉字的一成；中文书里零星引用的日语不算 */
+export function mostlyJapanese(text: string): boolean {
+  const kana = text.match(/[\u3040-\u30ff]/g)?.length ?? 0;
+  return kana >= 10 && kana * 10 >= (text.match(/[\u4e00-\u9fff]/g)?.length ?? 0);
 }
 
 export interface LookupLanguageInput {

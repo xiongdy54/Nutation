@@ -6,16 +6,20 @@
 //   [🔊](nuispeak:en-US/constrictor)                                              无标签（听音卡题面）
 // 全仓禁止手拼令牌——一律经本模块 build / parse / isAudioHref。
 
-export const AUDIO_EXTS = ["mp3", "wav", "ogg", "m4a"] as const;
+export const AUDIO_EXTS = ["mp3", "wav", "ogg", "m4a", "aac"] as const;
 export const SPEAKER_PREFIX = "🔊";
 
 const LANG_RE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
 const ACCENT_RE = /^[A-Za-z0-9-]{1,24}$/;
 
 export const BOOKASSET_ANY_RE = /^bookasset:\/\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-][A-Za-z0-9._-]{0,254})$/;
-export const BOOKASSET_AUDIO_RE = /^bookasset:\/\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-][A-Za-z0-9._-]{0,254}\.(?:mp3|wav|ogg|m4a))$/i;
+export const BOOKASSET_AUDIO_RE = /^bookasset:\/\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-][A-Za-z0-9._-]{0,254}\.(?:mp3|wav|ogg|m4a|aac))$/i;
 export const NUIIMG_RE = /^nuiimg:\/\/g\/[a-f0-9]{64}\.(?:jpg|png|webp)$/i;
-export const NUITTS_AUDIO_RE = /^nuitts:\/\/c\/([A-Za-z0-9_-][A-Za-z0-9._-]{0,254}\.(?:mp3|wav|ogg|m4a))$/i;
+export const NUITTS_AUDIO_RE = /^nuitts:\/\/c\/([A-Za-z0-9_-][A-Za-z0-9._-]{0,254}\.(?:mp3|wav|ogg|m4a|aac))$/i;
+
+/** D438：本机词典随包的发音 / 图片（只在草稿期出现，落库时固化为 bookasset） */
+export const NUIDICT_AUDIO_RE = /^nuidict:\/\/[a-z0-9-]{1,64}\/[^\s()"<>\\]{1,900}\.(?:mp3|wav|ogg|m4a|aac)$/i;
+export const NUIDICT_IMAGE_RE = /^nuidict:\/\/[a-z0-9-]{1,64}\/[^\s()"<>\\]{1,900}\.(?:png|jpe?g|gif|webp|svg|bmp)$/i;
 
 export interface ParsedNuispeak {
   lang: string;
@@ -28,7 +32,7 @@ export function isBookassetAsset(href: unknown): boolean {
   return typeof href === "string" && BOOKASSET_ANY_RE.test(href);
 }
 
-/** bookasset 音频地址（扩展名 ∈ mp3|wav|ogg|m4a） */
+/** bookasset 音频地址（扩展名 ∈ mp3|wav|ogg|m4a|aac） */
 export function isBookassetAudio(href: unknown): boolean {
   return typeof href === "string" && BOOKASSET_AUDIO_RE.test(href);
 }
@@ -88,7 +92,7 @@ export function parseNuispeakHref(href: string): ParsedNuispeak | null {
 export function isAudioHref(href: unknown): boolean {
   if (typeof href !== "string" || !href) return false;
   if (href.startsWith("nuispeak:")) return parseNuispeakHref(href) !== null;
-  return isBookassetAudio(href) || isNuittsAudio(href);
+  return isBookassetAudio(href) || isNuittsAudio(href) || NUIDICT_AUDIO_RE.test(href);
 }
 
 /** 令牌可见标签去掉前导 🔊 后的按钮旁文字（空标签返回 ""）。 */
@@ -170,9 +174,9 @@ function isAiDisallowedAudio(href: string): boolean {
   if (!/^https?:\/\//i.test(h)) return false;
   try {
     const u = new URL(h);
-    return /\.(?:mp3|wav|ogg|m4a)$/i.test(u.pathname);
+    return /\.(?:mp3|wav|ogg|m4a|aac)$/i.test(u.pathname);
   } catch {
-    return /\.(?:mp3|wav|ogg|m4a)(?:[?#].*)?$/i.test(h);
+    return /\.(?:mp3|wav|ogg|m4a|aac)(?:[?#].*)?$/i.test(h);
   }
 }
 

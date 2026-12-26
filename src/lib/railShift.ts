@@ -162,6 +162,18 @@ export function playShift(snap: ShiftSnapshot | null, durVar = "--dur-panel", ea
   });
 }
 
+/** 左右侧栏开合时的正文让位（D442）：与面板过渡同读 --side-* Token，保证两缘同拍 */
+export function playSideShift(snap: ShiftSnapshot | null, opening: boolean): void {
+  if (opening) playShift(snap, "--side-dur-in", "--side-ease-in");
+  else playShift(snap, "--side-dur-out", "--side-ease-out");
+}
+
+/** 侧栏展开 / 收起时长（ms）；动画关闭时为 0 */
+export function sideMotionMs(opening: boolean): number {
+  if (!shiftMotionAllowed()) return 0;
+  return readMotionTiming(document.body, opening ? "--side-dur-in" : "--side-dur-out", "--side-ease-in").duration;
+}
+
 /** 一维盒形 FLIP（供分段滑块等使用）：仅驱动合成器 transform（translateX + scaleX），静息态保留 scaleX(1) */
 export function playBoxXFlip(
   el: HTMLElement | null | undefined,

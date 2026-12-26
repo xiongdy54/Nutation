@@ -50,6 +50,8 @@ export interface CardSuggestionsData {
   drafts?: CardDraft[];
   accepted?: Set<number>;
   supplemental?: Set<number>;
+  /** D439：本地候选中混有的 AI 卡片，标「AI」 */
+  aiMade?: ReadonlySet<number>;
   blockReasons?: string[];
   running: boolean;
   searching?: boolean;
@@ -204,6 +206,7 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
                       {d.cardType === "cloze" && d.clozeMode === "per-blank" && (
                         <span>{T("分答·拆{n}张", { n: Math.max(2, parseCloze(d.cloze || d.front || "").ords.length) })}</span>
                       )}
+                      {panel.aiMade?.has(i) && <span title={T("由 AI 生成，请核对后再接受")}>AI</span>}
                       {panel.supplemental?.has(i) && <span>{T("补充")}</span>}
                       {/* D121 §2.6：R21 归属标签——unknown 用 warn 色 */}
                       {d.qualifier && (

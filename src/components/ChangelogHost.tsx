@@ -3,10 +3,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { settingsStore } from "../lib/settings";
 import { libraryApi } from "../lib/library";
-import { CHANGELOG } from "../lib/changelog/entries";
-import { SEEN_KEY, decideNotice, findEntry, onOpenChangelog } from "../lib/changelog";
+import { SEEN_KEY, decideNotice, findEntry, onOpenChangelog, type ChangelogEntry } from "../lib/changelog";
 import ChangelogNotice from "./ChangelogNotice";
 import ChangelogPanel from "./ChangelogPanel";
+
+// 条目文案随版本只增不减，按需装载，不占首屏 JS（D237）
+const loadEntries = async () => (await import("../lib/changelog/entries")).CHANGELOG;
 
 /** 启动后多久再判定 / 出现（首屏先稳定；JS 计时器，非动画参数） */
 const NOTICE_DELAY_MS = 1500;
@@ -49,7 +51,7 @@ function decideOnce(): Promise<boolean> {
       window.setTimeout(async () => {
         try {
           const v = await currentVersion();
-          const hasEntry = !!findEntry(CHANGELOG, v);
+          const hasEntry = !!findEntry(await loadEntries(), v);
           if (!v || !hasEntry) return resolve(false); // 开发版等：无条目，什么都不做（也不读书架）
           const seen = await settingsStore.get<unknown>("app", SEEN_KEY, "");
           const libraryEmpty = seen ? true : (await libraryApi.list()).length === 0;
@@ -70,7 +72,7 @@ function decideOnce(): Promise<boolean> {
 export function useChangelog() {
   const [version, setVersion] = useState("");
   const [noticeOpen, setNoticeOpen] = useState(false);
-  const [panelOpen, setPanelOpen] = useState(false);
+  const [entries, setEntries] = useState<ChangelogEntry[] | null>(null); // 非空＝面板打开
 
   // 版本号：面板「当前」标签也要用，独立于提示判定取一次
   useEffect(() => {
@@ -81,7 +83,11 @@ export function useChangelog() {
     };
   }, []);
 
-  useEffect(() => onOpenChangelog(() => setPanelOpen(true)), []);
+  const openPanel = useCallback(() => {
+    loadEntries().then(setEntries, (e) => console.error("[changelog] 条目装载失败", e));
+  }, []);
+
+  useEffect(() => onOpenChangelog(openPanel), [openPanel]);
 
   useEffect(() => {
     let alive = true;
@@ -93,15 +99,14 @@ export function useChangelog() {
     };
   }, []);
 
-  const openPanel = useCallback(() => setPanelOpen(true), []);
   const closeNotice = useCallback(() => setNoticeOpen(false), []);
-  const closePanel = useCallback(() => setPanelOpen(false), []);
+  const closePanel = useCallback(() => setEntries(null), []);
 
   return {
     notice:
       noticeOpen && version ? (
         <ChangelogNotice key="changelog" version={version} onOpen={openPanel} onDone={closeNotice} />
       ) : null,
-    panel: panelOpen ? <ChangelogPanel entries={CHANGELOG} currentVersion={version} onClose={closePanel} /> : null
+    panel: entries ? <ChangelogPanel entries={entries} currentVersion={version} onClose={closePanel} /> : null
   };
 }

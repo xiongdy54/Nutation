@@ -103,7 +103,7 @@ export default function CardDock({
     if (first && animate && el && shiftMotionAllowed()) {
       // 页内首次挂载即展开：同步建立屏外 before-change 样式后复位内联属性，确保普通与 StrictMode 双挂载均播滑入过渡
       el.style.transition = "none";
-      el.style.transform = "translateX(calc(100% + 8px))";
+      el.style.transform = "translateX(var(--side-travel))";
       void el.offsetWidth;
       el.style.transition = "";
       el.style.transform = "";

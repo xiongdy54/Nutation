@@ -5,7 +5,7 @@
 //   ③ `bookasset://` / `nuitts://` 先播文件；文件缺失（404 / 解码失败）时回落 title 里保存的
 //      `nuispeak:` 来源即时朗读；两者都不可用返回 "missing"（按钮置灰并提示「音频缺失」）。
 import { playerSnapshot, speak, startSrc, stop, type VoiceNeed } from "../tts/client";
-import { isBookassetAudio, isNuittsAudio, parseNuispeakHref } from "./audioToken";
+import { NUIDICT_AUDIO_RE, isBookassetAudio, isNuittsAudio, parseNuispeakHref } from "./audioToken";
 
 export type AudioTokenPlayResult = "ok" | "stopped" | "missing";
 
@@ -40,7 +40,7 @@ export async function playAudioToken(opts: { id: string; href: string; title?: s
     return r.noVoice ? "missing" : "ok";
   }
   if (href.startsWith("nuispeak:")) return speakNuispeak(href, id) ? "ok" : "missing";
-  if (isBookassetAudio(href) || isNuittsAudio(href)) {
+  if (isBookassetAudio(href) || isNuittsAudio(href) || NUIDICT_AUDIO_RE.test(href)) {
     const started = await startSrc(href, id);
     if (started) return "ok";
     if (opts.title && speakNuispeak(opts.title, id)) return "ok";

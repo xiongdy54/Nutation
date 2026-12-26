@@ -100,7 +100,7 @@ function walkFiles(dir, base, out) {
 
 // 图片/epub 等已是压缩格式，STORE 直存更快；db/json 走 DEFLATE
 function isAlreadyCompressed(rel) {
-  return /\.(png|jpe?g|gif|webp|epub|pdf|zip|mp3|mp4|m4a|ogg|woff2?|ttf)$/i.test(rel);
+  return /\.(png|jpe?g|gif|webp|epub|pdf|zip|mp3|mp4|m4a|aac|ogg|woff2?|ttf)$/i.test(rel);
 }
 
 // A-13（审计）：ai-config.json 里可能含**明文** Key（electron/ai.js 在 safeStorage 不可用时的兜底分支

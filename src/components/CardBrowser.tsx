@@ -20,6 +20,7 @@ import { eventBus } from "../lib/eventbus";
 import DisambiguateModal from "./DisambiguateModal";
 import RegenCardsModal from "./RegenCardsModal";
 import Dropdown from "./Dropdown";
+import SidePanel from "./SidePanel";
 import OcclusionShapes from "./OcclusionShapes";
 import ImageLightbox from "./ImageLightbox";
 import { IconChevronDown } from "./icons";
@@ -1856,6 +1857,7 @@ export default function CardBrowser({
 
     </div>
     {/* v49.43（D214）：详情＝queue-wrap 的右侧兄弟面板（cb-detail，占一半；非遮罩）——左侧列表照常滚动 */}
+      <SidePanel open={!!(detail || extractDetail)} side="right" width="50%">
       {detail && (
         <CardDetail
           card={detail}
@@ -1897,6 +1899,7 @@ export default function CardBrowser({
           pasteAnchorId={pasteAnchorId}
         />
       )}
+      </SidePanel>
 
       {leechTarget && (
         <LeechWizard

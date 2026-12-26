@@ -15,7 +15,7 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import rehypeKatex from "rehype-katex";
 import { extractSanitizeSchema, remarkMark, remarkSoftBreaks } from "../../lib/editor/markdownOffsetMap";
-import { isAudioHref, isBookassetAsset, NUIIMG_RE } from "../../lib/media/audioToken";
+import { isAudioHref, isBookassetAsset, NUIDICT_IMAGE_RE, NUIIMG_RE } from "../../lib/media/audioToken";
 import AudioChip from "../media/AudioChip";
 import MermaidDiagram from "./MermaidDiagram";
 import GenUIBlock from "../genui/GenUIBlock";
@@ -24,7 +24,7 @@ const READ_REMARK_PLUGINS = [remarkGfm, remarkMath, remarkMark, remarkSoftBreaks
 const READ_REHYPE_PLUGINS: PluggableList = [rehypeRaw, [rehypeSanitize, extractSanitizeSchema], rehypeKatex];
 /** D409：放行 img[src] 的 bookasset:// / nuiimg://g/（草稿期），a[href] 的 bookasset:// 音频 / nuispeak: / nuitts://c/ */
 const readUrlTransform: UrlTransform = (url, key, node) => {
-  if (node.tagName === "img" && key === "src" && (isBookassetAsset(url) || NUIIMG_RE.test(url))) return url;
+  if (node.tagName === "img" && key === "src" && (isBookassetAsset(url) || NUIIMG_RE.test(url) || NUIDICT_IMAGE_RE.test(url))) return url;
   if (node.tagName === "a" && key === "href" && isAudioHref(url)) return url;
   return defaultUrlTransform(url);
 };

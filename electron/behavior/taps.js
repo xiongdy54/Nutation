@@ -191,7 +191,7 @@ const COUNT_ONLY = {
     "growth:afterReview", "growth:sessionSummary", "growth:overview",
     "optimizer:stats", "optimizer:current", "issues:list",
     "batches:get", "batches:list", "prompts:list", "prompts:get",
-    "dict:sources", "dict:cacheGet",
+    "dict:sources", "dict:cacheGet", "mdict:search", "mdict:entry", "mdict:reverse",
     "journal:list", "journal:dates", "journal:day", "journal:draft",
     "knowledge:listPoints", "knowledge:resolveFamilies", "knowledge:getPoint", "knowledge:listRelations",
     "learner:status", "learner:refresh", "learner:recommend", "learner:feedback", "learner:listTracks",
@@ -207,7 +207,7 @@ const COUNT_ONLY = {
   ],
   "文件/目录对话框（纯选择，不构成学习动作）": [
     "library:pickEpub", "library:pickWord", "library:pickTxt", "library:pickMarkdown",
-    "library:pickImportFiles", "library:pickPdf", "dict:pickFile", "assets:pickOcclusionImage",
+    "library:pickImportFiles", "library:pickPdf", "dict:pickFile", "dict:pickFolder", "assets:pickOcclusionImage",
     "backup:pickDir", "backup:pickFile", "backup:openDir", "anki:openDir", "memory:openFile",
     // v49.182 / D354：书架外部文件拖入——只登记可读白名单，导入事实由 create* 通道产生
     "library:allowDroppedPaths",

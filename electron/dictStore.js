@@ -664,7 +664,7 @@ module.exports = {
     // Windows 文件对话框一旦带文件夹模式就不再列文件）——.zip/.db 因此选不中（用户实测 ECDICT zip 不可见）。
     // 这里一律 openFile；StarDict 三件套目录改为「选中目录里的 .ifo 文件」，由导入路由取其所在目录。
     const r = await dlg.showOpenDialog({
-      filters: [{ name: "词典文件", extensions: ["csv", "u8", "ifo", "idx", "dict", "dz", "dsl", "zip", "gz", "db", "sqlite", "jsonl"] }],
+      filters: [{ name: "词典文件", extensions: ["mdx", "csv", "u8", "ifo", "idx", "dict", "dz", "dsl", "zip", "gz", "db", "sqlite", "jsonl"] }],
       properties: ["openFile"],
     });
     if (r.canceled || r.filePaths.length === 0) return null;

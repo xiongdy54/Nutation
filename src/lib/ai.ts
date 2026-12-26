@@ -11,6 +11,12 @@ export interface AiPresetMeta {
   keyUrl: string;
   hint: string;
   group: string;
+  /** v49.270 / D443：邀请注册链接（存在时设置页在该预设选项右侧增加「注册」外链按钮） */
+  promoUrl?: string;
+  /** v49.271 / D444：是否在选项内标出「注册即得 $5」促销徽标（仅真实携带此优惠的预设为 true） */
+  promoBadge?: boolean;
+  /** v49.272 / D445：模型为空时的输入框占位提示（zh-CN 源键，经四语词典翻译；缺省回落通用占位） */
+  modelPlaceholder?: string;
 }
 
 // 本地运行时探测结果（v48.68 / D112）：未命中 detected:false + 可读指引，主进程不抛错

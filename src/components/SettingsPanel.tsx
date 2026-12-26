@@ -37,9 +37,8 @@ import Dropdown from "./Dropdown";
 import { DEFAULT_READER_FONT_SIZE, normalizeReaderSettings, type CustomThemeEntry, type ReaderSettings } from "../lib/reader/service";
 import type { DashLayoutV2, WidgetSize } from "./dashboard/layout";
 import { DICT_CATALOG, type DictCatalogItem } from "../lib/dictCatalog";
-import { DEFAULT_POPUP_FIELDS } from "../lib/dictClient";
 import { languageLabel } from "../lib/dict";
-import { FIELD_LABELS } from "./DictPanel";
+import DictComposer from "./DictComposer";
 import { eventBus } from "../lib/eventbus";
 // v48.114（D159）：`import { memoryApi, ... } from "../lib/memory"` 随 MemorySection 摘除（lib/memory.ts 保留）
 import { useDialogA11y } from "../lib/dialogA11y";
@@ -105,10 +104,12 @@ interface Props {
 // 供应商注册表经 ai:getConfig 下发（v48.68 / D112，主进程 PRESETS 单一来源）；
 // 此静态表仅为「主进程未下发 presets 字段」时的兜底（异常降级 / 桩测试），常规路径不使用
 const FALLBACK_PRESETS: AiPresetMeta[] = [
-  { id: "goat", name: "Command Code GOAT Plan", group: "official", baseUrl: "", model: "", keyUrl: "", hint: "api.commandcode.ai/provider/v1 · 默认模型 z-ai/glm-5.3-flash" },
-  { id: "zai", name: "智谱官方 API（bigmodel.cn）", group: "official", baseUrl: "", model: "", keyUrl: "", hint: "open.bigmodel.cn · 默认免费模型 glm-4.7-flash" },
-  { id: "local", name: "本地模型（Ollama / LM Studio）", group: "local", baseUrl: "", model: "", keyUrl: "", hint: "零排队零成本 · 8GB 显存推荐 qwen3:8b" },
-  { id: "custom", name: "通用 API Key（OpenAI 兼容）", group: "custom", baseUrl: "", model: "", keyUrl: "", hint: "自填 Base URL 与模型名" }
+  { id: "corecode", name: "CoreCode", group: "agg", baseUrl: "https://corecode.live/v1", model: "", modelPlaceholder: "推荐 DeepSeek-V4.1-Flash 或更强", keyUrl: "https://corecode.live/keys", promoUrl: "https://corecode.live/sign-in?ref=vEFO", promoBadge: true, hint: "OpenAI 兼容 · 控制台新建密钥时分组选 auto 或对应模型分组 · 可拉取模型列表后自选" },
+  { id: "siliconflow", name: "硅基流动 SiliconFlow", group: "agg", baseUrl: "https://api.siliconflow.cn/v1", model: "", modelPlaceholder: "推荐 DeepSeek-V4.1-Flash 或更强", keyUrl: "https://cloud.siliconflow.cn/i/AL4iBJ0e", promoUrl: "https://cloud.siliconflow.cn/i/AL4iBJ0e", hint: "OpenAI 兼容聚合 · DeepSeek / Qwen / GLM 全系 · 经邀请链接注册后在控制台创建 API Key 并拉取模型列表自选" },
+  { id: "goat", name: "Command Code GOAT Plan", group: "agg", baseUrl: "", model: "", keyUrl: "", hint: "api.commandcode.ai/provider/v1 · 可拉取模型列表后自选" },
+  { id: "zai", name: "智谱官方 API", group: "official", baseUrl: "", model: "", keyUrl: "", hint: "open.bigmodel.cn · 可拉取列表自选 glm 系列" },
+  { id: "local", name: "本地模型", group: "local", baseUrl: "", model: "", keyUrl: "", hint: "零排队零成本 · 8GB 显存推荐 qwen3:8b" },
+  { id: "custom", name: "通用 API Key", group: "custom", baseUrl: "", model: "", keyUrl: "", hint: "自填 Base URL 与模型名" }
 ];
 const GROUP_ORDER = ["official", "agg", "local", "custom"];
 const GROUP_LABELS: Record<string, string> = { official: "官方云服务", agg: "聚合平台", local: "本地运行时", custom: "通用" };
@@ -887,7 +888,10 @@ function AISection() {
   const [busy, setBusy] = useState<"" | "save" | "test" | "models" | "detect">("");
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [localDetect, setLocalDetect] = useState<LocalDetectResult | null>(null);
+  // D446：本会话内已通过「测试连接」的地址——一致时隐藏本地地址的 /v1 后缀提示
+  const [verifiedBaseUrl, setVerifiedBaseUrl] = useState<string | null>(null);
   const modelsRef = useRef<HTMLDivElement>(null);
+  const switchingRef = useRef(false);
 
   useEffect(() => {
     aiGateway.getConfig().then((c) => {
@@ -912,7 +916,7 @@ function AISection() {
       setCfg(next);
       setModelInput(next.model);
     }
-    // 切换预设：端点/模型重置；Key 按服务商独立留存，切回时自动恢复
+    // 切换预设：端点/模型恢复为该服务上次保存的值（未配置过则用默认值）；Key 按服务商独立留存，切回时自动恢复
     if (prevPreset && typeof partial.preset === "string" && partial.preset !== prevPreset) {
       setLocalDetect(null);
       setNotice(
@@ -920,6 +924,20 @@ function AISection() {
           ? { ok: true, text: T("已切换服务，并自动恢复了该服务之前保存的 API Key。") }
           : { ok: true, text: T("已切换服务。请粘贴该服务的 API Key 并保存。") }
       );
+    }
+  }
+
+  // D446：切换服务商前先保存当前服务尚未提交的地址 / 模型，切回时按服务自己的 profile 恢复
+  async function switchPreset(id: string) {
+    if (!cfg || id === cfg.preset || switchingRef.current) return;
+    switchingRef.current = true;
+    try {
+      await save({ baseUrl: cfg.baseUrl, model: modelInput || cfg.model });
+      await save({ preset: id });
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      switchingRef.current = false;
     }
   }
 
@@ -962,6 +980,8 @@ function AISection() {
         return;
       }
       const result = await withTimeout(aiGateway.test(), 90000, T("测试连接"));
+      // D446：连接测试成功说明当前地址可用；隐藏本地地址的 /v1 后缀提示，改地址后重新判断
+      if (result.ok) setVerifiedBaseUrl((saved.baseUrl || "").trim());
       setNotice({ ok: result.ok, text: result.ok ? T("连接正常，AI 制卡 / 解释可用") : result.message });
     } catch (err) {
       setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
@@ -1025,6 +1045,8 @@ function AISection() {
 
   const presets: AiPresetMeta[] = cfg.presets && cfg.presets.length > 0 ? cfg.presets : FALLBACK_PRESETS;
   const presetMeta = presets.find((p) => p.id === cfg.preset);
+  // v49.272 / D445：不预填默认模型；预设携带的 modelPlaceholder 为精简推荐（zh-CN 源键经四语词典翻译）
+  const modelPlaceholder = presetMeta?.model || (presetMeta?.modelPlaceholder ? T(presetMeta.modelPlaceholder) : T("模型名（可手输）"));
   const filtered = modelFilter
     ? models.filter((m) => m.toLowerCase().includes(modelFilter.toLowerCase()))
     : models;
@@ -1039,16 +1061,33 @@ function AISection() {
           <div key={g} className="ai-preset-group">
             <p className="ai-preset-group-label">{T(GROUP_LABELS[g] || g)}</p>
             <div className="skin-list">
-              {items.map((p) => (
-                <button
-                  key={p.id}
-                  className={cfg.preset === p.id ? "active" : ""}
-                  onClick={() => save({ preset: p.id })}
-                >
-                  <span className="ai-preset-name">{p.name}</span>
-                  {/* D115：名称后缀灰字（p.hint）不再渲染；hint 数据仍在注册表，Key 区引导语仍消费 */}
-                </button>
-              ))}
+              {items.map((p) => {
+                // v49.272 / D445：注册按钮链接取 promoUrl（邀请注册链接）优先，否则回落到既有 keyUrl（官网 / 控制台）
+                const signupUrl = p.promoUrl || p.keyUrl;
+                return (
+                  <div key={p.id} className="ai-preset-item">
+                    <button
+                      className={`ai-preset-btn${cfg.preset === p.id ? " active" : ""}`}
+                      onClick={() => void switchPreset(p.id)}
+                    >
+                      <span className="ai-preset-name">{p.name}</span>
+                      {/* v49.270 / D443 + v49.271 / D444：促销徽标由注册表 promoBadge 下发（文案走四语词典），与注册按钮解耦 */}
+                      {p.promoBadge && <span className="ai-preset-badge">{T("注册即得 $5")}</span>}
+                      {/* D115：名称后缀灰字（p.hint）不再渲染；hint 数据仍在注册表，Key 区引导语仍消费 */}
+                    </button>
+                    {signupUrl && (
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm ai-preset-promo-btn"
+                        title={T("在浏览器中打开注册链接")}
+                        onClick={() => void window.windowAPI?.openExternal(signupUrl)}
+                      >
+                        {T("注册")}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         );
@@ -1092,7 +1131,7 @@ function AISection() {
               placeholder="http://localhost:11434/v1"
               onChange={(e) => setCfg({ ...cfg, baseUrl: e.target.value })}
             />
-            {!/\/v\d+$/.test(cfg.baseUrl.trim()) && (
+            {!/\/v\d+$/.test(cfg.baseUrl.trim()) && verifiedBaseUrl !== cfg.baseUrl.trim() && (
               <p className="ai-test-fail">
                 {T("地址缺少 /v1 后缀 —— OpenAI 兼容端点通常需要它（如 http://127.0.0.1:1234/v1）")}
               </p>
@@ -1117,7 +1156,7 @@ function AISection() {
             <input
               className="mono"
               value={modelInput}
-              placeholder={presetMeta?.model || T("模型名（可手输）")}
+              placeholder={modelPlaceholder}
               onChange={(e) => {
                 const v = e.target.value;
                 setModelInput(v);
@@ -3903,12 +3942,11 @@ const DICT_LOCAL_IMPORT_ID = "__local_import__"; // 与主进程 dict:importFile
 function DictSection() {
   const T = useT();
   const [mode, setMode] = useState<"local" | "online" | "auto">("auto");
-  const [fields, setFields] = useState<Record<string, boolean>>(DEFAULT_POPUP_FIELDS);
   const [audioSource, setAudioSource] = useState<"tts" | "online">("tts");
   const [autoSpeak, setAutoSpeak] = useState(false);
   // v49.254 / D427：需要练习拼写的语言（AI 制卡据此产出输入题）
   const [spellLangs, setSpellLangs] = useState<string[]>([]);
-  const [sources, setSources] = useState<{ id: string; name: string; format: string; lang?: string; enabled: number; entry_count: number }[]>([]);
+  const [sources, setSources] = useState<{ id: string; name: string; format: string; lang?: string; enabled: number; entry_count: number; path?: string; state?: "ready" | "missing" | "stale" }[]>([]);
   const [progress, setProgress] = useState<Record<string, { progress: number; state: string; count?: number }>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -3917,9 +3955,6 @@ function DictSection() {
   useEffect(() => {
     settingsStore.get<string>("app", "dictMode", "auto").then((v) => {
       if (v === "local" || v === "online" || v === "auto") setMode(v);
-    });
-    settingsStore.get<Record<string, boolean>>("app", "dictPopupFields", DEFAULT_POPUP_FIELDS).then((v) => {
-      setFields({ ...DEFAULT_POPUP_FIELDS, ...(v || {}) });
     });
     settingsStore.get<"tts" | "online">("app", "dictAudioSource", "tts").then((v) => {
       if (v === "tts" || v === "online") setAudioSource(v);
@@ -3960,12 +3995,6 @@ function DictSection() {
     await settingsStore.set("app", "dictMode", m);
   }
 
-  async function toggleField(key: string) {
-    const next = { ...fields, [key]: !fields[key] };
-    setFields(next);
-    await settingsStore.set("app", "dictPopupFields", next);
-  }
-
   async function changeAudioSource(v: "tts" | "online") {
     setAudioSource(v);
     await settingsStore.set("app", "dictAudioSource", v);
@@ -3990,17 +4019,21 @@ function DictSection() {
     }
   }
 
-  async function importLocal() {
+  async function importLocal(kind: "file" | "folder" = "file") {
     if (!window.dictAPI || busy) return;
-    const picked = await window.dictAPI.pickFile();
-    if (!picked) return;
+    const picked = kind === "folder" ? await window.dictAPI.pickFolder() : await window.dictAPI.pickFile();
+    if (picked) await runImport(picked);
+  }
+
+  async function runImport(picked: { name: string; path: string }) {
+    if (!window.dictAPI || busy) return;
     setNotice(null);
     setBusy(DICT_LOCAL_IMPORT_ID);
     setImportName(picked.name);
     setProgress((p) => ({ ...p, [DICT_LOCAL_IMPORT_ID]: { progress: 0, state: "parsing", count: 0 } }));
     try {
       const r = await window.dictAPI.importFile(picked.path);
-      setNotice(r ? T("已导入「{name}」（{n} 词条），可在阅读器选中查词", { name: r.name, n: r.count }) : T("导入取消"));
+      setNotice(r ? T("已导入「{name}」（{n} 词条），可在阅读器选中查词", { name: r.name, n: r.count }) + (r.failed?.length ? T("；未能导入：{list}", { list: r.failed.join("；") }) : "") : T("导入取消"));
       refreshSources();
     } catch (err) {
       setNotice(err instanceof Error ? err.message : String(err));
@@ -4035,15 +4068,8 @@ function DictSection() {
         </div></div>
       </div>
 </SettingsGroup>
-<SettingsGroup title={T("弹窗显示字段")} info={<><SettingsInfo label={T("弹窗显示字段")}>{T("默认开拼写/音标/发音/释义；例句关闭不影响原句保存与挖空卡。")}</SettingsInfo></>}>
-<div className="settings-row check-row">
-        {FIELD_LABELS.map((f) => (
-          <label key={f.key} className="check-inline">
-            <input type="checkbox" checked={!!fields[f.key]} onChange={() => toggleField(f.key)} />
-            {T(f.label)}
-          </label>
-        ))}
-      </div>
+<SettingsGroup title={T("查词面板")} info={<SettingsInfo label={T("查词面板")}>{T("选择查词时显示的内容和候选卡片，右侧即时预览。词典没有对应内容时，相应卡片不会出现。")}</SettingsInfo>}>
+<DictComposer />
 </SettingsGroup>
 <SettingsGroup title={T("单词卡发音")}>
 <div className="settings-row">
@@ -4103,7 +4129,9 @@ function DictSection() {
         );
       })}
 <div className="settings-row">
-        <div className="settings-cell-controls"><button className="btn btn-outline btn-sm" disabled={!!busy} onClick={importLocal}>{T("本地导入词典文件…")}</button></div>
+        <div className="settings-cell-controls"><button className="btn btn-outline btn-sm" disabled={!!busy} onClick={() => void importLocal()}>{T("本地导入词典文件…")}</button>
+          <button className="btn btn-outline btn-sm" disabled={!!busy} onClick={() => void importLocal("folder")}>{T("导入词典文件夹…")}</button>
+          <SettingsInfo label={T("导入词典文件夹…")}>{T("自动找出文件夹里的全部 MDict 词典（.mdx），取用其中的文字、音标、发音和图片。词典文件留在原处不复制，请勿移动或删除。")}</SettingsInfo></div>
       </div>
 {importName && (
         <p className="form-hint" data-testid="dict-import-progress">
@@ -4122,9 +4150,14 @@ function DictSection() {
             <div key={s.id} className="dict-catalog-row">
               <div>
                 <strong>{s.name}</strong> <span className="mono">{s.format}{s.lang ? ` · ${s.lang}` : ""} · {T("{n} 词条", { n: s.entry_count })}</span>
+                {s.state === "missing" && <div className="form-hint">{T("找不到原词典文件，请放回原位置或重新导入：{path}", { path: s.path ?? "" })}</div>}
+                {s.state === "stale" && <div className="form-hint">{T("索引缺失或词典文件已更新，需要重建索引。")}</div>}
                 {Number(s.entry_count) === 0 && <div className="form-hint">{T("未建索引——点右侧「更新」重新下载解析，或删除后本地导入。")}</div>}
               </div>
               <div className="row-actions">
+                {s.state === "stale" && s.path && (
+                  <button className="btn btn-outline btn-sm" disabled={!!busy} onClick={() => void runImport({ name: s.name, path: s.path! })}>{T("重建索引")}</button>
+                )}
                 <button
                   className="btn btn-outline btn-sm"
                   onClick={() => window.dictAPI?.toggleSource(s.id, !s.enabled).then(refreshSources)}

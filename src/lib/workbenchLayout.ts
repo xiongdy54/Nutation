@@ -8,7 +8,7 @@
 //  · 展开在宿主 useLayoutEffect 内同步落地（页面过渡快照首帧即最终宽度）；
 //  · 宿主卸载＝同步释放布局（releaseDockLayout），新页快照不得带 400px 空带；
 //  · 开合动画只服务「同一页面内的用户开合」；页面切换的首帧一律瞬时落位，位移交给 View Transitions。
-import { cancelShift, captureShift, playShift, type ShiftSnapshot, type ShiftTarget } from "./railShift";
+import { cancelShift, captureShift, playSideShift, sideMotionMs, type ShiftSnapshot, type ShiftTarget } from "./railShift";
 
 export type WorkbenchPlacement = "right";
 /** 独立窗口里的制卡台：不占布局、不推让 */
@@ -50,7 +50,8 @@ export function publishWorkbenchState(s: WorkbenchState): void {
 
 // ---------- 页内开合 FLIP 宿主注册表（D347） ----------
 export interface DockShiftHost {
-  capture: () => ReadonlyArray<ShiftTarget | null | undefined>;
+  /** delta＝正文区宽度将发生的变化（侧栏展开为负、收起为正） */
+  capture: (delta: number) => ReadonlyArray<ShiftTarget | null | undefined>;
   beforeToggle?: () => void;
   /** 布局已落到终态、FLIP 量终点之前同步调用：宿主在此把自身随宽度变化的让位（如随文结构平移）
    *  一次落定，使其并入同一次 FLIP，而不是等 ResizeObserver 落定后再补一段位移。 */
@@ -89,17 +90,22 @@ export function registerDockHost(host: DockShiftHost): () => void {
   };
 }
 
+/** 当前登记的宿主（SidePanel 与制卡台共用，D442） */
+export function dockHostList(): DockShiftHost[] {
+  return Array.from(dockHosts);
+}
+
+/** 收集各宿主需要平移的目标 */
+export function captureDockTargets(delta: number): Array<ShiftTarget | null | undefined> {
+  return dockHostList().flatMap((host) => Array.from(host.capture(delta)));
+}
+
 /** 变更 dockOpen 之前同步调用：捕获宿主旧视觉坐标；同批已有未消费快照则保留批初坐标 */
 export function prepareDockToggle(): void {
   if (typeof document === "undefined") return;
   if (pendingSnap && !pendingSnap.used) return;
   clearPendingCleanupTimer();
-  const targets: Array<ShiftTarget | null | undefined> = [];
-  for (const host of dockHosts) {
-    const list = host.capture();
-    if (list?.length) targets.push(...list);
-  }
-  const snap = captureShift(targets);
+  const snap = captureShift(captureDockTargets(document.documentElement.dataset.wbOpen === "1" ? WB_WIDTH : -WB_WIDTH));
   pendingSnap = snap.length ? { snap, used: false } : null;
 }
 
@@ -118,15 +124,13 @@ export function discardPendingDockShift(): void {
   cancelShift();
 }
 
-function consumePendingSnap(shouldPlay: boolean): void {
+function consumePendingSnap(shouldPlay: boolean, opening: boolean): void {
   const entry = pendingSnap;
   if (!entry) return;
   if (shouldPlay) {
     entry.used = true;
     schedulePendingSnapClear();
-    if (entry.snap.length) {
-      playShift(entry.snap, "--dur-panel", "--ease");
-    }
+    playSideShift(entry.snap, opening);
   } else {
     clearPendingCleanupTimer();
     pendingSnap = null;
@@ -140,7 +144,7 @@ const owners = new Map<symbol, true>();
 let applied = false;
 let chainGen = 0; // 世代号：旧的收起/落定清理不得覆盖新一次展开
 let animTimer: number | null = null;
-const ANIM_MS = 260; // ≥ --dur-panel(240ms)
+const SETTLE_SLACK = 20; // 动画窗口比过渡略长，避免末帧前收回裁切
 
 function root(): HTMLElement {
   return document.documentElement;
@@ -159,7 +163,7 @@ function settleOpenLater(gen: number): void {
     animTimer = null;
     if (gen !== chainGen) return;
     delete root().dataset.wbAnim; // 动画窗口结束：此后窗口缩放不再产生过渡
-  }, ANIM_MS);
+  }, sideMotionMs(true) + SETTLE_SLACK);
 }
 
 function applyOpen(onCommit: (() => void) | undefined, animate: boolean): void {
@@ -186,7 +190,7 @@ function applyOpen(onCommit: (() => void) | undefined, animate: boolean): void {
   applied = true;
   onCommit?.();
   if (shouldAnim) for (const host of dockHosts) host.afterToggle?.();
-  consumePendingSnap(shouldAnim);
+  consumePendingSnap(shouldAnim, true);
 }
 
 function applyClose(onCommit: (() => void) | undefined, animate: boolean): void {
@@ -209,7 +213,7 @@ function applyClose(onCommit: (() => void) | undefined, animate: boolean): void 
       if (gen !== chainGen) return;
       delete el.dataset.wbPlace;
       delete el.dataset.wbAnim;
-    }, ANIM_MS);
+    }, sideMotionMs(false) + SETTLE_SLACK);
   } else {
     delete el.dataset.wbPlace;
     delete el.dataset.wbAnim;
@@ -217,7 +221,7 @@ function applyClose(onCommit: (() => void) | undefined, animate: boolean): void 
   applied = false;
   onCommit?.();
   if (shouldAnim) for (const host of dockHosts) host.afterToggle?.();
-  consumePendingSnap(shouldAnim);
+  consumePendingSnap(shouldAnim, false);
 }
 
 /** 宿主登记自己的制卡台展开态（open=false 即注销）。
@@ -239,7 +243,7 @@ export function setDockLayout(owner: symbol, open: boolean, onCommit?: () => voi
   applyClose(onCommit, animate);
 }
 
-/** 宿主卸载（页面切换）：同步释放，不能等 260ms——新页第一帧就必须是满宽。
+/** 宿主卸载（页面切换）：同步释放，不能等收起动画——新页第一帧就必须是满宽。
  *  若同一轮里已有新宿主登记（交接），布局保持不动。 */
 export function releaseDockLayout(owner: symbol): void {
   owners.delete(owner);

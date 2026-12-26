@@ -983,6 +983,10 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
       }
     },
 
+    getLoadedText(): string {
+      return [...viewerEl.querySelectorAll(".textLayer")].map((l) => (l.textContent ?? "").slice(0, 4000)).join("\n").slice(0, 8000);
+    },
+
     getSelectionGeometry(): ReaderRect | null {
       const sel = window.getSelection();
       if (!sel || sel.rangeCount === 0) return null;

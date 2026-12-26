@@ -15,64 +15,80 @@ const { readJsonObject, writeJsonAtomic } = require("./jsonFile");
 // 单一来源驱动设置页 UI（经 ai:getConfig 下发元数据，无 Key）。
 // 全部走 OpenAI 兼容 /chat/completions——Claude / Gemini 用其官方兼容层；端点于 2026-10-07 联网核实。
 const PRESETS = {
-  // 硅基流动置顶（v48.69 / D113 用户指令）：keyUrl 为用户个人邀请链接（「推荐官」计划）
+  // CoreCode（v49.270 / D443；v49.271 / D444 聚合平台首位；v49.272 / D445 不预填默认模型）：promoUrl = 用户个人邀请注册链接，promoBadge = 注册即得 $5 徽标，modelPlaceholder = 模型名框精简推荐
+  corecode: {
+    id: "corecode",
+    name: "CoreCode",
+    group: "agg",
+    baseUrl: "https://corecode.live/v1",
+    model: "",
+    modelPlaceholder: "推荐 DeepSeek-V4.1-Flash 或更强",
+    keyUrl: "https://corecode.live/keys",
+    promoUrl: "https://corecode.live/sign-in?ref=vEFO",
+    promoBadge: true,
+    hint: "OpenAI 兼容 · 控制台新建密钥时分组选 auto 或对应模型分组 · 可拉取模型列表后自选"
+  },
+  // 硅基流动（v48.69 / D113 邀请链；v49.271 / D444 归入聚合平台第二位；v49.272 / D445 不预填默认模型）
   siliconflow: {
     id: "siliconflow",
     name: "硅基流动 SiliconFlow",
-    group: "official",
+    group: "agg",
     baseUrl: "https://api.siliconflow.cn/v1",
-    model: "Qwen/Qwen2.5-7B-Instruct",
+    model: "",
+    modelPlaceholder: "推荐 DeepSeek-V4.1-Flash 或更强",
     keyUrl: "https://cloud.siliconflow.cn/i/AL4iBJ0e",
-    hint: "OpenAI 兼容聚合 · DeepSeek / Qwen / GLM 全系 · 经邀请链接注册后在控制台创建 API Key"
+    promoUrl: "https://cloud.siliconflow.cn/i/AL4iBJ0e",
+    hint: "OpenAI 兼容聚合 · DeepSeek / Qwen / GLM 全系 · 经邀请链接注册后在控制台创建 API Key 并拉取模型列表自选"
   },
+  // Command Code GOAT（v49.271 / D444 用户指令：归入聚合平台）
   goat: {
     id: "goat",
     name: "Command Code GOAT Plan",
-    group: "official",
+    group: "agg",
     baseUrl: "https://api.commandcode.ai/provider/v1",
-    model: "z-ai/glm-5.3-flash",
+    model: "",
     keyUrl: "https://commandcode.ai/xiongdy54/settings/keys",
-    hint: "OpenAI 兼容 · 默认 z-ai/glm-5.3-flash · 可拉取模型列表后自选"
+    hint: "OpenAI 兼容 · 可拉取模型列表后自选"
   },
   zai: {
     id: "zai",
-    name: "智谱官方 API（bigmodel.cn）",
+    name: "智谱官方 API",
     group: "official",
     baseUrl: "https://open.bigmodel.cn/api/paas/v4",
-    model: "glm-4.7-flash",
+    model: "",
     keyUrl: "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
-    hint: "OpenAI 兼容 · 默认免费模型 glm-4.7-flash · 可拉取列表自选 glm-5.3 等"
+    hint: "OpenAI 兼容 · 可拉取列表自选 glm 系列"
   },
   deepseek: {
     id: "deepseek",
     name: "DeepSeek 官方",
     group: "official",
     baseUrl: "https://api.deepseek.com/v1",
-    model: "deepseek-chat",
+    model: "",
     keyUrl: "https://platform.deepseek.com/api_keys",
-    hint: "OpenAI 兼容 · deepseek-chat（对话）/ deepseek-reasoner（推理）"
+    hint: "OpenAI 兼容 · 可拉取模型列表自选 deepseek 系列"
   },
   mimo: {
     id: "mimo",
     name: "小米 MiMo 开放平台",
     group: "official",
     baseUrl: "https://api.xiaomimimo.com/v1",
-    model: "MiMo-V2-Flash",
+    model: "",
     keyUrl: "https://mimo.mi.com",
     hint: "OpenAI 兼容 · MiMo-V2 系列，建议拉取模型列表后自选"
   },
   openai: {
     id: "openai",
-    name: "OpenAI 官方（GPT）",
+    name: "OpenAI 官方",
     group: "official",
     baseUrl: "https://api.openai.com/v1",
-    model: "gpt-4o-mini",
+    model: "",
     keyUrl: "https://platform.openai.com/api-keys",
-    hint: "原生 OpenAI 协议 · 默认 gpt-4o-mini，可拉取列表自选"
+    hint: "原生 OpenAI 协议 · 可拉取列表自选"
   },
   ark: {
     id: "ark",
-    name: "火山方舟（豆包）",
+    name: "火山方舟",
     group: "official",
     baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
     model: "",
@@ -84,7 +100,7 @@ const PRESETS = {
     name: "xAI Grok",
     group: "official",
     baseUrl: "https://api.x.ai/v1",
-    model: "grok-3",
+    model: "",
     keyUrl: "https://console.x.ai",
     hint: "OpenAI 兼容 · 可拉取模型列表自选 grok 系列"
   },
@@ -93,7 +109,7 @@ const PRESETS = {
     name: "Anthropic Claude",
     group: "official",
     baseUrl: "https://api.anthropic.com/v1",
-    model: "claude-sonnet-4-6",
+    model: "",
     keyUrl: "https://console.anthropic.com/settings/keys",
     hint: "走官方 OpenAI 兼容层 · 温度上限 1 · 不提供模型列表，请手输模型名（如 claude-sonnet-4-6）"
   },
@@ -102,31 +118,31 @@ const PRESETS = {
     name: "Google Gemini",
     group: "official",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-    model: "gemini-2.5-flash",
+    model: "",
     keyUrl: "https://aistudio.google.com/apikey",
     hint: "走官方 OpenAI 兼容层 · 可拉取列表或手输 gemini 系列"
   },
   kimi: {
     id: "kimi",
-    name: "Kimi（月之暗面）",
+    name: "Kimi",
     group: "official",
     baseUrl: "https://api.moonshot.cn/v1",
-    model: "kimi-k2-0905-preview",
+    model: "",
     keyUrl: "https://platform.kimi.com",
     hint: "OpenAI 兼容 · kimi-k2 系列，可拉取列表自选"
   },
   qwen: {
     id: "qwen",
-    name: "阿里云百炼（Qwen）",
+    name: "阿里云百炼",
     group: "official",
     baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    model: "qwen-plus",
+    model: "",
     keyUrl: "https://bailian.console.aliyun.com/?apiKey=1",
     hint: "OpenAI 兼容（compatible-mode）· qwen 系列，可拉取列表自选"
   },
   openrouter: {
     id: "openrouter",
-    name: "OpenRouter（多模型聚合）",
+    name: "OpenRouter",
     group: "agg",
     baseUrl: "https://openrouter.ai/api/v1",
     model: "",
@@ -135,7 +151,7 @@ const PRESETS = {
   },
   custom: {
     id: "custom",
-    name: "通用 API Key（OpenAI 兼容）",
+    name: "通用 API Key",
     group: "custom",
     baseUrl: "",
     model: "",
@@ -144,7 +160,7 @@ const PRESETS = {
   },
   local: {
     id: "local",
-    name: "本地模型（Ollama / LM Studio）",
+    name: "本地模型",
     group: "local",
     baseUrl: "http://localhost:11434/v1",
     model: "qwen3:8b",
@@ -252,6 +268,8 @@ function readConfig() {
   }));
   // v10.3 迁移：旧版全局 Key 归档到其所属预设，实现按服务商留存（仅密文形态）
   if (!cfg.keys || typeof cfg.keys !== "object") cfg.keys = {};
+  // v49.273 / D446：按服务商记忆服务地址与模型（profiles[preset] = { baseUrl, model }）
+  if (!cfg.profiles || typeof cfg.profiles !== "object" || Array.isArray(cfg.profiles)) cfg.profiles = {};
   if (cfg.apiKeyEnc && cfg.preset && cfg.keys[cfg.preset] === undefined) {
     cfg.keys[cfg.preset] = cfg.apiKeyEnc;
   }
@@ -281,15 +299,31 @@ function writeConfig(cfg) {
   writeJsonAtomic(aiConfigPath(), cfg);
 }
 
+// D446：把当前预设生效的 baseUrl / model 记入该服务自己的 profile，
+// 切换服务后再切回时恢复，不再回退到 PRESETS 默认值。
+function rememberProfile(cfg) {
+  const id = cfg.preset;
+  if (!id || !Object.prototype.hasOwnProperty.call(PRESETS, id)) return;
+  if (!cfg.profiles || typeof cfg.profiles !== "object" || Array.isArray(cfg.profiles)) cfg.profiles = {};
+  cfg.profiles[id] = {
+    baseUrl: typeof cfg.baseUrl === "string" ? cfg.baseUrl : PRESETS[id].baseUrl,
+    model: typeof cfg.model === "string" ? cfg.model : PRESETS[id].model
+  };
+}
+
 // 注册表元数据（v48.68 / D112）：随 ai:getConfig 下发渲染层驱动 UI——只含公开字段，永不含 Key
-const PRESET_META = Object.values(PRESETS).map(({ id, name, baseUrl, model, keyUrl, hint, group }) => ({
+// v49.270 / D443 + v49.271 / D444 + v49.272 / D445：可选 promoUrl / promoBadge / modelPlaceholder 仅在该预设携带时下发
+const PRESET_META = Object.values(PRESETS).map(({ id, name, baseUrl, model, keyUrl, hint, group, promoUrl, promoBadge, modelPlaceholder }) => ({
   id,
   name,
   baseUrl,
   model,
   keyUrl,
   hint,
-  group
+  group,
+  ...(promoUrl ? { promoUrl } : {}),
+  ...(promoBadge ? { promoBadge: true } : {}),
+  ...(modelPlaceholder ? { modelPlaceholder } : {})
 }));
 
 /** OpenAI `{data:[{id}]}` / Ollama `{models:[{name}]}` / 裸字符串数组 → 模型 id 列表 */
@@ -344,12 +378,16 @@ async function getAIConfig() {
 async function setAIConfig(partial) {
   const cfg = readConfig();
   if (!cfg.keys || typeof cfg.keys !== "object") cfg.keys = {};
-  if (typeof partial.preset === "string" && PRESETS[partial.preset] && partial.preset !== cfg.preset) {
-    // 切换预设 = 切换服务商：端点与模型重置为新预设默认值（v10.1）
+  // D446：切换前先记住当前服务的地址与模型（旧配置没有 profiles 也在此补记，无损兼容）
+  rememberProfile(cfg);
+  if (typeof partial.preset === "string" && Object.prototype.hasOwnProperty.call(PRESETS, partial.preset) && partial.preset !== cfg.preset) {
+    // 切换预设 = 切换服务商：优先恢复该服务上次保存的地址与模型；从未配置过则用新预设默认值（v10.1 / D446）
     // Key 按服务商独立保存（v10.3），切换后自动带上该服务自己的 Key
+    const savedProfile = cfg.profiles[partial.preset];
+    const hasSavedProfile = savedProfile && typeof savedProfile === "object" && !Array.isArray(savedProfile);
     cfg.preset = partial.preset;
-    cfg.baseUrl = PRESETS[partial.preset].baseUrl;
-    cfg.model = PRESETS[partial.preset].model;
+    cfg.baseUrl = hasSavedProfile && typeof savedProfile.baseUrl === "string" ? savedProfile.baseUrl : PRESETS[partial.preset].baseUrl;
+    cfg.model = hasSavedProfile && typeof savedProfile.model === "string" ? savedProfile.model : PRESETS[partial.preset].model;
     cfg.baseUrlTouched = false;
     cfg.modelTouched = false;
     // 只恢复该服务自己存过的 Key；从没配过则置空（绝不串用别家的 Key）
@@ -401,6 +439,8 @@ async function setAIConfig(partial) {
       if (cfg.preset) delete cfg.keys[cfg.preset];
     }
   }
+  // D446：把本次生效的地址与模型写回当前服务自己的 profile
+  rememberProfile(cfg);
   writeConfig(cfg);
   const { apiKey, ...safe } = await getAIConfig();
   return safe;

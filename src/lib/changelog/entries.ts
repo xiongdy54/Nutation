@@ -10,6 +10,68 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.23",
+    date: "2026-12-26",
+    items: [
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复在设置 → AI 服务中切换服务提供商后再切回、之前填写的服务地址和模型名被还原的问题：现在每个服务会记住自己的服务地址和模型名，切回时自动恢复；切换前刚修改但未点「保存配置」的内容也会保留。本地模型的连接测试显示正常后，红色的「地址缺少 /v1 后缀」提示不再显示；修改地址后未验证时才重新提示。",
+          en: "Fixed the service address and model name being reset when you switch to another provider in Settings → AI service and switch back: each provider now remembers its own address and model and restores them automatically, including edits made just before switching without saving. Also, a successful connection test for a local model no longer keeps showing the red “URL lacks the /v1 suffix” notice; it returns only after you change the address again."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "设置 → AI 服务的供应商选项不再在名称里附带括号说明，也不会预填默认模型（CoreCode 与硅基流动的模型名框会提示「推荐 DeepSeek-V4.1-Flash 或更强」）。",
+          en: "Provider options in Settings → AI service no longer carry parenthetical notes in their names, and they no longer prefill a default model (for CoreCode and SiliconFlow the model field suggests DeepSeek-V4.1-Flash or a stronger model). "
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复阅读时打开词典，正文先闪到左侧再移回来的问题。",
+          en: "Fixed the text jumping to the left and sliding back when opening the dictionary while reading, and the whole window sometimes staying shifted left with a large blank area on the right."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "所有左右侧边栏（阅读与摘录页的左侧栏、制卡台、侧边词典、卡片详情）现在使用同一套展开与收起动效，并随皮肤变化；词典和卡片详情收起时也有了过渡。",
+          en: "All side panels (the left sidebar in reading and extracts, the card workbench, the side dictionary and card details) now open and close with the same motion, which follows the current skin. The dictionary and card details now animate when closing too."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "支持直接导入 MDict 词典（.mdx / .mdd），可一次导入整个词典文件夹。阅读时选词展开的侧边词典会列出各部词典的释义、例句、音标、发音和图片，日语词可用汉字或假名查，也能反查释义里含有所选文字的词。",
+          en: "You can now import MDict dictionaries (.mdx / .mdd), including a whole folder at once. The side dictionary that opens when you select a word while reading lists definitions, examples, phonetics, audio and images from each one. Japanese words can be found by kanji or kana, and reverse lookup finds words whose definitions contain the selection."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "阅读工具栏新增「词典」按钮，不选文字也能直接输入查词。",
+          en: "A new Dictionary button in the reading toolbar lets you type a word to look up."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "侧边词典重新排版：词典与语言选择合并为一行，发音按钮始终可用（先播放词典录音，没有则用已配置的朗读服务，再用系统语音）。查词时不再需要逐项勾选：到「设置 → 词典与查词 → 查词面板」选好显示内容和候选卡片即可，右侧用你安装的词典即时预览，还能为每种语言单独设置。释义、例句、近义词、反义词、词源和图片都可以逐条点选，点几条就分别制作几组卡片，再点一次取消；例句自带发音时会一并放进卡片。词典配图可以裁剪，也可以转为图片挖空卡片。候选卡片新增例句填空、汉字写假名、反义词、词源、看图说词等，并可选用 AI 制作近义辨析、常用搭配和情景造句卡片。",
+          en: "The side dictionary has a new layout: dictionaries and language now share one row, and the pronunciation button is always available (dictionary recording first, then your speech service, then the system voice). You no longer tick items during a lookup: choose what to show and which cards to offer in Settings → Dictionary & lookup → Lookup panel, with a live preview from your own dictionaries and separate choices per language. Definitions, examples, synonyms, antonyms, etymology and images can each be clicked: every item you select gets its own cards, and clicking again removes them. Examples that come with audio keep it on the card. Dictionary images can be cropped or turned into image-occlusion cards. New card types include example cloze, kanji to kana, antonyms, etymology and image cards, plus optional AI cards for synonym contrast, collocations and new contexts."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复开启自动发音后部分卡片不自动发音的问题：现在只要卡片当前这一面带有发音按钮，出现或翻面时就会自动播放，不再只限于从词典制作的单词卡；同一面有多个发音按钮时播放第一个。",
+          en: "Fixed some cards staying silent with auto-pronounce on: any card with a pronunciation button on the side being shown now plays automatically when it appears or is flipped, not just vocabulary cards made from the dictionary. If a side has several pronunciation buttons, the first one plays."
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.22",
     date: "2026-12-25",
     items: [

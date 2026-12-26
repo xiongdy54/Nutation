@@ -14,6 +14,8 @@ import { ensureClip, pinClip } from "../tts/client";
 import { detectLang } from "../tts/accents";
 import {
   BOOKASSET_AUDIO_RE,
+  NUIDICT_AUDIO_RE,
+  NUIDICT_IMAGE_RE,
   NUIIMG_RE,
   NUITTS_AUDIO_RE,
   buildAudioMarkdown,
@@ -73,7 +75,7 @@ export function mightNeedMaterialize(text: string): boolean {
   const s = String(text ?? "");
   if (hasAudioRedirect(s)) return true; // 「重新生成发音」后，草稿里的旧音频地址须在落库时改写
   if (!s || !s.includes("](")) return false;
-  return /nuiimg:\/\/|nuitts:\/\/|nuispeak:|data:(?:image|audio)\/|blob:|https?:\/\//i.test(s);
+  return /nuiimg:\/\/|nuidict:\/\/|nuitts:\/\/|nuispeak:|data:(?:image|audio)\/|blob:|https?:\/\//i.test(s);
 }
 
 const LANG_TAG: Record<string, string> = {
@@ -118,9 +120,9 @@ function isRemoteAudioLike(href: string): boolean {
   if (/^data:audio\//i.test(href)) return true;
   if (!/^https?:\/\//i.test(href)) return false;
   try {
-    return /\.(?:mp3|wav|ogg|m4a)$/i.test(new URL(href).pathname);
+    return /\.(?:mp3|wav|ogg|m4a|aac)$/i.test(new URL(href).pathname);
   } catch {
-    return /\.(?:mp3|wav|ogg|m4a)(?:[?#].*)?$/i.test(href);
+    return /\.(?:mp3|wav|ogg|m4a|aac)(?:[?#].*)?$/i.test(href);
   }
 }
 
@@ -191,8 +193,34 @@ function resolveNuitts(href: string, ownerKey: string): Promise<string | null> {
   return job;
 }
 
+/** D438：本机词典随包媒体 → 资产；svg / bmp 先转成 png（资产库只收位图） */
+async function pinDictMedia(src: string, ownerKey: string): Promise<string | null> {
+  try {
+    if (/\.(?:svg|bmp)$/i.test(src)) {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.src = src;
+      await img.decode();
+      const w = img.naturalWidth || 600;
+      const h = img.naturalHeight || 600;
+      const k = Math.min(1600 / Math.max(w, h), Math.max(1, 800 / Math.max(w, h)));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(w * k);
+      canvas.height = Math.round(h * k);
+      canvas.getContext("2d")?.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const parsed = parseDataUrl(canvas.toDataURL("image/png"));
+      return parsed ? saveImageAsset(ownerKey, "png", parsed.base64) : null;
+    }
+    const r = await window.dictAPI?.fetchAudio?.(src, ownerKey);
+    return r?.assetPath && isBookassetAsset(r.assetPath) ? r.assetPath : null;
+  } catch {
+    return null;
+  }
+}
+
 async function materializeImageSrc(src: string, ownerKey: string): Promise<string | null> {
   if (isBookassetAsset(src)) return src;
+  if (NUIDICT_IMAGE_RE.test(src)) return pinDictMedia(src, ownerKey);
   if (NUIIMG_RE.test(src)) {
     try {
       const r = await window.genuiImageAPI?.toAsset({ src, ownerKey, subject: "image" });
@@ -226,6 +254,7 @@ async function materializeImageSrc(src: string, ownerKey: string): Promise<strin
 }
 
 async function materializeAudioSrc(href: string, ownerKey: string): Promise<string | null> {
+  if (NUIDICT_AUDIO_RE.test(href)) return pinDictMedia(href, ownerKey);
   if (/^data:audio\//i.test(href)) {
     const parsed = parseDataUrl(href);
     if (!parsed) return null;
@@ -268,7 +297,7 @@ export async function materializeMedia(markdown: string, ownerKey: string, opts:
   for (const m of matches) {
     let replacement: string | null = null; // null = 原样保留
     if (m.image) {
-      const isMedia = isBookassetAsset(m.href) || NUIIMG_RE.test(m.href) || /^(?:data:image\/|blob:|https?:\/\/)/i.test(m.href);
+      const isMedia = isBookassetAsset(m.href) || NUIIMG_RE.test(m.href) || NUIDICT_IMAGE_RE.test(m.href) || /^(?:data:image\/|blob:|https?:\/\/)/i.test(m.href);
       if (isMedia) {
         const next = await materializeImageSrc(m.href, owner);
         if (next === m.href) {
@@ -303,7 +332,7 @@ export async function materializeMedia(markdown: string, ownerKey: string, opts:
         }
       } else if (BOOKASSET_AUDIO_RE.test(href)) {
         replacement = null; // 已固化，不动
-      } else if (isRemoteAudioLike(href) || ((m.label.includes("🔊") || (m.title && parseNuispeakHref(m.title))) && /^(?:data:|blob:|https?:)/i.test(href))) {
+      } else if (NUIDICT_AUDIO_RE.test(href) || isRemoteAudioLike(href) || ((m.label.includes("🔊") || (m.title && parseNuispeakHref(m.title))) && /^(?:data:|blob:|https?:)/i.test(href))) {
         const assetPath = await materializeAudioSrc(href, owner);
         const labelText = splitAudioLabel(m.label);
         const titleNp = m.title && parseNuispeakHref(m.title) ? m.title : null;

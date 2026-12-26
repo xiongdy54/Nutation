@@ -25,8 +25,8 @@ import { sanitizeDomain, udcLabel, UDC_LEAVES, UDC_MAX, UDC_OTHER } from "../lib
 import { eventBus } from "../lib/eventbus";
 import { readingStats } from "../lib/stats";
 import { useUnitReadDwell } from "../lib/unitReadDwell";
-import { captureShift, playShift, type ShiftSnapshot, type ShiftTarget } from "../lib/railShift";
-import { WB_WIDTH, registerDockHost } from "../lib/workbenchLayout";
+import { captureShift, playSideShift, type ShiftSnapshot, type ShiftTarget } from "../lib/railShift";
+import { registerDockHost } from "../lib/workbenchLayout";
 import Dropdown from "./Dropdown";
 import OcclusionShapes from "./OcclusionShapes";
 import OcclusionEditor from "./editor/OcclusionEditor";
@@ -560,6 +560,7 @@ export default function Reader({
     itemId,
     sourceTextRef,
     bodyText: markdown,
+    loadedText: () => kernelRef.current?.getLoadedText?.() || markdown || "",
     lookupLocator: () => ({
       cfi: engineSelRef.current?.cfi ?? jumpAnchor?.cfi ?? null,
       pageIndex: engineSelRef.current?.pageIndex ?? jumpAnchor?.pageIndex ?? null
@@ -597,9 +598,9 @@ export default function Reader({
     manualImage,
     manualQuote,
     dictPanel,
-    setDictPanel,
+    openDictPanel,
+    closeDictPanel,
     dictReading,
-    dictFields,
     dictManualLang,
     dockOpen,
     acceptDraft,
@@ -734,9 +735,7 @@ export default function Reader({
     const pending = pinShiftRef.current;
     pinShiftRef.current = null;
     if (!pending || pending.pin !== sidebarPinned) return;
-    // 固定＝与轨/侧栏展开同参（--dur-panel）；取消固定＝与侧栏滑出同参，两缘同拍
-    if (pending.pin) playShift(pending.snap);
-    else playShift(pending.snap, "--dur-peek-slide-out", "--ease-peek-slide-out");
+    playSideShift(pending.snap, pending.pin);
   }, [sidebarPinned]);
   /** 工具栏两个弹出组（更多 / 阅读设置）：同刻只开一个，点外部/Esc 收起（D5-B） */
   const [toolMenu, setToolMenu] = useState<"more" | "settings" | null>(null);
@@ -1455,9 +1454,8 @@ export default function Reader({
   useEffect(() => {
     return registerDockHost({
       beforeToggle: installReflowGuard,
-      capture: () => {
+      capture: (delta) => {
         const targets: ShiftTarget[] = [];
-        const wbOpen = document.documentElement.dataset.wbOpen === "1";
         const col = engineColRef.current;
         if (col) {
           const controlsRight = col.querySelector<HTMLElement>(".reader-engine-controls-right");
@@ -1495,7 +1493,7 @@ export default function Reader({
                     contentW = Math.max(contentW, row.right - row.left);
                   }
                   const beforeW = hostRect.width;
-                  const afterW = wbOpen ? beforeW + WB_WIDTH : Math.max(0, beforeW - WB_WIDTH);
+                  const afterW = Math.max(0, beforeW + delta);
                   const minDx = -Math.max(0, (afterW - contentW) / 2);
                   const maxDx = Math.max(0, (beforeW - contentW) / 2);
                   targets.push({ el: host, anchor: "center", minDx, maxDx });
@@ -1505,7 +1503,7 @@ export default function Reader({
               }
             } else {
               const vpRect = vp.getBoundingClientRect();
-              const afterW = wbOpen ? vpRect.width + WB_WIDTH : Math.max(0, vpRect.width - WB_WIDTH);
+              const afterW = Math.max(0, vpRect.width + delta);
               const gutterW = flowGutterRef.current?.getBoundingClientRect().width ?? 0;
               const mainAfterW = Math.max(0, afterW - gutterW);
               const settings = readerSettingsRef.current;
@@ -1526,7 +1524,7 @@ export default function Reader({
           const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
           const baseW = scroll.clientWidth > 0 ? scroll.clientWidth : scroll.getBoundingClientRect().width;
           const beforeInnerW = Math.max(0, baseW - padX);
-          const afterInnerW = wbOpen ? beforeInnerW + WB_WIDTH : Math.max(0, beforeInnerW - WB_WIDTH);
+          const afterInnerW = Math.max(0, beforeInnerW + delta);
           const mdMaxRaw = md ? parseFloat(getComputedStyle(md).maxWidth) : NaN;
           const mdMaxW = Number.isFinite(mdMaxRaw) && mdMaxRaw > 0 ? mdMaxRaw : 680;
           const mdBeforeW = md ? md.getBoundingClientRect().width : Math.min(beforeInnerW, mdMaxW);
@@ -1568,7 +1566,7 @@ export default function Reader({
 
   useLayoutEffect(() => {
     syncPdfMarksOnWidthChange();
-  }, [syncPdfMarksOnWidthChange, dockOpen, sidebarPinned, engineRetry, engineSource]);
+  }, [syncPdfMarksOnWidthChange, dockOpen, sidebarPinned, !!dictPanel, engineRetry, engineSource]);
 
   useEffect(() => {
     if (!engineMode || engineKind !== "pdf" || typeof ResizeObserver === "undefined") return;
@@ -2624,6 +2622,16 @@ export default function Reader({
                       <span>{T("随文结构")}</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className={`btn btn-outline btn-sm reader-lens-btn${dictPanel ? " is-on" : ""}`}
+                    data-reader-dict-toggle
+                    aria-pressed={!!dictPanel}
+                    title={dictPanel ? T("收起词典") : T("打开词典，输入要查的词")}
+                    onClick={() => (dictPanel ? closeDictPanel() : openDictPanel())}
+                  >
+                    <span>{T("词典")}</span>
+                  </button>
                   <button className="btn btn-outline btn-sm reader-nav-btn" title={T("上一页（←）")} aria-label={T("上一页")} onClick={() => void turnPage(-1)}>
                     <IconChevronLeft />
                   </button>

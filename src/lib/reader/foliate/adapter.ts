@@ -1175,6 +1175,10 @@ export function createFoliateKernel(host: HTMLElement): ReaderKernel {
       return null;
     },
 
+    getLoadedText(): string {
+      return (view.renderer?.getContents() ?? []).map(({ doc }) => (doc.body?.textContent ?? "").slice(0, 4000)).join("\n").slice(0, 8000);
+    },
+
     // v35 正文图片定位：按 alt/周边文字在各章节 DOM 找回原图并滚到可见，返回宿主坐标框。
     // 引擎 iframe 对宿主跨源，DOM 操作只能在本 adapter 内做（kernel.locateImage 契约）。
     async locateImage(query: ImageLocateQuery): Promise<ImageLocateHit | null> {

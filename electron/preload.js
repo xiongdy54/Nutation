@@ -345,6 +345,11 @@ contextBridge.exposeInMainWorld("dictAPI", {
   // v49.237 / D410：在线词典音频经主进程下载固化（返回 { assetPath } 或 { error }）
   fetchAudio: (url, ownerKey) => ipcRenderer.invoke("dict:fetchAudio", url, ownerKey),
   pickFile: () => ipcRenderer.invoke("dict:pickFile"),
+  // v49.265 / D438：MDict 完整词典
+  pickFolder: () => ipcRenderer.invoke("dict:pickFolder"),
+  search: (words) => ipcRenderer.invoke("mdict:search", words),
+  entry: (sourceId, id) => ipcRenderer.invoke("mdict:entry", sourceId, id),
+  reverse: (text) => ipcRenderer.invoke("mdict:reverse", text),
   importFile: (filePath) => ipcRenderer.invoke("dict:importFile", filePath),
   download: (item) => ipcRenderer.invoke("dict:download", item),
   onDownloadProgress: (callback) => {

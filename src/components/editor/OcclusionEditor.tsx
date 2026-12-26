@@ -60,6 +60,8 @@ interface Props {
   origin?: { x: number; y: number; width: number; height: number } | null;
   /** D373：从配图查看器接管——工具条与图片从原视口矩形滑入编辑布局 */
   viewer?: OcclusionViewerHandoff | null;
+  /** D440：词典配图——首块遮罩的答案预填为所查的词；onUse 把当前图（可已裁剪）交回看图卡 */
+  imageCard?: { label: string; onUse: (dataUrl: string) => void } | null;
   onClose: () => void;
   /** 保存（落库在宿主编排面）；resolve 后宿主负责关闭；reject/失败时本组件保持打开 */
   onSubmit: (payload: OcclusionEditorSubmit) => Promise<void>;
@@ -170,7 +172,7 @@ function ShapeNode({ shape, className, style }: { shape: OcclusionShape; classNa
   return <rect {...(attrs as object)} {...common} />;
 }
 
-export default function OcclusionEditor({ image, onAISuggest, origin, viewer, onClose, onSubmit }: Props) {
+export default function OcclusionEditor({ image, onAISuggest, origin, viewer, imageCard, onClose, onSubmit }: Props) {
   const T = useT();
   const [tool, setTool] = useState<Tool>("rect");
   const [imgUrl, setImgUrl] = useState(image.dataUrl); // 当前图（「裁剪图片」应用后替换为裁剪图）
@@ -475,10 +477,10 @@ export default function OcclusionEditor({ image, onAISuggest, origin, viewer, on
     const normalized = normalizeShape({ ...shape, ord: 0 });
     if (!normalized || !isShapeUsable(normalized)) return false;
     const id = ++idRef.current;
-    setMasks((prev) => [...prev, { ...normalized, label, id }]);
+    setMasks((prev) => [...prev, { ...normalized, label: label || (prev.length ? "" : imageCard?.label ?? ""), id }]);
     setSelId(id);
     return true;
-  }, []);
+  }, [imageCard?.label]);
 
   const deleteMask = useCallback((id: number) => {
     const m = masks.find((x) => x.id === id);
@@ -980,6 +982,18 @@ export default function OcclusionEditor({ image, onAISuggest, origin, viewer, on
               >
                 {T("清空")}
               </button>
+              {imageCard && (
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm btn-accent-reveal"
+                  disabled={masks.length > 0 || saving}
+                  data-testid="occl-image-card"
+                  title={T("不挖空：把当前图片放到题面，看图回忆单词")}
+                  onClick={() => imageCard.onUse(imgUrl)}
+                >
+                  {T("用作看图卡")}
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-primary btn-sm"

@@ -70,8 +70,8 @@ function copyMedia(src, ctx, kindLabel = "图片") {
 // ---------- v49.237 / D409：音频令牌导出 ----------
 // bookasset:// 音频 → 复制进 media + Anki [sound:<file>]；nuispeak: / nuitts://（无本地文件）→ 纯文本标签 + 警告计数。
 const AUDIO_LINK_RE = /\[([^\]\n]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g;
-const BOOKASSET_AUDIO_RE = /^bookasset:\/\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-][A-Za-z0-9._-]{0,254}\.(?:mp3|wav|ogg|m4a))$/i;
-const NUITTS_AUDIO_RE = /^nuitts:\/\/c\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}\.(?:mp3|wav|ogg|m4a)$/i;
+const BOOKASSET_AUDIO_RE = /^bookasset:\/\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-][A-Za-z0-9._-]{0,254}\.(?:mp3|wav|ogg|m4a|aac))$/i;
+const NUITTS_AUDIO_RE = /^nuitts:\/\/c\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}\.(?:mp3|wav|ogg|m4a|aac)$/i;
 
 function isAudioHref(href) {
   return /^nuispeak:/.test(href) || BOOKASSET_AUDIO_RE.test(href) || NUITTS_AUDIO_RE.test(href);

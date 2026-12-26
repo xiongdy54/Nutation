@@ -30,8 +30,8 @@ import {
 } from "./cards";
 import type { ImageResolveResult } from "./genui/imageAPI";
 import { paragraphContext } from "./selectionContext";
-import { buildVocabCardDrafts, isVocabSelection, type DictionaryEntry, type ReadingContext, type VocabDraft } from "./dict";
-import { buildReadingContext, loadDictSettings, lookupWord } from "./dictClient";
+import { buildVocabCardDrafts, isVocabSelection, mostlyJapanese, resolveLookupLanguage, type DictionaryEntry, type ReadingContext, type VocabDraft } from "./dict";
+import { buildManager, buildReadingContext, lookupWord } from "./dictClient";
 import { libraryApi } from "./library";
 import { normalizeShape, shapeBBox, type OcclusionRect, type OcclusionShape, type OcclusionViewerHandoff } from "./occlusion";
 import { eventBus } from "./eventbus";
@@ -100,6 +100,8 @@ export interface SelectionActionsAdapter {
   sourceTextRef: MutableRefObject<string>;
   /** 正文全文（查词原句上下文的定位底本） */
   bodyText?: string;
+  /** D441：手动查词没有原句时，用当前正文判断纯汉字词是不是日语（缺省用 bodyText） */
+  loadedText?: () => string;
   /** 查词定位：内核选区优先，回落到进入时的跳转锚 */
   lookupLocator: () => { cfi?: string | null; pageIndex?: number | null };
   /** 原句上下文的锚点兜底：内核选区锚点 > 制卡锚点 */
@@ -333,6 +335,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     workbench?: boolean;
     /** D373：来自配图查看器——工具条/图片从原视口矩形滑入图片挖空布局 */
     viewer?: OcclusionViewerHandoff | null;
+    /** D440：词典配图——可只裁剪后用作看图卡 */
+    imageCard?: { label: string; onUse: (assetPath: string) => void };
   } | null>(null);
   /** 手动制卡引用文本（选区文本，或标记浮层「就此制卡」给出的摘录文本） */
   const [manualQuote, setManualQuote] = useState<string | null>(null);
@@ -414,8 +418,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   }
   const [dictPanel, setDictPanel] = useState<DictPanelState | null>(null);
   const [dictReading, setDictReading] = useState<ReadingContext | null>(null);
-  const [dictFields, setDictFields] = useState<Record<string, boolean>>({});
-  const [dictBusy, setDictBusy] = useState(false);
+  const dictSeqRef = useRef(0); // D441：后一次查询取代前一次；关闭面板后迟到的结果作废
+  const dictTypedRef = useRef(""); // 手动输入的词：没有原句与选区
   // v38（D35）：① 本次查词的手动语言切换（新选词重置；ref 供异步 lookup 读最新值，state 供面板高亮）
   const [dictManualLang, setDictManualLang] = useState<string | null>(null);
   const dictManualLangRef = useRef<string | null>(null);
@@ -788,6 +792,47 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       workbench: true,
       viewer: viewer ?? null
     });
+  }
+
+  /** v49.267 / D440：词典配图 → 图片挖空编辑器；也可只裁剪，交回词典做看图卡 */
+  async function openDictImage(image: { url: string; alt: string; word: string; onUse: (assetPath: string) => void }): Promise<void> {
+    if (occlEditor || (manualOpen && manualImage)) {
+      showToast(T("请先完成或关闭当前的图片挖空"));
+      return;
+    }
+    let dataUrl = "";
+    try {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.src = image.url;
+      await img.decode();
+      const w = img.naturalWidth || 800;
+      const h = img.naturalHeight || 800;
+      const k = Math.min(1, 2400 / Math.max(w, h));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(w * k);
+      canvas.height = Math.round(h * k);
+      canvas.getContext("2d")?.drawImage(img, 0, 0, canvas.width, canvas.height);
+      dataUrl = canvas.toDataURL("image/png");
+    } catch {
+      showToast(T("图片数据不可用"));
+      return;
+    }
+    A().clearKernelSelection?.();
+    occlusionSourceRef.current = "engine";
+    setOcclEditor({
+      image: { dataUrl, alt: image.alt || image.word },
+      origin: null,
+      workbench: true,
+      imageCard: { label: image.word, onUse: image.onUse }
+    });
+  }
+  /** D440：编辑器里的当前图（可已裁剪）存为本地资产，交回词典做看图卡 */
+  async function useOcclusionImageAsCard(dataUrl: string): Promise<void> {
+    const assetPath = await ensureImageAsset(dataUrl);
+    if (!assetPath) return;
+    occlEditor?.imageCard?.onUse(assetPath);
+    setOcclEditor(null);
   }
 
   /** D123 修订 3 / v49.99（D265）：制卡台「图片挖空」→ 弹图片挖空编辑器。
@@ -1782,7 +1827,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   }
   async function runLookup(forceLocal = false, rawOverride?: string, readingArg?: string | null) {
     const raw = (rawOverride ?? A().selectionText() ?? "").trim();
-    if (!raw || dictBusy) return;
+    if (!raw) return;
     // 重试 / 切语言 / 改用本地仍沿用同一选区的注音读音
     if (readingArg !== undefined) lookupReadingRef.current = { text: raw, reading: readingArg };
     const knownReading = lookupReadingRef.current?.text === raw ? lookupReadingRef.current.reading : null;
@@ -1790,28 +1835,32 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       showToast(T("所选过长，已走 AI 制卡更合适"));
       return;
     }
-    setDictBusy(true);
+    const seq = ++dictSeqRef.current;
+    const typed = dictTypedRef.current === raw;
     const loc = A().lookupLocator();
     const reading = buildReadingContext({
       selectedText: raw,
-      contextText: sentenceContext(raw),
+      contextText: typed ? "" : sentenceContext(raw),
       documentId: A().sourceContext().documentId ?? null,
       cfi: loc.cfi ?? null,
       pageIndex: loc.pageIndex ?? null,
       anchorText: A().anchorText() ?? raw.slice(0, 60),
     });
+    const bookLanguage = bookLangRef.current || (typed && mostlyJapanese(A().loadedText?.() ?? A().bodyText ?? "") ? "ja" : "") || undefined;
+    const lang = resolveLookupLanguage({ word: raw, sentence: reading.sentence, bookLanguage, manualHint: dictManualLangRef.current });
+    const show = (state: Partial<DictPanelState>) => {
+      if (seq === dictSeqRef.current) setDictPanel({ selectedText: raw, sentence: reading.sentence, lang, running: false, ...state });
+    };
     setDictReading(reading);
-    setDictPanel({ selectedText: raw, sentence: reading.sentence, running: true, error: null });
+    show({ running: true, error: null });
     // v38（D35）：语言路由信号一次备齐——手动切换 > 书籍语言 > 句中假名 > 字面正则，由 resolveLookupLanguage 组合
     const langOpts = {
       languageHint: dictManualLangRef.current ?? undefined,
-      bookLanguage: bookLangRef.current || undefined,
+      bookLanguage,
       sentence: reading.sentence,
       ...(knownReading ? { reading: knownReading } : {}),
     };
     try {
-      const settings = await loadDictSettings();
-      setDictFields(settings.popupFields);
       // v48.80（D124 §11.5）：查词成功埋点——总开关在 IIFE 内判断，绝不阻塞结果显示，失败静默
       const trackLookup = (entry: DictionaryEntry | null | undefined) => {
         if (!entry || !adapter.itemId) return; // 仅阅读器中（有材料 id）且查到词条
@@ -1833,27 +1882,38 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
           }
         })();
       };
-      if (forceLocal) {
-        const { buildManager } = await import("./dictClient");
-        const manager = buildManager("local");
-        const result = await manager.lookup(raw, langOpts);
-        setDictPanel({ selectedText: raw, sentence: reading.sentence, running: false, entry: result.entry, providerId: result.providerId, fromCache: result.fromCache, mode: "local" });
-        trackLookup(result.entry);
-      } else {
-        const result = await lookupWord(raw, langOpts);
-        setDictPanel({ selectedText: raw, sentence: reading.sentence, running: false, entry: result.entry, providerId: result.providerId, fromCache: result.fromCache, mode: result.mode });
-        trackLookup(result.entry);
-      }
+      const { entry } = forceLocal ? await buildManager("local").lookup(raw, langOpts) : await lookupWord(raw, langOpts);
+      show({ entry });
+      trackLookup(entry);
     } catch (err) {
-      setDictPanel({
-        selectedText: raw,
-        sentence: reading.sentence,
-        running: false,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setDictBusy(false);
+      show({ error: err instanceof Error ? err.message : String(err) });
     }
+  }
+  /** D441：不选文字直接打开查词面板 */
+  function openDictPanel() {
+    dictSeqRef.current++;
+    dictTypedRef.current = "";
+    setDictManualLangBoth(null);
+    setDictReading(null);
+    setDictPanel({ selectedText: "", sentence: "", running: false, autoFocus: true });
+  }
+  function closeDictPanel() {
+    dictSeqRef.current++;
+    setDictPanel(null);
+  }
+  /** D441：查词框输入的词。与之前的选区无关，先清掉，免得卡片挂到旧位置；语言沿用面板上的手动选择 */
+  function lookupTyped(text: string) {
+    const raw = text.normalize("NFKC").trim();
+    if (!raw) return;
+    if (!isVocabSelection(raw)) {
+      showToast(T("仅支持单个单词或短语（最多 3 个词、30 字以内）"));
+      return;
+    }
+    A().clearSelection();
+    A().clearAnchor();
+    A().clearKernelSelection?.();
+    dictTypedRef.current = raw;
+    void runLookup(false, raw, null);
   }
   function actLookupWord() {
     const t = A().selectionText();
@@ -1864,6 +1924,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     A().rememberAnchor(t);
     A().clearSelection();
     setDictManualLangBoth(null); // v38（D35）：新选词重置手动语言
+    dictTypedRef.current = "";
     void runLookup(false, t, known);
   }
   // v49.227 / D399：词典候选卡逐张接受；仍是 D18 独立快照卡，经 createAcceptedCard 入库（lint+S1 同 AI 链路）。
@@ -1911,7 +1972,6 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     const langOpts = { languageHint: opts?.language || undefined, sentence: reading.sentence };
     let entry: DictionaryEntry;
     try {
-      const { buildManager } = await import("./dictClient");
       entry = (await buildManager("local").lookup(raw, langOpts)).entry;
     } catch {
       entry = (await lookupWord(raw, langOpts)).entry;
@@ -1965,7 +2025,6 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     const dict = new Map<string, DictionaryEntry>();
     const forms = lookupForms(block, items);
     if (forms.length) {
-      const { buildManager } = await import("./dictClient");
       await Promise.all(
         forms.map(async (form) => {
           try {
@@ -2069,10 +2128,10 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     // v48.60（D101）：手动表单的标签初值（批注标签继承，可删）——宿主透传 ManualCardForm.initialTags
     manualTagsInitial,
     dictPanel,
-    setDictPanel,
+    openDictPanel,
+    closeDictPanel,
+    lookupTyped,
     dictReading,
-    dictFields,
-    dictBusy,
     dictManualLang,
     // v48.52（D92）：学习坞会话态（首次唤起后常驻挂载；收起≠关闭）
     dockEverOpened,
@@ -2166,6 +2225,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     // D98 手动图片挖空编辑器
     occlEditor,
     openOcclusionEditor,
+    openDictImage,
+    useOcclusionImageAsCard,
     startGenuiOcclusion,
     startWorkbenchCapture,
     closeOcclusionEditor,

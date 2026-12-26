@@ -28,7 +28,7 @@ import { useSelectionActions } from "../lib/useSelectionActions";
 // 审计 #14：短时提示的唯一计时面（一个 timer ref、显示前清上一条、卸载回收）
 import { useFlash } from "../lib/useFlash";
 import { WB_WIDTH, registerDockHost } from "../lib/workbenchLayout";
-import { captureShift, playShift, type ShiftSnapshot, type ShiftTarget } from "../lib/railShift";
+import { captureShift, playSideShift, type ShiftSnapshot, type ShiftTarget } from "../lib/railShift";
 // D248（T8）：摘录复习会话/呈现/结果埋点（落库动作本身由主进程 tap 记）
 import { track, newUuid7, getTrackConfig, setTrackContext } from "../lib/behavior/track";
 import { createAttention } from "../lib/behavior/attention";
@@ -606,8 +606,7 @@ export default function ExtractReviewView({ onJumpToDoc, bookItemIds, scopeLimit
     const pending = pinShiftRef.current;
     pinShiftRef.current = null;
     if (!pending || pending.pin !== railPinned) return;
-    if (pending.pin) playShift(pending.snap);
-    else playShift(pending.snap, "--dur-peek-slide-out", "--ease-peek-slide-out");
+    playSideShift(pending.snap, pending.pin);
   }, [railPinned]);
 
   // D347 / D348：制卡台页内开合 FLIP 让位——在 dockOpen 变更前捕获头带内列直接子元素

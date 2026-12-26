@@ -112,7 +112,10 @@ export function useDialogA11y<T extends HTMLElement>(
       document.removeEventListener("keydown", onKey, false);
       const i = stack.indexOf(panel);
       if (i >= 0) stack.splice(i, 1);
-      if (opener && document.contains(opener)) opener.focus({ preventScroll: true });
+      // 侧栏滑出后才卸载（D442）：其间用户已把焦点移到别处就不再抢回
+      const active = document.activeElement;
+      const moved = active && active !== document.body && !panel.contains(active);
+      if (!moved && opener && document.contains(opener)) opener.focus({ preventScroll: true });
       // v49.0 / D174：ui/overlay-close（皮肤 API）
       try { eventBus.emit(UI_EVENTS.overlayClose, { kind: "dialog" }); } catch { /* 同上 */ }
     };

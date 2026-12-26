@@ -273,6 +273,8 @@ protocol.registerSchemesAsPrivileged([
   { scheme: "nuiimg", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
   // D392：云端 TTS 音频缓存（只读 userData/cache/tts，文件名＝内容哈希）
   { scheme: "nuitts", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+  // D438：MDict 随包的图片与发音
+  { scheme: "nuidict", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
   // M6-2 修订（v28）：pdf.js 的 cMap/标准字体资源——file:// 页面里 fetch file:// 会被 Chromium 拦截
   // （导致字形数据加载失败→白轮廓无文字+重试风暴），走特权协议供渲染进程与 worker fetch
   // 扫描页的 JPX/JBIG2 WASM 与 fallback decoder 由 PDF.js 通过 pdfres 从阅读页加载；
@@ -1435,6 +1437,10 @@ ipcMain.on("ai:abort", (_e, requestId) => {
 // 在线走主进程 net.fetch（继承系统代理；dictionaryapi.dev 实测直连超时，需代理兜底；
 // Jisho 非官方 API 已下线移除，日语由 JMDict 本地包承担）。词条存独立 dictionary.db（dictDb）。
 const dictDb = require("./dictDb");
+// v49.265 / D438：MDict 完整词典（原文件只读引用，索引独立可重建）
+const mdictStore = require("./mdictStore");
+mdictStore.configure({ dataDir: app.getPath("userData") });
+const mdictSources = (all = false) => dbModule.listDictSources().filter((s) => s.format === mdictStore.FORMAT && (all || s.enabled));
 
 ipcMain.handle("dict:lookupOnline", async (_e, providerId, word) => {
   return dictStore.lookupOnline(String(providerId), String(word));
@@ -1447,7 +1453,8 @@ ipcMain.handle("dict:lookupLocal", async (_e, word) => {
   // v38（D35）：来源词典语言随命中返回，渲染层 pickLocalHit 按语言优先取命中
   const langById = new Map(sources.map((s) => [s.id, s.lang || ""]));
   const rows = (await dictDb.lookup(String(word))).filter((r) => enabled.has(r.source_id));
-  return rows.map((r) => {
+  const full = await mdictStore.lookupHits(mdictSources(), String(word));
+  return full.concat(rows.map((r) => {
     // ECDICT 的 pos 列实为词频码（如「j:93/n:7」）——仅保留干净词性（n./v./adj. 等），垃圾码不入弹窗与卡面
     const posRaw = String(r.pos || "").trim();
     const cleanPos = /^[a-z]+(\.[a-z]+)*$/i.test(posRaw) ? posRaw : "";
@@ -1466,19 +1473,34 @@ ipcMain.handle("dict:lookupLocal", async (_e, word) => {
       normalizedWord: String(word),
       capabilities: ["definition", ...(r.phonetic ? ["pronunciation"] : [])],
     };
-  });
+  }));
 });
 
-ipcMain.handle("dict:sources", () => dbModule.listDictSources());
+ipcMain.handle("mdict:search", (_e, words) => mdictStore.search(mdictSources(), words));
+ipcMain.handle("mdict:entry", (_e, sourceId, id) => mdictStore.entry(mdictSources(), String(sourceId || ""), id));
+ipcMain.handle("mdict:reverse", (_e, text) => mdictStore.reverse(mdictSources(), String(text || "")));
+
+ipcMain.handle("dict:sources", () => dbModule.listDictSources().map((s) => (
+  s.format === mdictStore.FORMAT ? { ...s, state: mdictStore.sourceState(s) } : s
+)));
 ipcMain.handle("dict:toggleSource", (_e, id, enabled) => dbModule.setDictSourceEnabled(String(id), !!enabled));
 ipcMain.handle("dict:removeSource", async (_e, id) => {
-  await dictDb.removeSource(String(id));
+  if (mdictSources(true).some((s) => s.id === String(id))) mdictStore.remove(String(id));
+  else await dictDb.removeSource(String(id));
   return dbModule.removeDictSource(String(id));
 });
 ipcMain.handle("dict:cacheGet", (_e, providerId, language, word) => dbModule.getDictCache(String(providerId), String(language), String(word)));
 ipcMain.handle("dict:cacheSet", (_e, providerId, language, word, entry) => dbModule.setDictCache(String(providerId), String(language), String(word), entry));
 // v49.237 / D410：在线词典音频固化——主进程下载（仅 HTTPS 词典源、audio/*、≤10MB）→ assets(kind="dict-audio")
-ipcMain.handle("dict:fetchAudio", async (_e, url, ownerKey) => dictStore.fetchAudio({ url, ownerKey }, dbModule.createAssetForItem));
+ipcMain.handle("dict:fetchAudio", async (_e, url, ownerKey) => {
+  if (String(url || "").startsWith("nuidict://")) {
+    // D438：本机词典自带的发音与图片，直接读出固化，不联网
+    const clip = mdictStore.readMedia(mdictSources(true), String(url));
+    const asset = clip && ownerKey ? dbModule.createAssetForItem(String(ownerKey), clip.type.startsWith("audio/") ? "dict-audio" : "dict-image", clip.ext, clip.data) : null;
+    return asset?.assetPath ? { assetPath: asset.assetPath } : { error: "词典文件不可用" };
+  }
+  return dictStore.fetchAudio({ url, ownerKey }, dbModule.createAssetForItem);
+});
 
 // 词典文件/目录 → 词条行（下载与手动导入共用路由）：.csv(ECDICT)/.u8(CC-CEDICT)/.gz(嗅探：kaikki JSONL/JMdict XML/ECDICT CSV)
 // /.zip(内含 db/u8/csv)/.db/.sqlite(jamdict schema 探测 → ECDICT)/.jsonl(kaikki)/StarDict 三件套目录/.dsl
@@ -1543,7 +1565,7 @@ async function importDictRowsFromPath(p, onScanProgress = null) {
     }
     return { rows: dictStore.parseDsl(text), format: "dsl" };
   }
-  throw new Error("不支持的词典格式（支持 .csv/.u8/.gz/.jsonl/.zip/.db/.dsl/StarDict 目录）");
+  throw new Error("不支持的词典格式（支持 .mdx/.csv/.u8/.gz/.jsonl/.zip/.db/.dsl/StarDict 目录）");
 }
 
 // v38（D35）：sqlite 词典库路由——jamdict schema（Entry/SenseGloss，jamdict-cn 日→中）优先，其余按 ECDICT（word/translation）
@@ -1566,6 +1588,45 @@ async function indexDictSource({ name, format, path: filePath, url, rows, onProg
 }
 
 const DICT_LOCAL_IMPORT_ID = "__local_import__"; // 本地导入进度通道 id（与渲染层 SettingsPanel 常量一致）
+ipcMain.handle("dict:pickFolder", async () => {
+  const r = await dialog.showOpenDialog({ properties: ["openDirectory"] });
+  return r.canceled || !r.filePaths.length ? null : { name: path.basename(r.filePaths[0]), path: r.filePaths[0] };
+});
+
+// D438：一次导入一部或多部 MDict；最多 3 部并行建索引。单部失败不影响其余，失败原因一并返回。
+let mdictImporting = false;
+async function importMdict(files, onProgress) {
+  if (mdictImporting) throw new Error("正在导入词典，请稍候");
+  mdictImporting = true;
+  const counts = files.map(() => 0);
+  const results = files.map(() => null);
+  const failed = [];
+  let next = 0;
+  const run = async () => {
+    while (next < files.length) {
+      const i = next++;
+      const file = files[i];
+      const old = mdictSources(true).find((s) => path.resolve(String(s.path)) === path.resolve(file));
+      const id = old ? old.id : crypto.randomUUID();
+      try {
+        const r = await mdictStore.build(id, file, (n) => { counts[i] = n; onProgress(counts.reduce((a, b) => a + b, 0)); });
+        results[i] = { id, name: old?.name || mdictStore.displayName(file, r.title), lang: r.lang, path: file, count: r.count };
+      } catch (err) {
+        failed.push(`${path.basename(file)}：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  };
+  try {
+    await Promise.all([run(), run(), run()]);
+  } finally {
+    mdictImporting = false;
+  }
+  const done = results.filter(Boolean);
+  // 统一按文件顺序登记，来源次序不受各部建索引快慢影响
+  for (const r of done) dbModule.upsertDictSource({ id: r.id, name: r.name, format: mdictStore.FORMAT, lang: r.lang, path: r.path, enabled: true, entryCount: r.count });
+  if (!done.length) throw new Error(failed.join("；"));
+  return { id: done[0].id, name: done.map((r) => r.name).join("、"), format: mdictStore.FORMAT, count: done.reduce((a, r) => a + r.count, 0), failed, parsed: true };
+}
 ipcMain.handle("dict:pickFile", () => dictStore.pickDictFile());
 ipcMain.handle("dict:importFile", async (e, filePath) => {
   const p = String(filePath || "");
@@ -1578,6 +1639,8 @@ ipcMain.handle("dict:importFile", async (e, filePath) => {
     } catch { /* 忽略 */ }
   };
   send("parsing");
+  const mdx = mdictStore.findMdx(p);
+  if (mdx.length) return importMdict(mdx, (count) => send("indexing", count));
   const { rows, format } = await importDictRowsFromPath(p, (lines) => send("parsing", lines));
   send("indexing");
   const r = await indexDictSource({ name: path.basename(p), format, path: p, rows, onProgress: (count) => send("indexing", count) });
@@ -2727,7 +2790,7 @@ app.whenReady().then(async () => {
     jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png",
     gif: "image/gif", webp: "image/webp", svg: "image/svg+xml",
     // v32（M7）：词典发音音频（dict-audio 经 bookasset 播放）
-    mp3: "audio/mpeg", ogg: "audio/ogg", wav: "audio/wav", m4a: "audio/mp4"
+    mp3: "audio/mpeg", ogg: "audio/ogg", wav: "audio/wav", m4a: "audio/mp4", aac: "audio/aac"
   };
   protocol.handle("bookasset", async (request) => {
     const file = resolveBookassetPath(app.getPath("userData"), request.url);
@@ -2752,6 +2815,11 @@ app.whenReady().then(async () => {
     return clip
       ? new Response(clip.bytes, { headers: { "content-type": clip.mime, "content-length": String(clip.bytes.length), "accept-ranges": "none", "x-content-type-options": "nosniff" } })
       : new Response(null, { status: 404 });
+  });
+  // D438：MDict 随包的图片与发音（只读）
+  protocol.handle("nuidict", (request) => {
+    const r = mdictStore.serve(mdictSources(true), request.url);
+    return new Response(r.body, { status: r.status, headers: r.headers });
   });
   setTimeout(() => tts.maintainCache(), 8000).unref?.();
 
@@ -3026,6 +3094,7 @@ app.on("will-quit", () => {
   // D248（§5.1）：BDI 先 flushSync → sessions.end("quit") → checkpoint → close，再关主库。
   try { behavior.close(); } catch { /* 退出期尽力而为 */ }
   try { dbModule.closeDb(); } catch { /* 退出期尽力而为 */ }
+  mdictStore.closeAll();
   try { dictDb.close(); } catch { /* 退出期尽力而为 */ }
   try { learnerDb.close(); } catch { /* 退出期尽力而为 */ }
   // v48.75（D119）：退出横幅（生命周期事件；写失败由 appLog 内部静默）
