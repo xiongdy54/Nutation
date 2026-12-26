@@ -7,7 +7,7 @@ export interface AnswerSpec {
   /** 只有打字一种；快捷键作答已于 D428 退役，存量 "keys" 数据按问答卡显示 */
   kind: "text";
   ignoreCase?: boolean;
-  /** 输入框嵌在题面的 […] 处（原句挖空输入） */
+  /** 输入框嵌在题面的 […] 处；多个空时答案一行对应一个空（v49.274 / D447） */
   inline?: boolean;
 }
 
@@ -20,6 +20,55 @@ export function normalizeAnswerSpec(v: unknown): AnswerSpec | null {
   const o = v as Record<string, unknown>;
   if (o.kind !== "text") return null;
   return { v: 1, kind: o.kind, ...(o.ignoreCase === true ? { ignoreCase: true } : {}), ...(o.inline === true ? { inline: true } : {}) };
+}
+
+/** 题面拆成段落；含空位的段落给出各空之间的文字。空位少于 n 个时返回 null（按普通输入框作答） */
+export type BlankBlock = { text: string } | { first: number; pieces: string[] };
+export function splitBlanks(front: string, n: number): BlankBlock[] | null {
+  const out: BlankBlock[] = [];
+  let used = 0;
+  for (const para of front.split("\n\n")) {
+    const first = used;
+    const pieces: string[] = [];
+    let rest = para;
+    let m: RegExpExecArray | null;
+    while (used < n && (m = BLANK_RE.exec(rest))) {
+      pieces.push(rest.slice(0, m.index));
+      rest = rest.slice(m.index + m[0].length);
+      used++;
+    }
+    const last = out[out.length - 1];
+    if (pieces.length) out.push({ first, pieces: [...pieces, rest] });
+    else if (last && "text" in last) last.text += `\n\n${para}`;
+    else out.push({ text: para });
+  }
+  return used === n ? out : null;
+}
+
+const CLOZE_MARK = /\{\{c(\d+)::([\s\S]*?)\}\}/g;
+
+/** 挖空处的原文 → 要求输入的文字：去掉注音与整段加粗标记，换行并为空格 */
+function blankAnswer(raw: string): string {
+  const s = raw.replace(/<rt>[\s\S]*?<\/rt>/g, "").replace(/<\/?(?:ruby|rb|rp)>/g, "").replace(/\s*\n\s*/g, " ").trim();
+  return /^\*\*([^*]+)\*\*$/.exec(s)?.[1].trim() ?? s;
+}
+
+/** 题面里的 {{cN::…}} → 输入题：每个编号一张卡，同编号的多个空在同一张卡上依次输入。
+    「::」不作提示分隔符（代码里常见，如 std::vector）。没有挖空时返回空数组。 */
+export function typedClozeCards(text: string): { front: string; answers: string[] }[] {
+  // 正文自带的「[…]」不是空位，换个写法以免占位
+  const src = text.trim().replace(new RegExp(BLANK_RE, "g"), "[...]");
+  const ords = [...new Set([...src.matchAll(CLOZE_MARK)].map((m) => Number(m[1])))].sort((a, b) => a - b);
+  return ords.flatMap((ord) => {
+    const answers: string[] = [];
+    const front = src.replace(CLOZE_MARK, (_s, n: string, body: string) => {
+      const answer = blankAnswer(body);
+      if (Number(n) !== ord || !answer) return body;
+      answers.push(answer);
+      return BLANK;
+    });
+    return answers.length ? [{ front, answers }] : [];
+  });
 }
 
 const longestTicks = (s: string) => Math.max(0, ...(s.match(/`+/g) ?? []).map((x) => x.length));
@@ -83,6 +132,8 @@ export interface TypedResult {
   count: number;
   inputDiff: DiffSeg[];
   answerDiff: DiffSeg[];
+  /** 一题多空：逐空结果 */
+  parts?: TypedResult[];
 }
 
 function diff(a: string, b: string, fold: (s: string) => string): { a: DiffSeg[]; b: DiffSeg[] } {
@@ -117,6 +168,12 @@ function diff(a: string, b: string, fold: (s: string) => string): { a: DiffSeg[]
 }
 
 export function checkTyped(input: string, answer: string, spec: AnswerSpec): TypedResult {
+  const answers = blankAnswers({ spec, answer });
+  const inputs = input.split("\n");
+  if (answers.length > 1 && inputs.length <= answers.length) {
+    const parts = answers.map((a, i) => checkTyped(inputs[i] ?? "", a, spec));
+    return { input, ok: parts.every((p) => p.ok), blank: parts.every((p) => p.blank), hint: null, count: 0, inputDiff: [], answerDiff: [], parts };
+  }
   const a = normalizeText(input);
   const b = normalizeText(answer);
   const fold = spec.ignoreCase ? (s: string) => s.toLowerCase() : (s: string) => s;
@@ -126,6 +183,11 @@ export function checkTyped(input: string, answer: string, spec: AnswerSpec): Typ
   const bad = (s: DiffSeg[]) => s.reduce((n, x) => n + (x.ok ? 0 : Array.from(x.text).length), 0);
   const hint: TypedHint = a.toLowerCase() === b.toLowerCase() ? "case" : a.normalize("NFKC") === b.normalize("NFKC") ? "width" : "chars";
   return { input, ok: false, blank: false, hint, count: Math.max(bad(d.a), bad(d.b)), inputDiff: d.a, answerDiff: d.b };
+}
+
+/** 各空的答案；非一题多空时只有一项 */
+export function blankAnswers({ spec, answer }: { spec: AnswerSpec; answer: string }): string[] {
+  return spec.inline ? answer.split("\n") : [answer];
 }
 
 /** AI / 手动转换出的答案是否适合逐字输入 */

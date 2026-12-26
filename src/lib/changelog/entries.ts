@@ -10,6 +10,19 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.24",
+    date: "2026-12-27",
+    items: [
+      {
+        kind: "new",
+        text: {
+          zh: "手动制卡的「输入题」可以直接在题面里挖空：选中文字点「挖空」即可制卡，不必再填写下方的答案；「同题挖空」可在一张卡里放多个空。复习时按回车跳到下一个空，在最后一个空按回车核对，并逐空显示对错。",
+          en: "Type-in cards you make by hand can now have blanks right in the question: select text and click Cloze, with no separate answer to fill in. Same-question cloze puts several blanks on one card. During review, Enter moves to the next blank, and Enter on the last one checks your answers blank by blank."
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.23",
     date: "2026-12-26",
     items: [

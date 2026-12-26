@@ -119,7 +119,14 @@ export function GrowField({
 
 /** 填空字段（v49.245 / D418）：源文本编辑面 + 挖空工具行 + 实时「N 张卡 · M 个空」。
     音频令牌 / 本机图片显示为播放按钮 / 图片，其余字符（含 {{cN::…}}）逐字保存。 */
-export function ClozeField({ value, onChange, onPick, assetOwnerKey = "workbench-assets" }: { value: string; onChange: (v: string) => void; onPick?: { label: string; get: () => string | null | undefined }; assetOwnerKey?: string }) {
+export function ClozeField({ value, onChange, onPick, assetOwnerKey = "workbench-assets", typed }: {
+  value: string;
+  onChange: (v: string) => void;
+  onPick?: { label: string; get: () => string | null | undefined };
+  assetOwnerKey?: string;
+  /** v49.274 / D447：输入题题面——挖空可选，answer 为题面与工具行之间的答案区 */
+  typed?: { label: string; placeholder: string; answer: ReactNode };
+}) {
   const T = useT();
   const editorRef = useRef<ClozeSourceEditorApi | null>(null);
   const imgInputRef = useRef<HTMLInputElement | null>(null);
@@ -128,7 +135,7 @@ export function ClozeField({ value, onChange, onPick, assetOwnerKey = "workbench
   const [inBlank, setInBlank] = useState(false);
   const sync = (s: ClozeSelection) => {
     setHasSel(s.start !== s.end);
-    setInBlank(!!unwrapCloze(s.text, s.start));
+    setInBlank(!!unwrapCloze(s.text, s.start, !!typed));
   };
   const wrap = (sameCard: boolean) => {
     const s = editorRef.current?.getSelection();
@@ -143,7 +150,7 @@ export function ClozeField({ value, onChange, onPick, assetOwnerKey = "workbench
   };
   const remove = () => {
     const s = editorRef.current?.getSelection();
-    const r = s && unwrapCloze(s.text, s.start);
+    const r = s && unwrapCloze(s.text, s.start, !!typed);
     if (r) editorRef.current?.apply(r.text, r.caret, r.caret);
   };
   const onPickFiles = async (files: File[], kind: "image" | "audio") => {
@@ -177,8 +184,8 @@ export function ClozeField({ value, onChange, onPick, assetOwnerKey = "workbench
           value={value}
           onChange={onChange}
           onSelection={sync}
-          ariaLabel={T("挖空文本")}
-          placeholder={T("输入一段话，选中文字后点「挖空」")}
+          ariaLabel={typed?.label ?? T("挖空文本")}
+          placeholder={typed?.placeholder ?? T("输入一段话，选中文字后点「挖空」")}
           assetOwnerKey={assetOwnerKey}
           onKeyDown={(e) => {
             if (isImeComposing(e)) return false; // 输入法组字中不触发快捷键
@@ -189,6 +196,7 @@ export function ClozeField({ value, onChange, onPick, assetOwnerKey = "workbench
           }}
         />
       </GrowField>
+      {typed?.answer}
       <div className="wb-cloze-bar">
         <button type="button" className="wb-cloze-btn" disabled={!hasSel} onMouseDown={keep} onClick={() => wrap(false)} title={T("选中文字后点击：新建一题（c1、c2…，Ctrl+Shift+C）")}>
           {T("挖空")}
@@ -202,7 +210,7 @@ export function ClozeField({ value, onChange, onPick, assetOwnerKey = "workbench
         {/* v49.237 / D409：媒体插入（图片 / 音频文件 / 朗读选中文字） */}
         <MediaButtons onImage={() => imgInputRef.current?.click()} onAudio={() => audioInputRef.current?.click()} onPronounce={insertPronounce} pronounceDisabled={!hasSel} />
         <span className="wb-cloze-stat mono" aria-live="polite">
-          {blanks === 0 ? T("尚无挖空") : T("{cards} 张卡 · {blanks} 个空", { cards: ords.length, blanks })}
+          {blanks === 0 ? (typed ? null : T("尚无挖空")) : T("{cards} 张卡 · {blanks} 个空", { cards: ords.length, blanks })}
         </span>
       </div>
       <input

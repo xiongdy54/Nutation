@@ -5041,6 +5041,7 @@ body.motion-off .review-progress > b { transition: none; }
 .typed-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .typed-text del { color: var(--error); text-decoration: line-through; }
 .typed-text ins { color: var(--success); text-decoration: underline; text-underline-offset: 0.2em; }
+.typed-blank-line { display: grid; grid-template-columns: 2ch minmax(0, 1fr); align-items: baseline; gap: var(--sp-2); }
 .typed-note { margin-top: var(--sp-4); font-size: var(--fs-body); color: var(--text-secondary); }
 .typed-fields { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
 .typed-fields .typed-plain { margin-top: 0; }
@@ -5049,6 +5050,7 @@ body.motion-off .review-progress > b { transition: none; }
 .typed-answer-line .wb-field { flex: 1; }
 .typed-answer-line .typed-plain,
 .typed-answer-line .typed-plain:focus { padding: 0; border: 0; box-shadow: none; font-size: var(--fs-secondary); line-height: 1.6; }
+.typed-from-blanks { margin: 0; color: var(--text-secondary); font-size: var(--fs-secondary); line-height: 1.6; overflow-wrap: anywhere; }
 .typed-case {
   flex: none;
   max-height: 36px; /* 单行时与输入框等高，多行时停在首行旁 */

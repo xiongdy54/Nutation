@@ -36,9 +36,9 @@ export function wrapCloze(text: string, start: number, end: number, ord: number)
   };
 }
 
-/** 取消挖空：光标落在某个 {{cN::x}} 内 → 还原成 x（丢弃 hint） */
-export function unwrapCloze(text: string, pos: number): { text: string; caret: number } | null {
-  const re = /\{\{c\d+::([\s\S]*?)(?:::[\s\S]*?)?\}\}/g;
+/** 取消挖空：光标落在某个 {{cN::x}} 内 → 还原成 x（丢弃 hint；keepHint＝「::」属于正文，原样保留） */
+export function unwrapCloze(text: string, pos: number, keepHint = false): { text: string; caret: number } | null {
+  const re = keepHint ? /\{\{c\d+::([\s\S]*?)\}\}/g : /\{\{c\d+::([\s\S]*?)(?:::[\s\S]*?)?\}\}/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) {
     if (pos >= m.index && pos <= m.index + m[0].length) {

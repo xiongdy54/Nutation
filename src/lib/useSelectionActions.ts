@@ -636,6 +636,20 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       showToast(T("图片挖空卡已创建（复习正面遮挡所选区域）"));
       return imgId;
     }
+    if (p.mode === "typed" && p.typedCards?.length) {
+      // v49.274 / D447：题面挖空——每个编号一张卡，同一次制出的互为同源
+      const groupKey = srcKey ?? (p.typedCards.length > 1 ? `act:typed-${crypto.randomUUID()}` : null);
+      let firstId: string | null = null;
+      for (const c of p.typedCards) {
+        const id = await createSingleCard({ front: c.front, back: c.back, cardType: "typed", answerSpec: p.answerSpec, siblingKey: groupKey, ...meta });
+        if (!firstId) firstId = id;
+      }
+      eventBus.emit("cards/changed");
+      setManualOpen(false);
+      setManualImage(null);
+      showToast(p.typedCards.length > 1 ? T("已创建 {n} 张输入题", { n: p.typedCards.length }) : T("卡片已创建，可在复习视图查看"));
+      return firstId;
+    }
     if (p.mode === "typed") {
       const typedId = await createSingleCard({ front: p.front, back: p.back, cardType: "typed", answerSpec: p.answerSpec, siblingKey: srcKey, ...meta });
       eventBus.emit("cards/changed");

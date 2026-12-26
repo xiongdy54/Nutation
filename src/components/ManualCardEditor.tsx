@@ -27,7 +27,7 @@ import { ClozeField, GrowField, MdField, MediaButtons } from "./editor/CardField
 import type { MarkdownEditorApi } from "./editor/MarkdownEditor";
 import { readMotionTiming, shiftMotionAllowed } from "../lib/railShift";
 import { PlainAnswerField } from "./editor/PlainAnswerField";
-import { wrapAnswer, type AnswerSpec } from "../lib/typedAnswer";
+import { typedClozeCards, wrapAnswer, type AnswerSpec } from "../lib/typedAnswer";
 import TagInput from "./TagInput";
 import { useT } from "../lib/i18n";
 // v48.63（D107）：标签功能总开关——手动表单标签行受其控制
@@ -49,6 +49,8 @@ export interface ManualCardPayload {
   cloze?: string;
   /** v49.254 / D427：输入题的核对方式（back 已是包装好的标准答案） */
   answerSpec?: AnswerSpec;
+  /** v49.274 / D447：题面挖空的输入题，每个编号一张（有值时取代 front / back） */
+  typedCards?: { front: string; back: string }[];
   imageRegion?: { dataUrl: string; alt: string; shape: OcclusionShape; rect: OcclusionRect };
   /** v49.45（D216 方案 C③）：优先级退役——字段转可选（旧调用方仍可传；制卡台不再提供入口） */
   priority?: number;
@@ -142,6 +144,9 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
   // D427：输入题的标准答案（纯文本，不经 Markdown 编辑器）
   const [plainAnswer, setPlainAnswer] = useState("");
   const [ignoreCase, setIgnoreCase] = useState(false);
+  // v49.274 / D447：题面有挖空时，答案取自挖空处，不再用下方答案框
+  const typedBlanks = mode === "typed" ? typedClozeCards(front) : [];
+  const typedAnswerText = typedBlanks.length ? typedBlanks.map((c) => c.answers.join(" · ")).join(" / ") : plainAnswer;
   // v49.45（D216 方案 C③）：优先级滑杆退役，state 随之删除（payload.priority 可选，缺省落 DB 默认 50）
   const [saving, setSaving] = useState(false);
   // M5：与 AI 制卡同构的元数据字段（领域标签对齐 R17：≤2 个、首个为主）
@@ -243,7 +248,7 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
   useLayoutEffect(() => {
     if (mode === "qa" || mode === "imageOcclusion") {
       setFront((f) => (f ? f : ""));
-    } else if (mode === "cloze") {
+    } else if (mode === "cloze" || mode === "typed") {
       // D123：无引用文本时保留用户已写的正面（常驻表单里切题型不应清空输入）
       setFront((f) => (quote ? quote : f).replace(/[\r\n]+$/, ""));
     } else {
@@ -286,7 +291,7 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
   const [hits, setHits] = useState<PrecheckHit[] | null>(null);
   const [checking, setChecking] = useState(false);
   const lastChecked = useRef<string | null>(null);
-  const precheckText = manualPrecheckText(mode, front, mode === "cloze" ? toCloze(front) : null);
+  const precheckText = manualPrecheckText(mode, typedBlanks[0]?.front ?? front, mode === "cloze" ? toCloze(front) : null);
   useEffect(() => {
     // 面板展开后用户改了 front：面板作废（下次保存重新检索）
     if (hits && precheckText !== lastChecked.current) setHits(null);
@@ -312,7 +317,7 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
             back: otherBack,
             source: title ? `《${title}》${author}` : T("来源未知"),
             score: f.score,
-            differs: answerDiffers(mode === "typed" ? plainAnswer : back, otherBack, bigramJaccard(mode === "typed" ? plainAnswer : back, otherBack))
+            differs: answerDiffers(mode === "typed" ? typedAnswerText : back, otherBack, bigramJaccard(mode === "typed" ? typedAnswerText : back, otherBack))
           });
         }
         if (list.length > 0) {
@@ -348,7 +353,8 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
       front: mode === "cloze" ? clozeText ?? "" : front,
       back: mode === "typed" ? wrapAnswer(plainAnswer) : back,
       cloze: clozeText,
-      answerSpec: mode === "typed" ? { v: 1, kind: "text", ...(ignoreCase ? { ignoreCase: true } : {}) } : undefined,
+      answerSpec: mode === "typed" ? { v: 1, kind: "text", ...(ignoreCase ? { ignoreCase: true } : {}), ...(typedBlanks.length ? { inline: true } : {}) } : undefined,
+      typedCards: typedBlanks.length ? typedBlanks.map((c) => ({ front: c.front, back: wrapAnswer(c.answers.join("\n")) })) : undefined,
       imageRegion: mode === "imageOcclusion" ? imageRegion : undefined,
       ...meta
     });
@@ -367,7 +373,7 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
 
   const canSave =
     mode === "typed"
-      ? Boolean(front.trim()) && Boolean(plainAnswer.trim())
+      ? typedBlanks.length > 0 || (Boolean(front.trim()) && Boolean(plainAnswer.trim()))
       : mode === "imageOcclusion"
       ? Boolean(imageRegion) && Boolean(back.trim())
       : mode === "qa"
@@ -416,7 +422,11 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
       <div className="typed-answer-line">
         <div className="wb-field">
           <div className="wb-field-inner">
-            <PlainAnswerField value={plainAnswer} onChange={setPlainAnswer} label={T("要求输入的内容")} placeholder={T("要求输入的内容（逐字核对）")} />
+            {typedBlanks.length ? (
+              <p className="typed-from-blanks" data-testid="typed-from-blanks">{T("输入挖空处：{text}", { text: typedAnswerText })}</p>
+            ) : (
+              <PlainAnswerField value={plainAnswer} onChange={setPlainAnswer} label={T("要求输入的内容")} placeholder={T("要求输入的内容，或选中题面文字点「挖空」")} />
+            )}
           </div>
         </div>
         {/* 点亮＝区分大小写；灰＝不区分 */}
@@ -465,11 +475,7 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
           }}
         >
           {mode === "typed" ? (
-            <>
-              <GrowField pick={front.trim() ? undefined : pickSel} onFocus={() => { mediaSide.current = "front"; }}><MdField ref={frontEditorRef} minRows={1} value={front} onChange={setFront} placeholder={T("正面（问题）")} label={T("题面")} /></GrowField>
-              {typedFields}
-              {mediaBar}
-            </>
+            <ClozeField key="typed" value={front} onChange={setFront} onPick={onPickSelection && !front.trim() ? { label: T("带入选区"), get: onPickSelection } : undefined} typed={{ label: T("题面"), placeholder: T("正面（问题）"), answer: typedFields }} />
           ) : mode === "qa" ? (
             <>
               <GrowField pick={front.trim() ? undefined : pickSel} onFocus={() => { mediaSide.current = "front"; }}><MdField ref={frontEditorRef} minRows={1} value={front} onChange={setFront} placeholder={T("正面（问题）")} label={T("题面")} /></GrowField>
@@ -477,7 +483,7 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
               {mediaBar}
             </>
           ) : mode === "cloze" ? (
-            <ClozeField value={front} onChange={setFront} onPick={onPickSelection && !front.trim() ? { label: T("带入选区"), get: onPickSelection } : undefined} />
+            <ClozeField key="cloze" value={front} onChange={setFront} onPick={onPickSelection && !front.trim() ? { label: T("带入选区"), get: onPickSelection } : undefined} />
           ) : imageRegion ? (
             <>
               <div className="occlusion-stage occlusion-preview manual-region-preview">
@@ -575,9 +581,8 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
           <>
             <div className="form-field">
               <label>{T("正面（问题，建议「领域前缀: 问题」）")}</label>
-              <MdField value={front} onChange={setFront} label={T("题面")} />
+              <ClozeField value={front} onChange={setFront} typed={{ label: T("题面"), placeholder: T("正面（问题）"), answer: typedFields }} />
             </div>
-            {typedFields}
           </>
         ) : mode === "qa" ? (
           <>

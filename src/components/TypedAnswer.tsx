@@ -1,6 +1,6 @@
 // 输入题的作答面与核对面（v49.254 / D427）。状态由 ReviewView 按「每次呈现」持有，这里只负责呈现与按键。
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
-import { BLANK_RE, wrapAnswer, type TypedCard, type TypedResult } from "../lib/typedAnswer";
+import { Fragment, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { blankAnswers, splitBlanks, wrapAnswer, type TypedCard, type TypedResult } from "../lib/typedAnswer";
 import { isImeComposing } from "../lib/ime";
 import { isInModal } from "../lib/keyTarget";
 import { useT } from "../lib/i18n";
@@ -23,62 +23,65 @@ export function TypedPrompt({ front, typed, session, extra }: { front: string; t
   const T = useT();
   const root = useRef<HTMLDivElement | null>(null);
   const { spec, answer } = typed;
-  const multi = answer.includes("\n");
+  const count = blankAnswers(typed).length;
+  const blocks = useMemo(() => (spec.inline ? splitBlanks(front, count) : null), [spec.inline, front, count]);
+  const multi = !blocks && answer.includes("\n");
+  // 一题多空：session.value 一行对应一个空
+  const values = blocks && count > 1 ? Array.from({ length: count }, (_, i) => session.value.split("\n")[i] ?? "") : [session.value];
+  const at = useRef(0); // 最近所在的空：听完发音回到原处
   const focusInput = () => {
     if (isInModal(document.activeElement)) return;
-    root.current?.querySelector<HTMLElement>("input.typed-input, textarea.typed-plain")?.focus({ preventScroll: true });
+    root.current?.querySelectorAll<HTMLElement>("input.typed-input, textarea.typed-plain")[at.current]?.focus({ preventScroll: true });
   };
   useEffect(() => {
     focusInput(); // 不等动画帧：窗口被遮挡时动画帧不运行
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const input = (inline: boolean) => (
+  const input = (inline: boolean, index = 0) => (
     <input
       type="text"
       className={`typed-input mono${inline ? " is-inline" : ""}`}
       data-testid="typed-input"
-      value={session.value}
-      aria-label={T("输入答案")}
+      value={values[index]}
+      aria-label={values.length > 1 ? T("第 {i} / {n} 个空", { i: index + 1, n: values.length }) : T("输入答案")}
       placeholder={inline ? undefined : T("输入答案，按回车核对")}
-      style={inline ? { width: `${Math.max(10, Array.from(session.value).length * 1.2 + 2)}ch` } : undefined}
+      style={inline ? { width: `${Math.max(10, Array.from(values[index]).length * 1.2 + 2)}ch` } : undefined}
       spellCheck={false}
       autoCorrect="off"
       autoCapitalize="off"
       autoComplete="off"
-      onChange={(e) => session.onChange(e.target.value)}
+      onFocus={() => { at.current = index; }}
+      onChange={(e) => session.onChange(values.map((v, i) => (i === index ? e.target.value : v)).join("\n"))}
       onKeyDown={(e) => {
         if (isImeComposing(e)) return;
         if (e.key === "Escape") e.currentTarget.blur();
         if (e.key !== "Enter") return;
         e.preventDefault();
         // 上一张用回车评分时按住不放，不能把这一张也交掉
-        if (!e.repeat) session.onSubmit(session.value);
+        if (e.repeat) return;
+        // 一题多空：回车到下一个空，最后一个空再核对
+        const next = root.current?.querySelectorAll<HTMLElement>("input.typed-input")[index + 1];
+        if (next) next.focus();
+        else session.onSubmit(session.value);
       }}
     />
   );
 
-  // 原句挖空：把含 […] 的那一段拆开，输入框嵌在空位上
-  const blank = spec.inline && !multi ? BLANK_RE.exec(front) : null;
+  // 句中挖空：把含 […] 的段落拆开，输入框嵌在空位上
   let body: ReactNode = <ReadMarkdown text={front} />;
-  if (blank) {
-    const start = front.lastIndexOf("\n\n", blank.index);
-    const from = start < 0 ? 0 : start + 2;
-    const stop = front.indexOf("\n\n", blank.index);
-    const to = stop < 0 ? front.length : stop;
-    const left = front.slice(from, blank.index);
-    const right = front.slice(blank.index + blank[0].length, to);
-    body = (
-      <>
-        {from > 0 && <ReadMarkdown text={front.slice(0, from)} />}
-        <div className="typed-sentence">
-          <ReadMarkdown text={left} />{/\s$/.test(left) && " "}
-          {input(true)}
-          {/^\s/.test(right) && " "}<ReadMarkdown text={right} />
-        </div>
-        {to < front.length && <ReadMarkdown text={front.slice(to)} />}
-      </>
-    );
+  if (blocks) {
+    body = blocks.map((b, k) => ("text" in b ? <ReadMarkdown key={k} text={b.text} /> : (
+      <div key={k} className="typed-sentence">
+        {b.pieces.map((text, i) => (
+          <Fragment key={i}>
+            {i > 0 && /^\s/.test(text) && " "}
+            {text.trim() && <ReadMarkdown text={text} />}
+            {i < b.pieces.length - 1 && <>{text.trim() && /\s$/.test(text) && " "}{input(true, b.first + i)}</>}
+          </Fragment>
+        ))}
+      </div>
+    )));
   }
   return (
     <div
@@ -117,7 +120,7 @@ export function TypedPrompt({ front, typed, session, extra }: { front: string; t
           />
           <p className="form-hint">{T("Ctrl+回车 核对")}</p>
         </>
-      ) : blank ? null : input(false)}
+      ) : blocks ? null : input(false)}
     </div>
   );
 }
@@ -128,16 +131,23 @@ export function TypedAnswerFace({ typed, result, onEditBack }: { typed: TypedCar
     if (!result) return "";
     if (result.ok) return T("一致");
     if (result.blank) return T("未作答");
+    if (result.parts) return T("{n} 个空不一致", { n: result.parts.filter((p) => !p.ok).length });
     if (result.hint === "case") return T("只有大小写不同");
     if (result.hint === "width") return T("只有全角 / 半角不同");
     if (result.hint === "chars") return T("不一致 · 差 {n} 个字符", { n: result.count });
     return T("不一致");
   }, [result, T]);
-  const shown = (
+  const answers = blankAnswers(typed);
+  // 一题多空逐行列出并编号；其余只有一行
+  const lines = (items: ReactNode[]) => (
     <span className="typed-text mono">
-      {result && !result.ok && !result.blank ? result.answerDiff.map((s, i) => (s.ok ? s.text : <ins key={i}>{s.text}</ins>)) : typed.answer}
+      {items.length === 1 ? items[0] : items.map((x, i) => <span key={i} className="typed-blank-line"><span className="typed-label">{i + 1}</span><span>{x}</span></span>)}
     </span>
   );
+  const parts = result ? result.parts ?? [result] : null;
+  const shown = lines(parts && (result?.parts || answers.length === 1)
+    ? parts.map((p, k) => (!p.ok && !p.blank ? p.answerDiff.map((s, i) => (s.ok ? s.text : <ins key={i}>{s.text}</ins>)) : result?.parts ? answers[k] : typed.answer))
+    : answers);
   return (
     <div className="typed-face" data-testid="typed-face">
       {result && (
@@ -146,7 +156,7 @@ export function TypedAnswerFace({ typed, result, onEditBack }: { typed: TypedCar
       {result && !result.ok && !result.blank && (
         <div className="typed-row">
           <span className="typed-label">{T("你的输入")}</span>
-          <span className="typed-text mono">{result.inputDiff.map((s, i) => (s.ok ? s.text : <del key={i}>{s.text}</del>))}</span>
+          {lines((parts ?? []).map((p) => (p.blank ? T("未作答") : p.inputDiff.map((s, i) => (s.ok ? s.text : <del key={i}>{s.text}</del>)))))}
         </div>
       )}
       <div className="typed-row">

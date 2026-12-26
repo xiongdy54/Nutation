@@ -3414,7 +3414,11 @@ export const en: Record<string, string | { one: string; other: string }> = {
 
   // —— 输入题（v49.254 / D427）——
   "要求输入的内容": "Answer to type",
-  "要求输入的内容（逐字核对）": "Answer to type (checked verbatim)",
+  "要求输入的内容，或选中题面文字点「挖空」": "Answer to type, or select text above and click Cloze",
+  "输入挖空处：{text}": "Type the blanks: {text}",
+  "第 {i} / {n} 个空": "Blank {i} of {n}",
+  "{n} 个空不一致": "{n} blank(s) do not match",
+  "已创建 {n} 张输入题": "Created {n} type-in cards",
   "复习时要求逐字输入答案": "Type the answer verbatim during review",
   "复习时自己回想，不用输入": "Recall it yourself during review — no typing",
   "改为输入题": "Change to typed answer",
