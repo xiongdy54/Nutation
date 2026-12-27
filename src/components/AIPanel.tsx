@@ -14,7 +14,7 @@ import { isImeComposing } from "../lib/ime";
 import ReadMarkdown from "./editor/ReadMarkdown";
 import { GenUIPanelSurface } from "./genui/GenUIContext";
 import CardSuggestions from "./genui/CardSuggestions";
-import { normalizeAiFlowDirection, normalizeComponentFences, placeImages, placePersons, placeParseFirst, answerPersons, groundingText, type PersonItem, type ImageGrounding } from "../lib/genui/spec";
+import { FIXED_LAYOUT_MARK, normalizeAiFlowDirection, normalizeComponentFences, placeImages, placePersons, placeParseFirst, answerPersons, groundingText, type PersonItem, type ImageGrounding } from "../lib/genui/spec";
 import { parseFollowUps, type CardDraft, type CardGenMode, type FollowUpGroup, type OcclusionRegion } from "../lib/cards";
 import { isLikelySameText, parseSteMarkers, stripSteMarkers, type ExplainModePref } from "../lib/explainRouter";
 import Dropdown from "./Dropdown";
@@ -24,6 +24,7 @@ import { copyText } from "../lib/genui/clipboard";
 import { panelRunKey, type AskThreadItem } from "../lib/useSelectionActions";
 import { useT } from "../lib/i18n";
 import { aiGateway } from "../lib/ai";
+import { EXPLAIN_TYPES, type ExplainType } from "../lib/explainTypes";
 import { steWeakModel } from "../lib/steJson";
 
 /** D144 §4.3：解释板块「当前方式」四值（三解读方式复用 ExplainModePref 的会话内记忆 + 自由提问） */
@@ -64,6 +65,7 @@ export function ExplainModeBar({
           data-mode={m}
           aria-pressed={mode === m}
           onClick={() => onModeSelect(m)}
+          onPointerEnter={aiGateway.warm}
         >
           <ModeLabel label={label} />
         </button>
@@ -128,6 +130,20 @@ export function AIStatus({
   );
 }
 
+/** v49.279 / D452：回答末尾的「还在生成」——内容已经出来一部分时，说明后面还有什么 */
+export function AITail({ parts, startedAt, onStop }: { parts?: string[]; startedAt?: number; onStop?: () => void }) {
+  const now = useNow(true);
+  const T = useT();
+  return (
+    <div className="ai-status ai-tail" data-testid="ai-tail">
+      <span className="ai-tail-dots" aria-hidden="true"><i /><i /><i /></span>
+      <span role="status" aria-live="polite">{parts?.length ? T("还在生成：{parts}", { parts: parts.map((p) => T(p)).join(T("、")) }) : T("还在生成")}</span>
+      {startedAt && <span className="mono ai-status-time">{fmtElapsed(now - startedAt)}</span>}
+      {onStop && <button type="button" className="btn btn-outline btn-sm ai-status-stop" onClick={onStop}>{T("停止")}</button>}
+    </div>
+  );
+}
+
 /** v49.163 / D333：AI 输出的「所见文本」——等同手动框选复制：克隆渲染结果，剔除组件工具条/按钮，
     KaTeX 公式只留 TeX 源（去掉 HTML 渲染层，免得公式文字重复），离屏挂载后取 innerText（保留段落换行）。 */
 export function answerPlainText(el: HTMLElement | null, fallback: string): string {
@@ -157,7 +173,8 @@ export function AnswerBlock({ answer, ground, groundSource, imageCandidates, sho
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const ste = answer.startsWith("<!--ste:");
-  const base = placeImages(placePersons(normalizeAiFlowDirection(normalizeComponentFences(stripSteMarkers(answer))), { groundSource, shown: shownPersons, keepPlace: ste }));
+  const fixed = answer.startsWith(FIXED_LAYOUT_MARK);
+  const base = placeImages(placePersons(normalizeAiFlowDirection(normalizeComponentFences(stripSteMarkers(answer))), { groundSource, shown: shownPersons, keepPlace: ste || fixed }), { keepPlace: fixed });
   // v49.261 / D434：出现「语句拆解」时把它移到回答最前面（朗读台在回答区之外，组件紧接朗读台之下）
   const rendered = base.includes('"type":"parse"')
     ? placeParseFirst(base, groundSource === undefined ? groundingText(...ground) : undefined, groundSource === undefined ? undefined : groundingText(groundSource))
@@ -218,6 +235,7 @@ export function ExplainThread({ items, main, onMake }: { items: AskThreadItem[];
                   </button>
                 }
               />
+              {it.running && <AITail parts={it.pendingParts} startedAt={it.startedAt} />}
             </div>
           )}
         </div>
@@ -302,8 +320,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, {
 
 type KpGroup = { kpTitle: string; items: string[] };
 
-/** AI 制卡页「知识点与后续可补」：勾选 · 条目（✎ 可编辑）· 解释（完成后可展开/收起）；
-    制卡只有两条路径——勾选后底部批量条，或展开解释里的「制卡」（行内不再有重复的制卡钮）。 */
+/** AI 制卡页「知识点与后续可补」：条目（✎ 可编辑）· 解释（完成后可展开/收起）· 制卡（逐条补充）；
+    版式复用生成式 UI「语句拆解」组件（发丝线分隔的条目与浅底细讲面板），不再提供多选批量制卡。 */
 function FollowUpList({
   panel,
   groups,
@@ -323,24 +341,13 @@ function FollowUpList({
   onFollowUpCards: (item: string, kpTitle: string, hint?: string) => void | Promise<void>;
 }) {
   const T = useT();
-  const [checked, setChecked] = useState<Set<string>>(new Set());
   const [edited, setEdited] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [open, setOpen] = useState<Set<string>>(new Set());
-  const [making, setMaking] = useState(false);
   const textOf = (item: string) => edited[item] ?? item;
   const expOf = (item: string) =>
     (panel.explorations ?? []).filter((e) => (e.srcKey ?? e.item) === item && e.item === textOf(item)).pop();
-  const all = groups.flatMap((g) => g.items.map((item) => ({ item, kpTitle: g.kpTitle })));
-  const picked = all.filter((x) => checked.has(x.item));
-  const toggle = (item: string) =>
-    setChecked((s) => {
-      const n = new Set(s);
-      if (n.has(item)) n.delete(item);
-      else n.add(item);
-      return n;
-    });
   const startEdit = (item: string) => {
     setEditing(item);
     setDraft(textOf(item));
@@ -350,156 +357,130 @@ function FollowUpList({
     setEditing(null);
     if (v && v !== textOf(item)) setEdited((m) => ({ ...m, [item]: v }));
   };
-  const makeAll = async () => {
-    setMaking(true);
-    try {
-      for (const x of picked) {
-        const exp = expOf(x.item);
-        await onFollowUpCards(textOf(x.item), x.kpTitle, exp?.answer);
-      }
-      setChecked(new Set());
-    } finally {
-      setMaking(false);
-    }
-  };
   return (
-    <div className="ai-kps" data-testid="ai-kps">
-      <div className="ai-kps-head">
-        <span className="ai-kps-title">{T("知识点与后续可补")}</span>
-        <button
-          type="button"
-          className="ai-link"
-          onClick={() => setChecked(picked.length === all.length ? new Set() : new Set(all.map((x) => x.item)))}
-        >
-          {picked.length === all.length ? T("取消全选") : T("全选")}
-        </button>
+    <figure className="nui nui--kps ai-kps" data-testid="ai-kps">
+      <figcaption className="nui-head">
+        <span className="nui-title">{T("知识点与后续可补")}</span>
+      </figcaption>
+      <div className="nui-body">
+        {groups.map((g, gi) => (
+          <section key={gi} className="nui-parse-group ai-kp">
+            <div className="ai-kp-title">{g.kpTitle}</div>
+            <ul className="nui-parse-list">
+              {g.items.map((item) => {
+                const text = textOf(item);
+                const exp = expOf(item);
+                const busy = (panel.followUpBusy ?? []).includes(text);
+                const err = panel.followUpErrors?.[text];
+                const isOpen = open.has(item);
+                const explainBtn = exp?.running ? (
+                  <button type="button" className="nui-tool ai-kp-explain" disabled>
+                    {T("解释中")}
+                  </button>
+                ) : exp?.answer ? (
+                  <button
+                    type="button"
+                    className="nui-tool ai-kp-explain"
+                    aria-expanded={isOpen}
+                    onClick={() =>
+                      setOpen((s) => {
+                        const n = new Set(s);
+                        if (n.has(item)) n.delete(item);
+                        else n.add(item);
+                        return n;
+                      })
+                    }
+                  >
+                    {isOpen ? T("收起") : T("展开")}
+                    <IconChevronDown size={11} className={isOpen ? "is-flip" : undefined} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="nui-tool ai-kp-explain"
+                    disabled={panel.running}
+                    onClick={() => {
+                      onExploration(text, g.kpTitle, item);
+                      setOpen((s) => new Set(s).add(item));
+                    }}
+                  >
+                    {exp?.error ? T("重试") : T("解释")}
+                  </button>
+                );
+                return (
+                  <li key={item} className="nui-parse-item ai-kp-item" data-testid="ai-kp-item">
+                    <div className="nui-parse-head ai-kp-row">
+                      {editing === item ? (
+                        <>
+                          <input
+                            className="ai-kp-edit"
+                            value={draft}
+                            autoFocus
+                            aria-label={T("编辑条目")}
+                            onChange={(e) => setDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (isImeComposing(e)) return; // 组字中的 Enter/Esc 属于输入法（确认/取消候选词），不提交/不关编辑框
+                              if (e.key === "Enter") commitEdit(item);
+                              else if (e.key === "Escape") {
+                                e.stopPropagation();
+                                setEditing(null);
+                              }
+                            }}
+                          />
+                          <button type="button" className="ai-icon" title={T("确定")} onClick={() => commitEdit(item)}>
+                            <IconCheck size={13} />
+                          </button>
+                          <button type="button" className="ai-icon" title={T("取消")} onClick={() => setEditing(null)}>
+                            <IconClose size={13} />
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <div className="nui-parse-title">
+                            <span className="ai-kp-text">{text}</span>
+                          </div>
+                          <span className="nui-parse-acts ai-kp-acts">
+                            <button type="button" className="ai-icon ai-kp-pencil reveal-on-hover" title={T("编辑条目（改成你想了解的内容再点解释）")} onClick={() => startEdit(item)}>
+                              <IconPencil size={13} />
+                            </button>
+                            {explainBtn}
+                            <button
+                              type="button"
+                              className="nui-tool nui-tool-primary ai-kp-make"
+                              disabled={busy || panel.running || !!exp?.running}
+                              onClick={() => void onFollowUpCards(text, g.kpTitle, exp?.answer)}
+                            >
+                              {T("制卡")}
+                            </button>
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    {exp?.running && <div className="ai-kp-note mono">{T("AI 正在回答…")}</div>}
+                    {exp?.error && <div className="ai-error">{exp.error}</div>}
+                    {err && <div className="lint lint-error">{err}</div>}
+                    {busy && <div className="ai-kp-note mono">{T("补充制卡中…")}</div>}
+                    {isOpen && exp?.answer && (
+                      <div className="nui-parse-detail ai-kp-exp">
+                        <div className="nui-parse-module ai-kp-answer">
+                          <AnswerBlock
+                            answer={exp.answer}
+                            ground={[panel.text, item, exp.question, exp.answer]}
+                            groundSource={panel.text}
+                            imageCandidates={exp.imageCandidates}
+                            done={!exp.running}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ))}
       </div>
-      {groups.map((g, gi) => (
-        <div key={gi} className="ai-kp">
-          <div className="ai-kp-title">{g.kpTitle}</div>
-          {g.items.map((item) => {
-            const text = textOf(item);
-            const exp = expOf(item);
-            const busy = (panel.followUpBusy ?? []).includes(text);
-            const err = panel.followUpErrors?.[text];
-            const isOpen = open.has(item);
-            const explainBtn = exp?.running ? (
-              <button type="button" className="ai-kp-explain is-busy" disabled>
-                {T("解释中")}
-              </button>
-            ) : exp?.answer ? (
-              <button
-                type="button"
-                className="ai-kp-explain is-done"
-                aria-expanded={isOpen}
-                onClick={() =>
-                  setOpen((s) => {
-                    const n = new Set(s);
-                    if (n.has(item)) n.delete(item);
-                    else n.add(item);
-                    return n;
-                  })
-                }
-              >
-                {isOpen ? T("收起") : T("展开")}
-                <IconChevronDown size={11} className={isOpen ? "is-flip" : undefined} />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="ai-kp-explain"
-                disabled={panel.running}
-                onClick={() => {
-                  onExploration(text, g.kpTitle, item);
-                  setOpen((s) => new Set(s).add(item));
-                }}
-              >
-                {exp?.error ? T("重试") : T("解释")}
-              </button>
-            );
-            return (
-              <div key={item} className="ai-kp-item" data-testid="ai-kp-item">
-                <div className="ai-kp-row">
-                  <input
-                    type="checkbox"
-                    className="ai-kp-check"
-                    checked={checked.has(item)}
-                    aria-label={T("选择：{text}", { text })}
-                    onChange={() => toggle(item)}
-                  />
-                  {editing === item ? (
-                    <>
-                      <input
-                        className="ai-kp-edit"
-                        value={draft}
-                        autoFocus
-                        aria-label={T("编辑条目")}
-                        onChange={(e) => setDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (isImeComposing(e)) return; // 组字中的 Enter/Esc 属于输入法（确认/取消候选词），不提交/不关编辑框
-                          if (e.key === "Enter") commitEdit(item);
-                          else if (e.key === "Escape") {
-                            e.stopPropagation();
-                            setEditing(null);
-                          }
-                        }}
-                      />
-                      <button type="button" className="ai-icon" title={T("确定")} onClick={() => commitEdit(item)}>
-                        <IconCheck size={13} />
-                      </button>
-                      <button type="button" className="ai-icon" title={T("取消")} onClick={() => setEditing(null)}>
-                        <IconClose size={13} />
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <span className="ai-kp-text">{text}</span>
-                      <button type="button" className="ai-icon ai-kp-pencil reveal-on-hover" title={T("编辑条目（改成你想了解的内容再点解释）")} onClick={() => startEdit(item)}>
-                        <IconPencil size={13} />
-                      </button>
-                      {explainBtn}
-                    </>
-                  )}
-                </div>
-                {exp?.running && <div className="ai-kp-note mono">{T("AI 正在回答…")}</div>}
-                {exp?.error && <div className="ai-error">{exp.error}</div>}
-                {err && <div className="lint lint-error">{err}</div>}
-                {busy && <div className="ai-kp-note mono">{T("补充制卡中…")}</div>}
-                {isOpen && exp?.answer && (
-                  <div className="ai-kp-exp">
-                    <AnswerBlock
-                      answer={exp.answer}
-                      ground={[panel.text, item, exp.question, exp.answer]}
-                      groundSource={panel.text}
-                      imageCandidates={exp.imageCandidates}
-                      done={!exp.running}
-                      action={
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          disabled={busy || panel.running}
-                          onClick={() => void onFollowUpCards(text, g.kpTitle, exp.answer)}
-                        >
-                          {T("制卡")}
-                        </button>
-                      }
-                    />
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      ))}
-      {picked.length > 0 && (
-        <div className="ai-kps-bar" data-testid="ai-kps-bar">
-          <span>{T("已选 {n} 项", { n: picked.length })}</span>
-          <button type="button" className="btn btn-primary btn-sm" disabled={making || panel.running} onClick={() => void makeAll()}>
-            {making ? T("制卡中…") : T("制卡 ({n})", { n: picked.length })}
-          </button>
-        </div>
-      )}
-    </div>
+    </figure>
   );
 }
 
@@ -519,6 +500,7 @@ export default function AIPanel({
   onAsk,
   explainMode = "auto",
   onExplainModeChange,
+  onExplainTypeChange,
   /** v48.74（D118 §3④）：生成中「停止」——经宿主 stopAIRun() 走 ai:abort 取消当前请求 */
   onStop,
   elapsedTick = 0
@@ -527,6 +509,8 @@ export default function AIPanel({
     kind: "explain" | "cards" | "occlusion";
     text: string;
     answer?: string;
+    explainType?: { type: ExplainType; auto: boolean; judging?: boolean; composed?: boolean };
+    pendingParts?: string[];
     drafts?: CardDraft[];
     accepted?: Set<number>;
     blockReasons?: string[];
@@ -582,6 +566,8 @@ export default function AIPanel({
   explainMode?: ExplainModePref;
   /** v48.51（D91 §5.3）：切换即重跑（重发请求在宿主 changeExplainMode） */
   onExplainModeChange?: (m: ExplainModePref) => void;
+  /** D452：用户改内容类型 → 按新类型重做 */
+  onExplainTypeChange?: (t: ExplainType | "auto") => void;
   /** v48.74（D118 §3④）：生成中「停止」（缺省不渲染按钮——宿主未接取消通道时） */
   onStop?: () => void;
   elapsedTick?: number;
@@ -650,6 +636,20 @@ export default function AIPanel({
         {panel.searching && <div className="ai-streaming mono">{T("正在联网检索事件背景…")}</div>}
         {panel.error && <div className="ai-error">{panel.error}</div>}
 
+        {/* v49.279 / D452：内容类型决定用哪些组件、怎么排；判断不对可直接改（composed＝D453 编排，设置里开启，D454） */}
+        {panel.kind === "explain" && panel.explainType && onExplainTypeChange && (
+          <div className="ai-route-row" data-testid="explain-type-row">
+            <span className="ai-route-label">{T("内容类型")}</span>
+            <Dropdown
+              align="left"
+              title={T("内容类型")}
+              value={panel.explainType.auto ? "auto" : panel.explainType.type}
+              options={[{ value: "auto", label: T("自动识别") }, ...Object.entries(EXPLAIN_TYPES).map(([value, d]) => ({ value, label: T(d.label) }))]}
+              onChange={(v) => onExplainTypeChange(v as ExplainType | "auto")}
+            />
+            {panel.explainType.auto && <span className="ai-route-meta">{panel.explainType.judging ? T("正在判断…") : panel.explainType.composed ? T("已按内容安排") : T("识别为{label}", { label: T(EXPLAIN_TYPES[panel.explainType.type].label) })}</span>}
+          </div>
+        )}
         {panel.kind === "explain" && panel.running && !panel.answer && (
           <AIStatus startedAt={panel.startedAt} thinking={panel.thinking} onStop={onStop} />
         )}
@@ -669,6 +669,7 @@ export default function AIPanel({
                 </button>
               }
             />
+            {panel.running && <AITail parts={panel.pendingParts} startedAt={panel.startedAt} onStop={onStop} />}
             {weakModel && isSteAnswer && !panel.running && (
               <div className="ai-suggest" data-testid="ste-weak-model">
                 <span>{T("当前模型较小，简明解释可能达不到规范要求；建议在设置中换用更强的模型。")}</span>
@@ -684,13 +685,13 @@ export default function AIPanel({
               </div>
             )}
             {/* v49.163 / D333：追问快捷钮（outline 轻量选项；「就此制卡」已移入上方动作条） */}
-            <div className="ai-actions ai-followups">
+            {!panel.running && <div className="ai-actions ai-followups" onPointerEnter={aiGateway.warm}>
               {([["通俗解释", "通俗解释"], ["严格定义", "严格定义"], ["举个例子", "举个例子"], ["为什么", "为什么会这样"]] as const).map(([label, q]) => (
                 <button key={label} className="btn btn-outline btn-sm" onClick={() => (onAsk ? onAsk(q) : onExplain(q))}>
                   {T(label)}
                 </button>
               ))}
-            </div>
+            </div>}
           </>
         )}
 
@@ -732,7 +733,7 @@ export default function AIPanel({
           </div>
         )}
 
-        {/* D123：知识点与后续可补（勾选 · 可编辑条目 · 解释；解释内容行内展开，已并入原「询问 AI 相关内容」区） */}
+        {/* D123：知识点与后续可补（可编辑条目 · 解释 · 逐条制卡；解释内容行内展开，已并入原「询问 AI 相关内容」区；D448 取消多选批量条并复用语句拆解版式） */}
         {panel.kind === "cards" && followUpGroups.length > 0 && (
           <FollowUpList
             panel={panel}

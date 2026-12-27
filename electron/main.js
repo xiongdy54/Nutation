@@ -228,7 +228,7 @@ const {
   listPromptTemplates,
   findSimilarCards
 } = require("./db");
-const { getAIConfig, setAIConfig, chatStream, testConnection, listModels, detectLocalRuntime } = require("./ai");
+const { getAIConfig, setAIConfig, chatStream, testConnection, listModels, detectLocalRuntime, warmUp } = require("./ai");
 // v48.22（D58 / E1）：AI 重排的本地裁决与指纹（与 db 侧同一份实现）
 const { rankWithAI, rerankFingerprint } = require("./aiNextExtract");
 const dbModule = require("./db");
@@ -387,6 +387,8 @@ ipcMain.handle("settings:set", (_e, scope, key, value) => {
   if (scope === "app" && key === "tagsEnabled") value = value !== false;
   // v49.132 / D299：追问中自动识别制卡意图（默认开，仅严格 false 为关；与 src/lib/genuiSettings.ts 读侧同规）
   if (scope === "app" && key === "genuiAutoCards") value = value !== false;
+  // v49.281 / D454：由 AI 安排解释内容（默认关，仅严格 true 为开；读侧同规）
+  if (scope === "app" && key === "explainOutline") value = value === true;
   if (scope === "app" && (key === "genuiImages" || key === "genuiImageSearch")) value = value !== false;
   if (scope === "app" && key === "genuiImageRelay") value = require("./genuiImageSources").normalizeImageRelay(value);
   if (scope === "app" && key === "cardFaceExtras") {
@@ -1405,16 +1407,18 @@ ipcMain.handle("ai:websearch", async (_e, query) => {
 // 每请求 AbortController 入注册表传入 chatStream（abortSignal 形参既有，传输层零改动）；
 // ai:abort 按 requestId 取消（停止按钮/新一轮运行取消旧流）；结算（resolve/reject）即移除。
 const aiChatAborts = new Map();
-ipcMain.on("ai:chat", (e, requestId, messages, temperature) => {
+// D450：opts＝{ feature, escalate }，只影响思考强度的选择（ai.js resolveThinking）
+ipcMain.on("ai:chat", (e, requestId, messages, temperature, opts) => {
   const send = (m) => {
     if (!e.sender.isDestroyed()) e.sender.send("ai:stream", requestId, m);
   };
   const controller = new AbortController();
   aiChatAborts.set(requestId, controller);
   try {
-    chatStream({ messages, temperature, abortSignal: controller.signal }, send)
+    const feature = opts && typeof opts.feature === "string" ? opts.feature : undefined;
+    chatStream({ messages, temperature, abortSignal: controller.signal, feature, escalate: Boolean(opts && opts.escalate) }, send)
       .catch((err) => {
-        send({ error: err instanceof Error ? err.message : String(err) });
+        send({ error: err instanceof Error ? err.message : String(err), code: typeof err?.code === "string" ? err.code : undefined });
       })
       .finally(() => aiChatAborts.delete(requestId));
   } catch (err) {
@@ -1423,6 +1427,8 @@ ipcMain.on("ai:chat", (e, requestId, messages, temperature) => {
     send({ error: err instanceof Error ? err.message : String(err), code: err?.code });
   }
 });
+// D451：鼠标移到「AI 解释 / 制卡」上时先建立连接（只握手，不发任何请求内容）
+ipcMain.on("ai:warm", () => void warmUp());
 ipcMain.on("ai:abort", (_e, requestId) => {
   const controller = aiChatAborts.get(requestId);
   if (!controller) return;

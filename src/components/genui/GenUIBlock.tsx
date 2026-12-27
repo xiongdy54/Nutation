@@ -4,7 +4,7 @@
 import { lazy, Suspense, useMemo, useRef, useState, type ReactNode } from "react";
 import katex from "katex";
 import { useT } from "../../lib/i18n";
-import { blockToMarkdown, groundBlock, parseImageGallery, parseUIBlock, type ImageBlock, type UIBlock, type UIKind } from "../../lib/genui/spec";
+import { blockToMarkdown, groundBlock, parseImageGallery, parseUIBlock, UI_KIND_LABEL, type ImageBlock, type UIBlock } from "../../lib/genui/spec";
 import { copyBlock, copyText } from "../../lib/genui/clipboard";
 import { useGenUIActions } from "./GenUIContext";
 import {
@@ -31,27 +31,10 @@ import "./genui.css";
 const ParseView = lazy(() => import("./ParseView"));
 /** v49.251 / D424：人物名牌，同样按需加载 */
 const PersonView = lazy(() => import("./PersonView"));
+/** v49.279 / D452：词条、搭配与辨析、原文注释、论证结构 */
+const WordView = lazy(() => import("./WordViews"));
 
-/** 组件类型的展示名（头行小标签；中文为键，四语经 T） */
-const KIND_LABEL: Record<UIKind, string> = {
-  formula: "公式",
-  compare: "对比",
-  chart: "图表",
-  steps: "步骤",
-  timeline: "时间线",
-  tree: "层级",
-  quiz: "自测",
-  speech: "朗读",
-  glossary: "术语",
-  analogy: "类比",
-  scale: "量级",
-  examples: "例子",
-  breakdown: "句子拆解",
-  parse: "语句拆解",
-  html: "交互演示",
-  person: "人物",
-  image: "配图"
-};
+const KIND_LABEL = UI_KIND_LABEL;
 
 function renderFormulaHtml(b: UIBlock): string | undefined {
   if (b.type !== "formula") return undefined;
@@ -88,6 +71,11 @@ function BlockView({ block }: { block: Exclude<UIBlock, { type: "image" | "parse
       return <ExamplesView block={block} />;
     case "breakdown":
       return <BreakdownView block={block} />;
+    case "lexeme":
+    case "usage":
+    case "classical":
+    case "argument":
+      return <Suspense fallback={null}><WordView block={block} /></Suspense>;
     case "html":
       return <HtmlSandboxView block={block} />;
     case "speech":
@@ -108,6 +96,17 @@ export default function GenUIBlock({ source }: { source: string }) {
     const blocks = gallery.map((b) => groundBlock(b, actions.ground, actions)).filter((b): b is ImageBlock => b?.type === "image");
     if (!blocks.length) return null;
     return blocks.length === 1 ? <ImageView block={blocks[0]} label={T(KIND_LABEL.image)} /> : <ImageGalleryView blocks={blocks} label={T(KIND_LABEL.image)} />;
+  }
+  // D451 / D452：编排器为正在生成的组件占位（名称 + 细线骨架；进度由回答末尾那一行播报）
+  const waiting = /^\s*\{"type":"pending","kind":"([a-z]+)"\}\s*$/.exec(source)?.[1];
+  if (waiting) {
+    if (!full) return null;
+    return (
+      <div className="nui nui-wait" data-nui-pending={waiting} aria-hidden="true">
+        <div className="nui-head"><span className="nui-kind mono">{T(KIND_LABEL[waiting as keyof typeof KIND_LABEL] ?? "图示")}</span></div>
+        <div className="nui-wait-lines"><i /><i /><i /></div>
+      </div>
+    );
   }
   if (!parsed.ok) {
     // 名牌还没写完第一个人：先留出位置，不露源码

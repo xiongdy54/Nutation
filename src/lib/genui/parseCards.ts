@@ -8,7 +8,7 @@ import { cueOf } from "../vocabFace";
 import { t } from "../i18n";
 import { buildAudioMarkdown } from "../media/audioToken";
 import { checkedItemHref, checkedSpeech, type CheckedItem } from "./parseVerify";
-import { locatePart, parseLangTag, type ParseBlock, type ParseItem } from "./spec";
+import { locatePart, parseLangTag, type ParseBlock, type ParseItem, type TextRange } from "./spec";
 import { contrastable, type ParseDetail } from "./parseDetail";
 
 const formOf = (i: ParseItem) => i.form ?? i.text;
@@ -22,9 +22,9 @@ export function lookupForms(block: ParseBlock, items: ParseItem[]): string[] {
 }
 
 /** 原句挖空：不连续结构各段同为 c1（一起回忆）。挖空后没有剩余文字可作线索 → null */
-export function clozeSentence(sentence: string, text: string): string | null {
+export function clozeSentence(sentence: string, text: string, placed?: TextRange[]): string | null {
   const clean = sentence.replace(/[{}]/g, " ");
-  const ranges = locatePart(clean, text);
+  const ranges = placed ?? locatePart(clean, text); // 上一行逐字替换，长度不变，位置仍有效
   if (!ranges) return null;
   let out = "";
   let rest = "";
@@ -83,7 +83,7 @@ function wordDrafts(block: ParseBlock, item: CheckedItem, lang: string, opts: { 
     capabilities: ["definition"]
   };
   const drafts = buildVocabCardDrafts(entry, { selectedText: item.text, normalizedWord: entry.normalizedWord, sentence: block.sentence }, { sourceTitle: opts.sourceTitle });
-  const cloze = clozeSentence(block.sentence, item.text);
+  const cloze = clozeSentence(block.sentence, item.text, item.at);
   const input = cloze ? clozeToInput(cloze) : null;
   return drafts
     .filter((d) => (d.cardType !== "cloze" || cloze) && (!d.answerSpec?.inline || input))
@@ -135,7 +135,7 @@ function usageDrafts(block: ParseBlock, item: CheckedItem, lang: string, sourceT
       cloze: null
     }
   ];
-  const cloze = clozeSentence(block.sentence, item.text);
+  const cloze = clozeSentence(block.sentence, item.text, item.at);
   if (cloze) out.push({ ...base, cardType: "cloze", contextPrefix: cueOf(name, "cloze"), front: `${cloze}\n\n（提示：${item.meaning}）`, back: head, cloze });
   // D427：搭配写法唯一，可以逐字输入；句型含变项，不出输入题
   if (!pattern) out.push({ ...base, cardType: "typed", contextPrefix: cueOf(name, "form", side), front: item.meaning, back: wrapAnswer(form, [item.reading, audio].filter(Boolean).join(" ")), answerSpec: spellingSpec(lang), cloze: null });

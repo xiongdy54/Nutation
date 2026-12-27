@@ -24,8 +24,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gates import ALIAS_TYPES, CLASSIFIED_LANGS, agg_type, name_weight
 
 GATEWAY = "http://127.0.0.1:3425/v1/messages"
-# 2026-11-19：auto/ 路线被上游风控拦截、trae 路线额度用尽后，评估 MiniMax-M3.1-Flash 可接替（M3 会编造属名、前置判定过保守，不用）
-MODEL = os.environ.get("ATLAS_MODEL", "trae-cn/deepseek-v4.1-flash-max")
+# 2026-11-19：auto/ 路线被上游风控拦截后，评估 MiniMax-M3.1-Flash 可接替（M3 会编造属名、前置判定过保守，不用）
+MODEL = os.environ.get("ATLAS_MODEL", "deepseek-v4.1-flash-max")
 LAB_BATCH = int(os.environ.get("ATLAS_LAB_BATCH", "20"))    # 思考型模型（M3.1-Flash）用 10，否则推理吃掉回复上限、整批丢失
 LAB_MAXTOK = int(os.environ.get("ATLAS_LAB_MAXTOK", "4000"))  # M3.1-Flash 用 8000
 THREADS = int(os.environ.get("ATLAS_THREADS", "16"))  # 长跑时调低以免触发上游风控

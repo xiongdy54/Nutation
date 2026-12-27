@@ -7,7 +7,7 @@
 // 环境变量：
 //   KG_EVAL_API       anthropic（默认，Messages 格式）| openai（/chat/completions）
 //   KG_EVAL_BASE_URL  默认 http://127.0.0.1:3425（本机网关）；openai 形如 https://host/v1
-//   KG_EVAL_MODEL     模型名（默认 trae-cn/deepseek-v4.1-flash-max）
+//   KG_EVAL_MODEL     模型名（默认 deepseek-v4.1-flash-max）
 //   KG_EVAL_KEY       API Key（网关可留空）
 // 闸门：① 静默接受区（本地裁决 auto 且采用 same）精确率 ≥ 0.95；② split + narrower 召回率 ≥ 0.8。未达标退出码 1。
 import fs from "node:fs";
@@ -58,7 +58,7 @@ function userOf(c) {
 async function callModel(system, user) {
   const api = process.env.KG_EVAL_API || "anthropic";
   const base = (process.env.KG_EVAL_BASE_URL || "http://127.0.0.1:3425").replace(/\/$/, "");
-  const model = process.env.KG_EVAL_MODEL || "trae-cn/deepseek-v4.1-flash-max";
+  const model = process.env.KG_EVAL_MODEL || "deepseek-v4.1-flash-max";
   const key = process.env.KG_EVAL_KEY || "dummy";
   for (let attempt = 0; attempt < 4; attempt++) {
     try {

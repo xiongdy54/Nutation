@@ -30,3 +30,28 @@ export function useGenuiAutoCards(): [boolean, (v: boolean) => void] {
   };
   return [on, set];
 }
+
+// v49.281 / D454：由 AI 安排解释内容（D453 编排）。默认关，仅严格 true 为开。
+export async function readExplainOutline(): Promise<boolean> {
+  try {
+    return (await settingsStore.get<unknown>("app", "explainOutline", false)) === true;
+  } catch {
+    return false;
+  }
+}
+
+export function useExplainOutline(): [boolean, (v: boolean) => void] {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void readExplainOutline().then((v) => alive && setOn(v));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const set = (v: boolean) => {
+    setOn(v);
+    void settingsStore.set("app", "explainOutline", v);
+  };
+  return [on, set];
+}

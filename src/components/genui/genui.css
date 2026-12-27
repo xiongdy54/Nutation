@@ -678,6 +678,28 @@ body.motion-off .nui-studio-regen-badge.is-busy svg { animation: none; }
 .nui-parse-seg:hover,
 .nui-parse-seg.is-active { color: var(--accent); border-bottom-color: var(--accent); }
 .nui-parse-seg:focus-visible { outline: var(--bw-hairline) solid var(--accent); outline-offset: 2px; }
+/* 点选原句（v49.282 / D455）：每个词可点，平时无标记，悬停淡底；选中与朗读台同一样式。
+   内边距由等量负外边距抵消，不改变原文排版 */
+.nui-parse-sentence.is-pickable { user-select: none; -webkit-user-select: none; }
+.nui-parse-unit { padding-block: 3px; border-radius: var(--radius-control); cursor: pointer; transition: background-color var(--dur-hover) var(--ease-theme); }
+.nui-parse-unit:hover { background: var(--accent-soft); }
+.nui-parse-unit:focus-visible { outline: var(--bw-hairline) solid var(--accent); outline-offset: 1px; }
+.nui-parse-unit[aria-disabled] { cursor: default; }
+.nui-parse-gap { padding-block: 3px; }
+.nui-parse-unit.is-picked,
+.nui-parse-gap.is-picked { background: var(--accent-soft); border-radius: 0; box-shadow: inset 0 -2px 0 var(--accent); }
+.is-picked .nui-parse-seg { border-bottom-color: transparent; }
+.nui-parse-pickbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); min-height: 32px; padding-block: var(--sp-1); font-size: var(--fs-secondary); }
+/* 只在上下裁切：操作钮按组件统一的负边距右对齐，不能被横向裁掉 */
+.nui-parse-pickclip > .collapse-inner { overflow: visible; overflow-y: clip; }
+.nui-parse-pickbar .audio-chip { flex: none; margin: 0; }
+.nui-parse-picktext { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-2); min-width: 0; font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
+.nui-parse-picktext .nui-parse-meta { font-weight: 400; }
+.nui-parse-pickmsg { min-width: 0; font-size: var(--fs-meta); color: var(--text-helper); }
+.nui-parse-pickmsg:empty { display: none; }
+.nui-parse-pickerr { min-width: 0; color: var(--error); overflow-wrap: anywhere; }
+.nui-parse-pickacts { display: inline-flex; flex: none; margin-inline: auto calc(-1 * var(--sp-2)); }
+.nui-parse-added { flex: none; font-size: var(--fs-meta); color: var(--accent); }
 .nui .nui-parse-gloss { margin: var(--sp-1) 0 0; font-size: var(--fs-secondary); line-height: var(--lh-prose); color: var(--text-secondary); }
 .nui-parse-group { margin-top: var(--sp-4); }
 .nui-parse-label { font-size: var(--fs-meta); color: var(--text-helper); }
@@ -690,6 +712,18 @@ body.motion-off .nui-studio-regen-badge.is-busy svg { animation: none; }
   line-height: var(--lh-prose);
 }
 .nui .nui-parse-item:last-child { padding-bottom: 0; }
+/* 定位高亮：铺在条目下层的浅底，左右略宽于文字；停留后淡出 */
+.nui .nui-parse-item { position: relative; isolation: isolate; }
+.nui-parse-beacon { position: absolute; z-index: -1; inset: 0 calc(-1 * var(--sp-2)); border-radius: var(--radius); background: color-mix(in srgb, var(--accent) 16%, transparent); pointer-events: none; }
+.nui-parse-item:last-child > .nui-parse-beacon { bottom: calc(-1 * var(--sp-2)); }
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.motion-off) .nui-parse-beacon { animation: nui-parse-locate calc(var(--dur-chart) * 6) var(--ease-theme) both; }
+}
+@keyframes nui-parse-locate {
+  0% { opacity: 0; }
+  12%, 50% { opacity: 1; }
+  100% { opacity: 0; }
+}
 /* 首行三栏：发音 / 词形与读音 / 动作。读音再长也只在中栏内折行，释义始终紧贴其下 */
 .nui-parse-head { display: flex; align-items: flex-start; gap: var(--sp-2); }
 .nui-parse-head .audio-chip { flex: none; margin: 0; }
@@ -738,6 +772,55 @@ body.motion-off .nui-studio-regen-badge.is-busy svg { animation: none; }
 .nui-parse-detail-acts { display: flex; justify-content: flex-end; gap: var(--sp-1); margin-inline-end: calc(-1 * var(--sp-2)); }
 .nui-parse-error { margin-top: var(--sp-2); font-size: var(--fs-secondary); color: var(--error); }
 .nui-tool:disabled { opacity: 0.5; cursor: default; }
+
+/* ---------- 知识点与后续可补（v49.275 / D448） ----------
+   AI 制卡页的条目清单：复用语句拆解的 .nui 卡片、发丝线条目、行内动作钮与浅底细讲面板；
+   取消多选与底部批量条，每条目行内直接「解释」+「制卡」。 */
+.nui--kps { margin: var(--sp-3) 0; }
+.nui--kps .nui-body { padding-top: 0; }
+.nui--kps .nui-parse-group:first-child { margin-top: 0; }
+.ai-kp-title {
+  margin: 0 calc(-1 * var(--sp-3)) 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: var(--bw-hairline) solid var(--border-subtle);
+  background: var(--surface-card-fill);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+.nui--kps .nui-parse-item:first-child { border-top: 0; }
+.ai-kp-text { min-width: 0; color: var(--text-primary); overflow-wrap: anywhere; }
+.ai-kp-acts { align-items: center; }
+.ai-kp-explain { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.nui--kps .nui-tool[aria-expanded="true"] { color: var(--accent); }
+.ai-kp-edit {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 var(--sp-2);
+  border: var(--bw-hairline) solid var(--accent);
+  border-radius: var(--radius-input);
+  background: var(--surface-input);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--fs-secondary);
+}
+.ai-kp-edit:focus { outline: none; }
+.ai-kp-row > .ai-icon { margin-top: 2px; }
+.ai-kp-note { margin: 2px 0 0; font-size: var(--fs-meta); color: var(--text-helper); }
+.ai-kp-item > .ai-error,
+.ai-kp-item > .lint { margin-top: var(--sp-1); }
+.ai-kp-answer { color: var(--text-primary); }
+.nui .nui-parse-module.ai-kp-answer p { margin: 0 0 var(--sp-2); }
+.nui .nui-parse-module.ai-kp-answer p:last-child { margin-bottom: 0; }
+.nui .nui-parse-module.ai-kp-answer h5 {
+  margin: var(--sp-3) 0 var(--sp-1);
+  font-size: var(--fs-body);
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+.ai-kp-answer .ai-answer { font-size: var(--fs-secondary); }
 
 /* 回答区选区浮条：发音与读音行（决策 13） */
 .sel-speech { display: flex; align-items: center; gap: var(--sp-2); max-width: 320px; padding: var(--sp-2) var(--sp-2) var(--sp-1); }
@@ -792,3 +875,41 @@ button.nui-pn-portrait:focus-visible { outline: var(--bw-hairline) solid var(--a
   .nui-pn-portrait { transition: width var(--dur-panel) var(--ease), height var(--dur-panel) var(--ease), margin-right var(--dur-panel) var(--ease); }
   .nui-pn-portrait img { transition: opacity var(--dur-panel) var(--ease-out-soft); }
 }
+
+/* ---------- v49.279 / D452：词条 / 搭配与辨析 / 原文注释 / 论证结构 ---------- */
+.nui-lex-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-1) var(--sp-2); }
+.nui-lex-head .audio-chip { align-self: center; margin: 0; }
+.nui-lex-word { font-size: calc(var(--fs-title-s) * 1.25); font-weight: 600; line-height: 1.3; color: var(--text-primary); overflow-wrap: anywhere; }
+.nui-lex-meta { font-size: var(--fs-secondary); font-weight: 400; color: var(--text-secondary); }
+.nui .nui-lex-senses { list-style: none; margin: var(--sp-2) 0 0; padding: 0; }
+.nui .nui-lex-senses > li { display: flex; gap: var(--sp-2); margin: 0; padding: var(--sp-1) 0; line-height: var(--lh-prose); color: var(--text-secondary); }
+.nui .nui-lex-senses > li.is-here { color: var(--text-primary); }
+.nui-lex-no { flex: none; min-width: 1.2em; font-size: var(--fs-meta); line-height: inherit; color: var(--text-helper); }
+.nui-lex-here { margin-inline-start: var(--sp-2); font-size: var(--fs-meta); color: var(--accent); white-space: nowrap; }
+.nui-lex-part { display: inline-block; margin-inline-end: var(--sp-3); }
+.nui .nui-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--sp-1) var(--sp-3); align-items: baseline; margin: var(--sp-3) 0 0; padding-top: var(--sp-2); border-top: var(--bw-hairline) solid var(--border-subtle); }
+.nui .nui-kv dt { margin: 0; font-size: var(--fs-meta); font-weight: 400; color: var(--text-helper); }
+.nui .nui-kv dd { margin: 0; min-width: 0; font-size: var(--fs-secondary); color: var(--text-secondary); }
+.nui-rows > section + section { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: var(--bw-hairline) solid var(--border-subtle); }
+.nui .nui-rows h5 { margin: 0 0 var(--sp-1); font-size: var(--fs-meta); font-weight: 400; color: var(--text-helper); }
+.nui .nui-rows p { margin: 0; }
+.nui .nui-rows ul { list-style: none; margin: 0; padding: 0; }
+.nui .nui-rows ul > li { margin: 0; padding: var(--sp-1) 0; line-height: var(--lh-prose); }
+.nui-rows-sub { font-size: var(--fs-secondary); color: var(--text-secondary); }
+.nui-rows .nui-ana-limit { margin-top: var(--sp-3); }
+.nui .nui-rows .nui-arg-claim { font-weight: 600; line-height: var(--lh-prose); }
+.nui-arg-ev { display: block; }
+.nui .nui-cl-text { margin: 0; font-size: var(--fs-title-s); line-height: 1.9; color: var(--text-primary); white-space: pre-line; }
+.nui-cl-mark { text-decoration: underline dotted; text-decoration-color: var(--accent); text-underline-offset: 0.35em; }
+.nui .nui-cl-trans { margin: var(--sp-2) 0 0; line-height: var(--lh-prose); color: var(--text-secondary); }
+.nui .nui-cl-notes { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+.nui-cl-notes > div { display: flex; gap: var(--sp-2); align-items: baseline; }
+.nui .nui-cl-notes dt { flex: none; font-size: var(--fs-secondary); font-weight: 600; color: var(--text-primary); }
+
+/* ---------- D452：生成中占位——组件的位置与名称先出现，内容好了原位替换 ---------- */
+.nui-wait { background: transparent; }
+.nui-wait .nui-head { border-bottom: 0; }
+.nui-wait-lines { display: grid; gap: var(--sp-3); padding: var(--sp-2) var(--sp-3) var(--sp-4); }
+.nui-wait-lines > i { height: var(--bw-hairline); background: var(--border-strong); opacity: 0.6; }
+.nui-wait-lines > i:nth-child(2) { width: 82%; }
+.nui-wait-lines > i:nth-child(3) { width: 56%; }

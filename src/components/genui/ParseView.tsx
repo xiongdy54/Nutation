@@ -9,8 +9,11 @@ import { blockToMarkdown, PARSE_KIND_LABEL, PARSE_KINDS, parseItemHref, parseLan
 import { contrastable, type ParseDetail, type ParseSwap } from "../../lib/genui/parseDetail";
 import { dictReading, usefulReading } from "../../lib/genui/readings";
 import { checkedItemHref, surfaceHref, verifyParseItems, type CheckedItem } from "../../lib/genui/parseVerify";
+import { findSame, itemKey, listedAt, mergeRanges, pickUnits, type PickIntent } from "../../lib/genui/parsePick";
 import AudioChip from "../media/AudioChip";
+import { glideTo, tokenMs } from "../../lib/glideTo";
 import { useGenUIActions } from "./GenUIContext";
+import { PickBar, PickSentence } from "./ParsePick";
 
 /** 细讲结果按「语言 + 原句 + 条目」留在本次会话：收起解释面板、切换页签后再展开不重复请求 */
 const detailCache = new Map<string, ParseDetail>();
@@ -21,35 +24,125 @@ function remember(key: string, d: ParseDetail) {
   if (detailCache.size > DETAIL_CACHE_MAX) detailCache.delete(detailCache.keys().next().value as string);
 }
 
+/** v49.282 / D455：点选补充的条目，同样只留在本次会话 */
+const extraCache = new Map<string, ParseItem[]>();
+const EXTRA_CACHE_MAX = 50;
+const NO_ITEMS: ParseItem[] = [];
+const extraKey = (b: ParseBlock) => [parseLangTag(b), b.sentence].join("\u0000");
+
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export default function ParseView({ block, label }: { block: ParseBlock; label: string }) {
+export default function ParseView({ block: source, label }: { block: ParseBlock; label: string }) {
   const T = useT();
   const actions = useGenUIActions();
   const full = actions.surface === "panel";
-  const lang = parseLangTag(block);
+  const lang = parseLangTag(source);
+  // D455：AI 列出的条目 ＋ 点选补充的条目（流式生成中 AI 后来也列出的，不重复显示）
+  const cacheKey = extraKey(source);
+  const [extra, setExtra] = useState<{ key: string; items: ParseItem[] }>(() => ({ key: cacheKey, items: extraCache.get(cacheKey) ?? NO_ITEMS }));
+  const extras = extra.key === cacheKey ? extra.items : extraCache.get(cacheKey) ?? NO_ITEMS;
+  const block = useMemo<ParseBlock>(() => {
+    const more = full ? extras.filter((x) => !findSame(source.sentence, source.items, x)) : NO_ITEMS;
+    return more.length ? { ...source, items: [...source.items, ...more] } : source;
+  }, [source, extras, full]);
   // D432：原形与读音先由词典核对；核对完成前显示 AI 的内容，不标记结论
-  const [checked, setChecked] = useState<{ block: ParseBlock; items: CheckedItem[] } | null>(null);
+  const [checked, setChecked] = useState<ReadonlyMap<ParseItem, CheckedItem>>(new Map());
   useEffect(() => {
     let alive = true;
-    void verifyParseItems(block, block.items).then((items) => { if (alive) setChecked({ block, items }); });
+    void verifyParseItems(block, block.items).then((items) => { if (alive) setChecked(new Map(items.map((x, i) => [block.items[i], x]))); });
     return () => { alive = false; };
   }, [block]);
-  const shown: CheckedItem[] = checked?.block === block ? checked.items : block.items;
+  const shown: CheckedItem[] = block.items.map((i) => checked.get(i) ?? i);
   const segments = useMemo(() => parseSegments(block), [block]);
-  const rows = useRef<Array<HTMLLIElement | null>>([]);
-  const [active, setActive] = useState(-1);
+  const keys = useMemo(() => block.items.map((i) => itemKey(block.sentence, i)), [block]);
+  const rows = useRef(new Map<string, HTMLLIElement>());
+  const [active, setActive] = useState("");
   const [picking, setPicking] = useState(false);
-  const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
 
-  const focusItem = (i: number) => {
-    setActive(i);
-    rows.current[i]?.scrollIntoView({ block: "nearest" });
+  /** 正在高亮的条目；n 变化即重新开始（连续点同一个词） */
+  const [beacon, setBeacon] = useState({ key: "", n: 0 });
+  const stopGlide = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => stopGlide.current?.(), []);
+  /** 平滑滚到条目，到达后短暂高亮 */
+  const focusItem = (key: string) => {
+    setActive(key);
+    stopGlide.current?.();
+    setBeacon((b) => ({ key: "", n: b.n }));
+    const row = rows.current.get(key);
+    if (row) stopGlide.current = glideTo(row, () => setBeacon((b) => ({ key, n: b.n + 1 })));
+  };
+
+  // ---------- D455：点选原句补充讲解 ----------
+  const canPick = full && !!actions.explainPick;
+  const units = useMemo(() => (canPick ? pickUnits(block.sentence, lang) : []), [canPick, block.sentence, lang]);
+  const [words, setWords] = useState<ReadonlySet<number>>(new Set());
+  const ranges = useMemo(() => mergeRanges(block.sentence, [...words].flatMap((i) => (units[i] ? [units[i]] : []))), [block.sentence, units, words]);
+  const listed = useMemo(() => listedAt(block, ranges), [block, ranges]);
+  const [asking, setAsking] = useState<PickIntent | null>(null);
+  const [notice, setNotice] = useState("");
+  const [pickError, setPickError] = useState<{ msg: string; intent: PickIntent } | null>(null);
+  const run = useRef<{ stop?: () => void } | null>(null);
+  const latest = useRef(block);
+  latest.current = block;
+  /** 新条目渲染出来后再滚动过去 */
+  const scrollTo = useRef("");
+  useEffect(() => {
+    const key = scrollTo.current;
+    if (!key || !rows.current.has(key)) return;
+    scrollTo.current = "";
+    focusItem(key);
+  });
+  const stopPick = () => {
+    const r = run.current;
+    run.current = null;
+    r?.stop?.();
+    setAsking(null);
+  };
+  const clearPick = () => { setWords(new Set()); setNotice(""); setPickError(null); };
+  // 换了句子：放弃在途请求与选择；卸载时同样停止请求
+  useEffect(() => {
+    clearPick();
+    return stopPick;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只随句子变化
+  }, [cacheKey]);
+  const ask = async (intent: PickIntent) => {
+    if (run.current || !actions.explainPick) return;
+    const me: { stop?: () => void } = {};
+    run.current = me;
+    setAsking(intent);
+    setNotice("");
+    setPickError(null);
+    try {
+      const got = await actions.explainPick({ block, ranges: intent === "patterns" ? [] : ranges, intent }, (stop) => {
+        me.stop = stop;
+        if (run.current !== me) stop();
+      });
+      if (run.current !== me) return;
+      if (!got.items.length) { setNotice(got.reason ?? ""); return; }
+      const now = latest.current;
+      const added = got.items.filter((x) => !findSame(now.sentence, now.items, x));
+      if (added.length) {
+        const items = [...(extraCache.get(cacheKey) ?? []), ...added];
+        extraCache.set(cacheKey, items);
+        if (extraCache.size > EXTRA_CACHE_MAX) extraCache.delete(extraCache.keys().next().value as string);
+        setExtra({ key: cacheKey, items });
+      } else setNotice(T("已在下方"));
+      const first = added[0] ?? findSame(now.sentence, now.items, got.items[0]) ?? got.items[0];
+      const key = itemKey(now.sentence, first);
+      setWords(new Set());
+      setActive(key);
+      scrollTo.current = key;
+    } catch (e) {
+      if (run.current === me) setPickError({ msg: errText(e), intent });
+    } finally {
+      if (run.current === me) { run.current = null; setAsking(null); }
+    }
   };
   const makeCards = async (items: ParseItem[]) => {
     if (!items.length || busy) return;
@@ -65,10 +158,10 @@ export default function ParseView({ block, label }: { block: ParseBlock; label: 
       setBusy(false);
     }
   };
-  const toggle = (i: number) =>
+  const toggle = (key: string) =>
     setPicked((s) => {
       const next = new Set(s);
-      if (!next.delete(i)) next.add(i);
+      if (!next.delete(key)) next.add(key);
       return next;
     });
   const copy = async () => {
@@ -79,7 +172,12 @@ export default function ParseView({ block, label }: { block: ParseBlock; label: 
   };
 
   return (
-    <figure className={`nui nui--parse${full ? "" : " nui-compact"}`} data-nui-type="parse">
+    <figure className={`nui nui--parse${full ? "" : " nui-compact"}`} data-nui-type="parse" onKeyDown={(e) => {
+      if (isImeComposing(e) || e.key !== "Escape" || !words.size || asking) return;
+      e.preventDefault(); // 只清选择，不连带收起面板
+      e.stopPropagation();
+      clearPick();
+    }}>
       {(full || block.title) && (
         <figcaption className="nui-head">
           {full && <span className="nui-kind mono">{label}</span>}
@@ -87,16 +185,32 @@ export default function ParseView({ block, label }: { block: ParseBlock; label: 
         </figcaption>
       )}
       <div className="nui-body">
-        <p className="nui-parse-sentence" lang={lang}>
+        {canPick ? (
+          <>
+            <PickSentence
+              sentence={block.sentence} lang={lang} units={units} segments={segments}
+              activeIndex={keys.indexOf(active)} picked={words} ranges={ranges} disabled={!!asking}
+              onChange={(next) => { setWords(next); setNotice(""); setPickError(null); }}
+              onFocusItem={(i) => focusItem(keys[i])}
+            />
+            <PickBar
+              sentence={block.sentence} lang={lang} ranges={ranges} listed={!!listed}
+              busy={asking} notice={notice} error={pickError ? T("生成失败：{msg}", { msg: pickError.msg }) : ""}
+              onRun={(intent) => void ask(intent)}
+              onLocate={() => { if (listed) focusItem(itemKey(block.sentence, listed)); }}
+              onStop={stopPick} onRetry={() => { if (pickError) void ask(pickError.intent); }} onClear={clearPick}
+            />
+          </>
+        ) : <p className="nui-parse-sentence" lang={lang}>
           {segments.map((s, k) => {
             if (!s.owners.length) return <span key={k}>{s.text}</span>;
-            const go = () => focusItem(s.owners[0]);
+            const go = () => focusItem(keys[s.owners[0]]);
             return (
               <span
                 key={k}
                 role="button"
                 tabIndex={0}
-                className={`nui-parse-seg${s.owners.includes(active) ? " is-active" : ""}`}
+                className={`nui-parse-seg${s.owners.includes(keys.indexOf(active)) ? " is-active" : ""}`}
                 onClick={go}
                 onKeyDown={(e: ReactKeyboardEvent) => {
                   if (isImeComposing(e) || (e.key !== "Enter" && e.key !== " ")) return;
@@ -108,7 +222,7 @@ export default function ParseView({ block, label }: { block: ParseBlock; label: 
               </span>
             );
           })}
-        </p>
+        </p>}
         {block.gloss && <p className="nui-parse-gloss">{block.gloss}</p>}
         {PARSE_KINDS.map((kind) => {
           const items = block.items.map((item, i) => ({ item, i })).filter((x) => x.item.kind === kind);
@@ -119,20 +233,23 @@ export default function ParseView({ block, label }: { block: ParseBlock; label: 
               <ul className="nui-parse-list">
                 {items.map(({ item, i }) => (
                   <li
-                    key={i}
-                    ref={(el) => { rows.current[i] = el; }}
-                    className={`nui-parse-item${active === i ? " is-active" : ""}`}
-                    onPointerEnter={() => setActive(i)}
+                    key={keys[i]}
+                    ref={(el) => { if (el) rows.current.set(keys[i], el); else rows.current.delete(keys[i]); }}
+                    className={`nui-parse-item${active === keys[i] ? " is-active" : ""}`}
+                    // 列表增减或滚动时，静止的鼠标不抢走高亮
+                    onPointerMove={(e) => { if ((e.movementX || e.movementY) && active !== keys[i]) setActive(keys[i]); }}
                   >
+                    {beacon.key === keys[i] && <Beacon key={beacon.n} onDone={() => setBeacon((b) => ({ key: "", n: b.n }))} />}
                     <ParseRow
                       block={block}
                       item={item}
                       checked={shown[i] ?? item}
                       lang={lang}
                       picking={picking}
-                      picked={picked.has(i)}
+                      picked={picked.has(keys[i])}
                       busy={busy}
-                      onPick={() => toggle(i)}
+                      added={i >= source.items.length}
+                      onPick={() => toggle(keys[i])}
                       onMake={full && actions.makeParseCards ? () => void makeCards([item]) : undefined}
                     />
                   </li>
@@ -147,18 +264,19 @@ export default function ParseView({ block, label }: { block: ParseBlock; label: 
         <div className="nui-toolbar" role="toolbar" aria-label={label}>
           {picking ? (
             <>
-              <button type="button" className="nui-tool" onClick={() => setPicked(picked.size === block.items.length ? new Set() : new Set(block.items.map((_, i) => i)))}>
+              <button type="button" className="nui-tool" onClick={() => setPicked(picked.size === block.items.length ? new Set() : new Set(keys))}>
                 {picked.size === block.items.length ? T("取消全选") : T("全选")}
               </button>
               <span className="nui-toolbar-gap" />
               <button type="button" className="nui-tool" onClick={() => { setPicking(false); setPicked(new Set()); }}>{T("取消")}</button>
-              <button type="button" className="nui-tool nui-tool-primary" disabled={!picked.size || busy} onClick={() => void makeCards(block.items.filter((_, i) => picked.has(i)))}>
+              <button type="button" className="nui-tool nui-tool-primary" disabled={!picked.size || busy} onClick={() => void makeCards(block.items.filter((_, i) => picked.has(keys[i])))}>
                 {T("为所选 {n} 项制卡", { n: picked.size })}
               </button>
             </>
           ) : (
             <>
               <button type="button" className="nui-tool" onClick={() => void copy()}>{copied ? T("已复制") : T("复制")}</button>
+              {canPick && <button type="button" className="nui-tool" disabled={!!asking} title={T("检查整句，补充还没列出的句型")} onClick={() => void ask("patterns")}>{T("补充句型")}</button>}
               <span className="nui-toolbar-gap" />
               {actions.makeCards && <button type="button" className="nui-tool" onClick={() => actions.makeCards?.(blockToMarkdown({ ...block, items: shown }))}>{T("AI 制卡")}</button>}
               {actions.makeParseCards && <button type="button" className="nui-tool nui-tool-primary" onClick={() => setPicking(true)}>{T("选择多项制卡")}</button>}
@@ -170,8 +288,22 @@ export default function ParseView({ block, label }: { block: ParseBlock; label: 
   );
 }
 
-function ParseRow({ block, item: raw, checked: item, lang, picking, picked, busy, onPick, onMake }: {
+/** 定位高亮：停留片刻后淡出（时长与 genui.css 的 nui-parse-locate 一致）；关闭动画时静止显示同样久 */
+function Beacon({ onDone }: { onDone: () => void }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const done = useRef(onDone);
+  done.current = onDone;
+  useEffect(() => {
+    const t = setTimeout(() => done.current(), tokenMs(ref.current as HTMLSpanElement, "--dur-chart") * 6);
+    return () => clearTimeout(t);
+  }, []);
+  return <span ref={ref} className="nui-parse-beacon" aria-hidden="true" />;
+}
+
+function ParseRow({ block, item: raw, checked: item, lang, picking, picked, busy, added, onPick, onMake }: {
   block: ParseBlock; item: ParseItem; checked: CheckedItem; lang: string; picking: boolean; picked: boolean; busy: boolean;
+  /** 点选补充的条目 */
+  added: boolean;
   onPick: () => void; onMake?: () => void;
 }) {
   const T = useT();
@@ -197,6 +329,7 @@ function ParseRow({ block, item: raw, checked: item, lang, picking, picked, busy
               {item.pos}
             </span>
           )}
+          {added && <span className="nui-parse-added">{T("补充")}</span>}
         </div>
         {!picking && (canExplain || onMake) && (
           <span className="nui-parse-acts">

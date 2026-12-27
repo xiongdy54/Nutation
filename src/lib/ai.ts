@@ -38,13 +38,21 @@ declare global {
       listModels: () => Promise<string[]>;
       detectLocal?: () => Promise<LocalDetectResult>;
       websearch: (query: string) => Promise<{ title: string; snippet: string }[]>;
-      chat: (requestId: string, messages: unknown[], temperature?: number) => void;
+      chat: (requestId: string, messages: unknown[], temperature?: number, opts?: { feature?: string; escalate?: boolean }) => void;
       /** v48.74（D118 §3④）：按 requestId 取消在途请求（AIGateway cancel 契约） */
       abortChat: (requestId: string) => void;
-      onStream: (cb: (requestId: string, msg: { delta?: string; thinking?: number; done?: boolean; error?: string }) => void) => () => void;
+      /** D451：提前建立到 AI 服务的连接（不发请求） */
+      warm?: () => void;
+      onStream: (cb: (requestId: string, msg: { delta?: string; thinking?: number; done?: boolean; error?: string; code?: string }) => void) => () => void;
     };
   }
 }
+
+/** D450：按功能的思考强度 */
+export type ThinkingLevel = "off" | "low" | "high" | "max";
+
+/** 流式增量的最小刷新间隔：每次刷新都要重新渲染整段 Markdown / 公式，逐 token 刷新会越长越卡 */
+const DELTA_FLUSH_MS = 50;
 
 export interface AIConfig {
   preset: string;
@@ -58,6 +66,8 @@ export interface AIConfig {
   reasoningEffort?: string;
   /** D331：思考模式 auto（保持模型默认）/ off / on */
   thinking?: "auto" | "off" | "on";
+  /** D450：全局「自动」时，解释 / 制卡各自的思考强度（默认 off） */
+  featureThinking?: Record<"explain" | "card_gen", ThinkingLevel>;
   presets?: AiPresetMeta[];
 }
 
@@ -82,7 +92,14 @@ export interface ChatMessage {
   content: string | (ChatTextPart | ChatImagePart)[];
 }
 
+let warmedAt = 0;
 export const aiGateway = {
+  /** D451：鼠标移到 AI 按钮上时先建立连接、备好配置（20 秒内不重复） */
+  warm(): void {
+    if (Date.now() - warmedAt < 20_000) return;
+    warmedAt = Date.now();
+    window.aiAPI?.warm?.();
+  },
   async getConfig(): Promise<AIConfig | null> {
     if (!window.aiAPI) return null;
     return window.aiAPI.getConfig();
@@ -115,7 +132,9 @@ export const aiGateway = {
     temperature?: number,
     onThinking?: (thinkChars: number) => void,
     onCancelRegister?: (cancel: () => void) => void,
-    feature: "card_gen" | "explain" | "ste" | "translate" | "chat" | "next_extract" | "mindmap" | "kp_extract" | "insight" | "memory" | "judge" | "other" = "other"
+    feature: "card_gen" | "explain" | "ste" | "translate" | "chat" | "next_extract" | "mindmap" | "kp_extract" | "insight" | "memory" | "judge" | "other" = "other",
+    /** D450：policy＝取哪一档思考强度（缺省同 feature）；escalate＝本地校验不过后的重做，关闭时升到「低」 */
+    opts?: { policy?: "explain" | "parse" | "component" | "route"; escalate?: boolean }
   ): Promise<string> {
     // D248（T9）：每次 AI 调用一条 ai.invoked（只记功能/结果/耗时/输出字数，不记正文）
     const started = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -131,14 +150,27 @@ export const aiGateway = {
       const requestId = Math.random().toString(36).slice(2);
       let acc = "";
       let finished = false;
+      let pending = "";
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let flushedAt = 0;
+      const flush = () => {
+        if (timer) clearTimeout(timer);
+        timer = null;
+        if (!pending) return;
+        const d = pending;
+        pending = "";
+        flushedAt = Date.now();
+        onDelta?.(acc, d);
+      };
       onCancelRegister?.(() => window.aiAPI?.abortChat(requestId));
       const off = window.aiAPI.onStream((rid, msg) => {
         if (rid !== requestId) return;
         if (msg.error) {
+          flush();
           if (!finished) {
             finished = true;
             off();
-            reject(new Error(msg.error));
+            reject(Object.assign(new Error(msg.error), msg.code ? { code: msg.code } : {}));
           }
           return;
         }
@@ -147,15 +179,19 @@ export const aiGateway = {
         }
         if (msg.delta) {
           acc += msg.delta;
-          onDelta?.(acc, msg.delta);
+          pending += msg.delta;
+          const wait = DELTA_FLUSH_MS - (Date.now() - flushedAt);
+          if (wait <= 0) flush();
+          else if (!timer) timer = setTimeout(flush, wait);
         }
         if (msg.done && !finished) {
+          flush();
           finished = true;
           off();
           resolve(acc);
         }
       });
-      window.aiAPI.chat(requestId, messages, temperature);
+      window.aiAPI.chat(requestId, messages, temperature, { feature: opts?.policy ?? feature, escalate: opts?.escalate });
     });
     return run.then(
       (text) => { finish("ok", text.length); return text; },

@@ -8,6 +8,7 @@
 // · 动作呈现按 app.selectionBarStyle：text（默认，六个动作全写文字、全条无 svg）|
 //   icon（六个动作全用图标、全条无文字标签，名称走 120ms 自绘 tooltip + aria-label）。
 // 定位一律走 src/lib/popoverPlace.ts（R22：锚点＝选区包围盒）；高度/宽度变化由 ResizeObserver 重新定位。
+import { aiGateway } from "../lib/ai";
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { placePopover, type PopoverRect } from "../lib/popoverPlace";
 import { isImeComposing } from "../lib/ime";
@@ -377,6 +378,7 @@ export default function SelectionMenu({
       {...(isIcon ? { "data-tip": tip } : {})}
       onMouseDown={keepSel}
       onClick={onClick}
+      {...(key === "explain" || key === "aiCards" ? { onPointerEnter: aiGateway.warm, onFocus: aiGateway.warm } : {})}
     >
       {isIcon ? icon : label}
       {key === "note" && hasComment && <i className="sel-dot" aria-hidden="true" />}

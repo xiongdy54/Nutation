@@ -3804,8 +3804,79 @@ body.motion-off .annot-media-btn { transition: none; }
   border: 1px solid var(--error);
   padding: var(--sp-2) var(--sp-3);
 }
-.ai-answer { font-size: var(--fs-body); line-height: var(--lh-prose); }
+.ai-answer { font-size: var(--fs-body); line-height: var(--lh-prose); color: var(--text-primary); }
 .ai-answer p { margin: 0 0 var(--sp-2); }
+.ai-answer > :first-child { margin-top: 0; }
+.ai-answer > :last-child { margin-bottom: 0; }
+/* D448：AI 回答正文统一瑞士风排版——标题降为正文档加粗，列表收紧，代码 / 表格走发丝线 */
+.ai-answer h1,
+.ai-answer h2,
+.ai-answer h3,
+.ai-answer h4,
+.ai-answer h5,
+.ai-answer h6 {
+  margin: var(--sp-3) 0 var(--sp-1);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+.ai-answer ul,
+.ai-answer ol { margin: 0 0 var(--sp-2); padding-inline-start: 1.4em; }
+.ai-answer li { margin: 2px 0; }
+.ai-answer li::marker { color: var(--text-helper); }
+.ai-answer li > p { margin: 0; }
+.ai-answer code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  padding: 0 0.25em;
+  border: var(--bw-hairline) solid var(--border-subtle);
+  background: var(--grey-1);
+  color: var(--text-primary);
+}
+.ai-answer pre {
+  margin: 0 0 var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: var(--bw-hairline) solid var(--border-subtle);
+  background: var(--grey-1);
+  overflow-x: auto;
+}
+.ai-answer pre code { padding: 0; border: 0; background: none; font-size: var(--fs-secondary); }
+.ai-answer blockquote {
+  margin: 0 0 var(--sp-2);
+  padding: 0 0 0 var(--sp-3);
+  border-inline-start: var(--bw-hairline) solid var(--border-strong);
+  color: var(--text-secondary);
+}
+.ai-answer blockquote > :last-child { margin-bottom: 0; }
+.ai-answer hr { margin: var(--sp-3) 0; border: 0; border-top: var(--bw-hairline) solid var(--border-subtle); }
+/* 表格：发丝线网格 + 表头浅底；窄面板内表格可横向滚动，首列不折成单字竖排 */
+.ai-answer table {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin: var(--sp-2) 0;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: var(--fs-secondary);
+  line-height: 1.55;
+}
+.ai-answer th,
+.ai-answer td {
+  padding: var(--sp-1) var(--sp-2);
+  border: var(--bw-hairline) solid var(--border-subtle);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+.ai-answer thead th {
+  background: var(--grey-1);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.ai-answer th:first-child,
+.ai-answer td:first-child { min-width: 4.5em; }
+.ai-answer tbody td:first-child { color: var(--text-secondary); font-weight: 500; }
 .ai-actions {
   display: flex;
   flex-wrap: wrap;
@@ -4074,6 +4145,17 @@ body.motion-off {
 .ai-status-dot { width: 8px; height: 8px; background: var(--accent); flex: none; }
 .ai-status-time, .ai-status-chars { font-size: var(--fs-meta); color: var(--text-helper); }
 .ai-status-stop { margin-left: auto; }
+/* v49.279 / D452：回答末尾「还在生成」——三个小方块依次明暗；关闭动画时静止，文字仍在 */
+.ai-tail { margin: var(--sp-3) 0; }
+.ai-tail-dots { display: inline-flex; gap: 3px; flex: none; }
+.ai-tail-dots > i { width: 5px; height: 5px; background: var(--accent); opacity: 0.25; }
+@media (prefers-reduced-motion: no-preference) {
+  .ai-tail-dots > i { animation: ai-tail-step calc(var(--dur-chart-in) * 3) var(--ease) infinite; }
+  .ai-tail-dots > i:nth-child(2) { animation-delay: var(--dur-chart-in); }
+  .ai-tail-dots > i:nth-child(3) { animation-delay: calc(var(--dur-chart-in) * 2); }
+}
+body.motion-off .ai-tail-dots > i { animation: none; opacity: 0.6; }
+@keyframes ai-tail-step { 0%, 60%, 100% { opacity: 0.25; } 25% { opacity: 1; } }
 .ai-link {
   background: none;
   border: none;
@@ -4530,13 +4612,22 @@ body.motion-off .regen-glyph.is-busy .regen-glyph-alt { opacity: 0.55; }
 .disamb-add { background: var(--accent-soft); }
 .disamb-confirm { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .disamb-footer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); margin-top: var(--sp-4); }
-/* D121 §4.1：手动制卡保存前相似卡预检面板（内联于保存钮上方；复用 .disamb-candidate-* / .disamb-tag） */
-.manual-similar { display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); padding: var(--sp-3); border: var(--bw-hairline) solid var(--border-subtle); border-left: 2px solid var(--warning); background: var(--grey-1); }
+/* D121 §4.1：手动制卡保存前相似卡预检面板（内联于保存钮上方）
+   v49.276 / D449：去掉左侧警告竖线与外层灰底描边盒，卡片复用新版候选卡面 .ai-draft / DraftFace；
+   操作从面板内移到表单页脚主按钮（命中时主按钮显示「仍然保存」，旁边出现「返回修改」） */
+.manual-similar { display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); }
 .manual-similar-title { margin: 0; font-size: var(--fs-secondary); font-weight: 600; }
 .manual-similar-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
-.manual-similar-item { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-2); background: var(--paper); border: var(--bw-hairline) solid var(--border-subtle); }
-.manual-similar-disamb { margin-left: auto; }
-.manual-similar-actions { display: flex; justify-content: flex-end; gap: var(--sp-2); }
+.manual-similar-list > .ai-draft + .ai-draft { margin-top: 0; }
+/* 预检列表在制卡台窄栏内需同时露出页脚按钮：沿用候选卡面结构，收紧段距并限制正文最多三行 */
+.manual-similar .ai-draft-head { padding: var(--sp-1) var(--sp-3); }
+.manual-similar .ai-draft-side { padding: var(--sp-2) var(--sp-3); column-gap: var(--sp-2); }
+.manual-similar .ai-draft-front { padding-top: 0; padding-bottom: var(--sp-2); }
+.manual-similar .ai-draft-foot { padding: var(--sp-2) var(--sp-3); }
+.manual-similar .ai-draft-text { max-height: 4.8em; overflow: hidden; }
+.manual-similar-foot { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; }
+.manual-similar-source { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); color: var(--text-helper); }
+.manual-similar-disamb { flex: none; margin-left: auto; }
 .disamb-skip { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-secondary); color: var(--text-secondary); }
 /* 复习页背面「已辨析」提示（D121 §3.5）：背面辅助区底部一行小字，点击重开辨析 */
 .review-disamb-hint {
@@ -5211,87 +5302,7 @@ body.motion-off .review-progress > b { transition: none; }
 /* 图片挖空确认：图上区域叠加预览 */
 .occlusion-preview { margin: var(--sp-3) 0; }
 
-/* ---------- v16 递进补卡（后续可补 → 询问 AI / 直接制卡） ---------- */
-/* 引用 / 标记块统一用「accent-soft 底 + 左缘 2px accent 条」（规范 selected 语言），
-   不再用 grey-1 底叠 accent 条 */
-.ai-kps {
-  margin: var(--sp-3) 0;
-  border-top: var(--bw-hairline) solid var(--border-subtle);
-  padding-top: var(--sp-3);
-}
-.ai-kps-head { display: flex; align-items: baseline; margin-bottom: var(--sp-1); }
-.ai-kps-head .ai-link { margin-left: auto; }
-.ai-kps-title {
-  font-size: var(--fs-meta);
-  color: var(--text-helper);
-  letter-spacing: 0.04em;
-}
-.ai-kp { margin-top: var(--sp-3); }
-.ai-kp-title { font-weight: 600; line-height: 1.6; font-size: var(--fs-secondary); }
-.ai-kp-item { margin-top: var(--sp-1); }
-.ai-kp-row {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  min-height: 32px;
-}
-.ai-kp-check { flex: none; margin: 0; }
-.ai-kp-text { flex: 1; min-width: 0; font-size: var(--fs-body); line-height: 1.5; }
-.ai-kp-edit {
-  flex: 1;
-  min-width: 0;
-  height: 28px;
-  box-sizing: border-box;
-  padding: 0 var(--sp-2);
-  border: 1px solid var(--accent);
-  background: transparent;
-  color: var(--text-primary);
-  font: inherit;
-  font-size: var(--fs-body);
-}
-.ai-kp-edit:focus { outline: none; }
-/* ✎ 悬停/聚焦才显示（渐进披露）：C-36 起由 .reveal-on-hover 工具类接管显形（TSX 已挂类），
-   .ai-kp-pencil 不再有自己的 opacity/显形规则（类名保留作语义钩子） */
-.ai-kp-explain {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  height: 24px;
-  padding: 0 var(--sp-2);
-  background: none;
-  border: var(--bw-hairline) solid var(--border-subtle);
-  color: var(--text-secondary);
-  font-size: var(--fs-meta);
-  cursor: pointer;
-  white-space: nowrap;
-}
-.ai-kp-explain:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-.ai-kp-explain.is-done { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
-.ai-kp-explain:disabled { color: var(--text-placeholder); cursor: default; }
-.ai-kp-note { font-size: var(--fs-meta); color: var(--text-helper); margin: 0 0 var(--sp-1) var(--sp-6); }
-.ai-kp-exp {
-  margin: var(--sp-1) 0 var(--sp-2) var(--sp-6);
-  padding: var(--sp-2) var(--sp-3);
-  background: var(--accent-soft);
-  border-left: 2px solid var(--accent);
-  font-size: var(--fs-secondary);
-}
-.ai-kp-exp .ai-answer { font-size: var(--fs-secondary); }
-/* 批量制卡条：仅在有勾选时出现，吸底 */
-.ai-kps-bar {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: var(--sp-3);
-  padding: var(--sp-2) 0;
-  background: var(--paper);
-  border-top: var(--bw-hairline) solid var(--border-subtle);
-  font-size: var(--fs-meta);
-  color: var(--text-secondary);
-}
+/* ---------- 递进补卡（v16；v49.275 / D448 起条目版式并入 genui.css 的 .nui--kps） ---------- */
 /* ---------- v25 图片聚焦（正文图片点选：上浮 + 周围模糊 + 顶部悬浮选区工具条） ---------- */
 /* 层级：高于阅读器控件与目录，低于 toast；覆盖层自身承载模糊，图片在模糊层之上 */
 .image-focus-layer {
@@ -10922,10 +10933,11 @@ html.wbw-occl-out .occlusion-editor-layer {
 
 /* 页脚：左「更多 ▾」安静灰字，右「制卡」accent 实底；与字段框同缘 */
 .wb-foot { margin-top: 0; padding: 0; justify-content: space-between; }
+.wb-foot-actions { display: inline-flex; align-items: center; gap: var(--sp-2); }
 .wb-foot .btn { height: 28px; padding: 0 var(--sp-4); min-width: 64px; font-size: var(--fs-secondary); font-weight: 700; }
 .wb-more-toggle { height: 28px; padding: 0; }
 .wb-more-toggle .is-flip, .wb-more-toggle svg { transition: transform var(--dur) var(--ease-out-soft); }
-.wb-manual-body .manual-similar { margin: 0; padding: var(--sp-2); }
+.wb-manual-body .manual-similar { margin: 0; }
 
 /* D144：旧 .wb-ai-head 退役（AI 区页签头不存在）；页签体容器更名 .wb-cards-tabbody */
 .wb-cards-tabbody > .wb-scroll { overflow-x: hidden; }
@@ -10999,13 +11011,8 @@ html.wbw-occl-out .occlusion-editor-layer {
 .wb-composer-send:disabled { color: var(--text-placeholder); }
 .wb-thread { padding: 0 var(--wb-pad) var(--sp-3); }
 
-/* 制卡页：知识点区（节标题 ink 下划线、知识点 hairline 分隔） */
+/* 制卡页主体内距（D448 起知识点区版式复用 genui.css 的 .nui--kps） */
 .ai-panel-body { padding: var(--sp-2) var(--wb-pad) 0; }
-.ai-kps { border-top: 0; padding-top: 0; margin-top: var(--sp-2); }
-.ai-kps-head { border-bottom: 1px solid var(--text-primary); padding-bottom: var(--sp-1); margin-bottom: 0; }
-.ai-kps-title { font-size: var(--fs-secondary); font-weight: 700; color: var(--text-primary); letter-spacing: 0; }
-.ai-kp { margin-top: 0; padding: var(--sp-2) 0 var(--sp-1); border-bottom: var(--bw-hairline) solid var(--border-subtle); }
-.ai-kp-text { font-size: var(--fs-secondary); }
 
 /* 阅读器开关钮两态同位同高（D127）：规则并入上方 [data-reader-sidebar-toggle] 覆盖，收起态特例退役。 */
 

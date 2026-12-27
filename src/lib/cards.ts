@@ -20,7 +20,9 @@ import { steExampleBlock, steExampleBlockV7 } from "./steExamples";
 // v48.60（D101）：标签规范常量（L17 与 tags.ts 同源，禁第二份阈值）
 import { TAG_MAX_DEPTH, TAG_MAX_LEN, TAG_MAX_PER_CARD, type TagVocabEntry } from "./tags";
 import { decide, ans, type DecisionSpec } from "./decisions";
-import { presentationAppendix } from "./genui/prompt";
+import { STE_BLOCKED_KINDS, presentationAppendix } from "./genui/prompt";
+import { plainLangName } from "./genui/parseDetail";
+import type { ExplainType } from "./explainTypes";
 import type { PresentationPlan } from "./genui/prompt";
 // v49.135（D302）：解释 / 制卡共用的语境包（来源行 + 前后文）
 import { explainContextBlocks, explainGroundText, formatSourceLine, type ExplainContext } from "./explainContext";
@@ -868,8 +870,8 @@ export async function requestOcclusionResult(
 export const STE_TEMPERATURE = 0.1;
 /** v49.135（D302）：通用解读温度（保真任务；此前 0.7） */
 export const EXPLAIN_TEMPERATURE = 0.3;
-/** 违规时的修复回合上限（质量优先：至多再请求 3 次；取各轮中违规最少的一份） */
-export const STE_MAX_REPAIRS = 3;
+/** 违规时的修复回合上限（D450：3 → 1；首轮不思考，修复轮改用低强度思考；取两轮中违规较少的一份） */
+export const STE_MAX_REPAIRS = 1;
 
 async function runSteStructured(
   base: ChatMessage[],
@@ -891,7 +893,7 @@ async function runSteStructured(
             if (md) onDelta(md, "");
           }
         : undefined;
-    const raw = await aiGateway.chat(messages, stream, STE_TEMPERATURE, onThinking, onCancelRegister, "ste");
+    const raw = await aiGateway.chat(messages, stream, STE_TEMPERATURE, onThinking, onCancelRegister, "ste", { escalate: round > 0 });
     lastRaw = raw;
     const { doc } = parseSteJson(raw);
     const v = steLint(doc, ctx);
@@ -910,6 +912,9 @@ async function runSteStructured(
   onDelta?.(final, "");
   return final;
 }
+
+/** D450：非拉丁文字（日、韩、俄、阿……）的拆解要写读音与活用，不思考时经常出错 → 首次就用低强度思考 */
+const NON_LATIN_LETTER = /[^\p{Script=Latin}\P{L}]/u;
 
 export const cardGenerator: {
   generateCards(
@@ -965,7 +970,7 @@ export const cardGenerator: {
     onDelta?: (acc: string) => void,
     onThinking?: (thinkChars: number) => void,
     /** v48.51（D91）：mode=ste 走 reader-explain-ste（简明解读）；缺省 general 走既有 reader-explain（逐字不动） */
-    opts?: { mode?: "general" | "ste"; matLang?: string; /** D299：判断层的呈现计划（通用 / 简明解读都注入组件说明；缺省不注入） */ presentation?: PresentationPlan },
+    opts?: { mode?: "general" | "ste"; matLang?: string; /** D299：判断层的呈现计划（通用 / 简明解读都注入组件说明；缺省不注入） */ presentation?: PresentationPlan; /** D452：还在生成的部分 / 确定下来的内容类型 */ onPending?: (parts: string[]) => void; onType?: (type: ExplainType) => void; /** D453：已按 AI 的编排单生成 */ onComposed?: () => void },
     /** v48.74（D118 §3④）：注册一次性取消闭包（ai:abort） */
     onCancelRegister?: (cancel: () => void) => void
   ): Promise<string>;
@@ -1300,14 +1305,17 @@ export const cardGenerator: {
         question ? `【用户追问】${question}` : ""
       ]
         .filter(Boolean)
-        .join("\n\n") +
+        .join("\n\n");
+      // D451：组件说明是固定内容 → 放 system 命中前缀缓存；本次优先哪几种只在 user 里点名
+      const steKinds = question ? [] : (opts.presentation?.kinds ?? []).filter((k) => !STE_BLOCKED_KINDS.has(k) && !(contract === "v7" && k === "glossary"));
+      const steAppendix =
         // D299 第三轮：简明解读同样可用组件（未传呈现计划时为空串——提示词基线逐字不变）；
         // D301：追问直答不带组件；结构化模式下组件写进 JSON components
-        (question ? "" : presentationAppendix(opts.presentation?.kinds ?? [], { catalog: opts.presentation?.catalog ?? false, ste: true, persons: opts.presentation?.persons, exclude: contract === "v7" ? ["glossary"] : [] }));
+        (question ? "" : presentationAppendix([], { catalog: opts.presentation?.catalog ?? false, ste: true, persons: opts.presentation?.persons, exclude: contract === "v7" ? ["glossary"] : [] }));
       // v48.103（D148）：受控语言改写是精度任务，0.7→0.3；v49.134（D301）：再降到 0.1（同输入多次生成的差异是「不稳定」的直接来源）。
       const base: ChatMessage[] = [
-        { role: "system", content: sys },
-        { role: "user", content: user }
+        { role: "system", content: sys + (steAppendix ? "\n" + steAppendix : "") },
+        { role: "user", content: user + (steKinds.length ? `\n\n【优先考虑的组件】${steKinds.map((k) => (k === "flow" ? "mermaid 流程图" : k)).join("、")}` : "") }
       ];
       // v49.237 / D409：AI 解释输出只允许 nuispeak: 令牌，其余媒体链接经 stripAiMedia 降级为纯文本
       const cleanDelta = onDelta ? (acc: string) => onDelta(stripAiMedia(acc)) : undefined;
@@ -1321,19 +1329,20 @@ export const cardGenerator: {
     // v49.8（D182）：输出语言随界面语言——zh-CN 保持原文零变化（测试基线），其余语言注入指令行
     const langLine = getLocale() === "zh-CN" ? "" : `【输出语言】${steOutputLangName()}\n\n`;
     // v49.135（D302）：来源行 + 前后文（⟦⟧ 标出选文位置）；空段落不再留空行
-    const user =
-      langLine +
-      [`【选中文本】\n${sourceText}`, ...explainContextBlocks(sourceText, context), question ? `【用户追问】${question}` : "请解释这段文字。"].join("\n\n") +
-      // D299：无组件时为空串——提示词与既有基线逐字一致
-      presentationAppendix(opts?.presentation?.kinds ?? [], opts?.presentation);
+    const blocks = explainContextBlocks(sourceText, context);
+    // v49.278（D451）：带呈现计划 → 本地编排器（固定组件、固定顺序、各路并发）
+    if (opts?.presentation) {
+      const { runExplainAgent } = await import("./explainAgent"); // 按需加载，不进首屏
+      return runExplainAgent({ text: sourceText, question, blocks, system: sys, langLine, outLang: plainLangName(steOutputLangName()), plan: opts.presentation, temperature: EXPLAIN_TEMPERATURE, onDelta, onThinking, onCancelRegister,
+        onPending: opts.onPending, onType: opts.onType, onComposed: opts.onComposed,
+        plain: (register) => cardGenerator.explain(sourceText, context, question, onDelta, onThinking, { ...opts, mode: "ste" }, register) });
+    }
+    const user = langLine + [`【选中文本】\n${sourceText}`, ...blocks, question ? `【用户追问】${question}` : "请解释这段文字。"].join("\n\n");
     // v49.237 / D409：AI 解释输出只允许 nuispeak: 令牌，其余媒体链接经 stripAiMedia 降级为纯文本
     const cleanDelta = onDelta ? (acc: string) => onDelta(stripAiMedia(acc)) : undefined;
     return stripAiMedia(
       await aiGateway.chat(
-        [
-          { role: "system", content: sys },
-          { role: "user", content: user }
-        ],
+        [{ role: "system", content: sys }, { role: "user", content: user }],
         cleanDelta,
         // v49.135（D302）：解释是保真任务，0.7→0.3（同一输入时对时错的直接来源）
         EXPLAIN_TEMPERATURE,

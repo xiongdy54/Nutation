@@ -7,6 +7,7 @@ import { createContext, useContext, useMemo, useState, type ReactNode } from "re
 import { groundingText, type ImageBlock, type ImageGrounding, type ParseBlock, type ParseItem } from "../../lib/genui/spec";
 import type { ImageResolveResult } from "../../lib/genui/imageAPI";
 import type { ParseDetail } from "../../lib/genui/parseDetail";
+import type { PickRequest, PickResult } from "../../lib/genui/parsePick";
 import type { CardImageAttachment } from "../../lib/cards";
 import type { OcclusionViewerHandoff } from "../../lib/occlusion";
 
@@ -26,6 +27,8 @@ export interface GenUIActions extends ImageGrounding {
   makeParseCards?: (block: ParseBlock, items: ParseItem[]) => Promise<void>;
   /** 语句拆解「细讲」：按需请求 AI；没有可靠内容时 reject */
   explainPart?: (block: ParseBlock, item: ParseItem) => Promise<ParseDetail>;
+  /** v49.282 / D455：点选原句补充讲解；onStop 交出停止函数 */
+  explainPick?: (req: PickRequest, onStop: (stop: () => void) => void) => Promise<PickResult>;
   /** 由细讲本地生成辨析卡候选（一张只考一个差别） */
   makeContrastCards?: (block: ParseBlock, item: ParseItem, detail: ParseDetail) => Promise<void>;
   /** 把片段引用到追问输入框 */

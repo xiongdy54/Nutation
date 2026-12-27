@@ -80,6 +80,18 @@ export function blockToHtml(b: UIBlock, formulaHtml?: string, image?: { src: str
           .join("")}</ul>`;
       }).join("")}`;
       break;
+    case "lexeme":
+      body = `<p><strong>${esc(b.word)}</strong> ${esc([b.form, b.reading, b.pos].filter(Boolean).join(" · "))}</p><ol>${b.senses.map((s) => `<li>${s.pos ? `<em>${esc(s.pos)}</em> ` : ""}${esc(s.def)}</li>`).join("")}</ol>${b.parts ? `<p>${b.parts.map((p) => `${esc(p.text)}（${esc(p.meaning)}）`).join(" + ")}</p>` : ""}`;
+      break;
+    case "usage":
+      body = `<ul>${b.collocations.map((c) => `<li><strong>${esc(c.text)}</strong>${c.meaning ? `：${esc(c.meaning)}` : ""}${c.example ? `<br>${esc(c.example)}` : ""}</li>`).join("")}${b.similar.map((s) => `<li><strong>${esc(s.word)}</strong>：${esc(s.diff)}</li>`).join("")}</ul>${b.warn ? `<p>${esc(b.warn)}</p>` : ""}`;
+      break;
+    case "classical":
+      body = `<blockquote>${esc(b.sentence)}</blockquote><ul>${b.notes.map((n) => `<li><strong>${esc(n.text)}</strong>${n.reading ? `（${esc(n.reading)}）` : ""}：${esc(n.meaning)}</li>`).join("")}</ul><p>${esc(b.translation ?? "")}</p>`;
+      break;
+    case "argument":
+      body = `<p><strong>${esc(b.claim)}</strong></p>${b.against ? `<p>${esc(b.against)}</p>` : ""}<ol>${b.reasons.map((r) => `<li>${esc(r.text)}${r.evidence ? `<br>${esc(r.evidence)}` : ""}</li>`).join("")}</ol>`;
+      break;
     case "html":
       body = `<pre>${esc(b.html)}</pre>`;
       break;

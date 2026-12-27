@@ -10,14 +10,90 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.25",
+    date: "2026-12-27",
+    items: [
+      {
+        kind: "new",
+        text: {
+          zh: "外语「语句拆解」没列出你想知道的内容时，可以直接在原句里点词、拖选词组，或逐个点选不相邻的几个词，再点「讲解」或「看语法」请 AI 补充；只点中语法结构的一部分，也能找出完整结构。不知道该点哪里时，可以点「补充句型」检查整句。补充的内容同样可以发音、细讲和制卡，在本次打开软件期间保留。",
+          en: "When Sentence analysis doesn't list what you want to know, click words in the sentence, drag over a phrase, or click several separate words, then choose Explanation or Grammar to have AI add it. Picking just part of a grammar structure is enough to find the whole one. Not sure what to pick? Find more patterns checks the entire sentence. Added items can also be played, explained in detail and turned into cards, and stay until you close the app."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "在「语句拆解」的原句中点带下划线的词时，会平滑滚动到对应条目并短暂高亮，一眼就能看到位置。",
+          en: "Clicking an underlined word in Sentence analysis now scrolls smoothly to its entry and briefly highlights it, so you can spot it at a glance."
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.24",
     date: "2026-12-27",
     items: [
       {
         kind: "new",
         text: {
+          zh: "AI 解释会先识别选中的内容类型：生僻字、词语成语、外语词句、文言诗词、概念术语、观点论述、对比辨析、原理流程、公式定理、数据解读、人物史实等，每一类用不同的组件和排列顺序。新增「词条」「搭配与辨析」「原文注释」「论证结构」四种组件。识别不对时，可在回答上方的「内容类型」里直接改，立即按新类型重做。",
+          en: "AI explanations now first identify what you selected — a rare character, a word or idiom, a foreign word or sentence, classical Chinese, a concept or term, an argument, a comparison, a mechanism or process, a formula or theorem, data, people and history, and more — and each type has its own components and order. Four new components: Entry, Usage, Annotated text and Argument structure. If the type is wrong, change it under Content type above the answer to redo the explanation right away."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "设置 → AI 服务新增「由 AI 安排解释内容」（默认关闭）：开启后由 AI 决定每次解释讲哪几节、用哪些图示，第一段文字出现得更早，全部写完可能更慢；关闭时按内容类型使用固定版式。生僻字、外语词句和本地模型始终使用固定版式。",
+          en: "New option in Settings → AI service: Let AI plan explanations (off by default). When on, the AI decides which sections and visuals each explanation uses — the first lines appear sooner, but the full answer may take longer. When off, each content type uses its fixed layout. Rare characters, foreign words and sentences, and local models always use the fixed layout."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "解释还没写完时，回答末尾会一直显示还在生成哪些内容，对应位置也会先留好，不会再误以为已经结束；生成期间下方的快捷追问按钮会暂时收起。后面的内容没能生成成功时，会提示可以重新解释。",
+          en: "While an explanation is still being written, the end of the answer shows what is still coming and its place is reserved, so it no longer looks finished too early; the quick follow-up buttons are hidden while it generates. If the rest fails to generate, a note suggests running the explanation again."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "关闭思考和调整思考强度适配了更多服务与模型：官方接口和网关都会自动选用对应的写法，不允许关闭思考的模型会改用最低强度。开启思考时，强度只用于正文，图示、术语表等组件不再跟着变慢。",
+          en: "Turning thinking off and changing its level now work with more services and models: the right setting is chosen automatically for official APIs and gateways, and models that cannot turn thinking off use their lowest level. When thinking is on, the level applies only to the main text, so visuals, glossaries and other components are no longer slowed down."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "AI 解释改用固定版式：各部分的位置和图示种类由软件决定，不再由 AI 随意发挥。图表里的数字必须能在原文中找到，或能由原文的数字算出，否则不显示；原文写成汉字数字、「三成」「百分之三十」等也能对上。讲字词来历、典故时，提到的书名或出处若在原文里找不到，会标明「出处由 AI 给出，未核实」。",
+          en: "AI explanations now use a fixed layout: the app decides where each part goes and which visual to use instead of leaving it to the AI. Chart numbers must appear in the source text or follow from its numbers, or the chart is not shown; numbers written out in words, as fractions or as percentages also count. When an origin note mentions a book or source that is not in the text, it is marked as given by the AI and not verified."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "AI 解释和 AI 制卡明显变快：默认不再让模型先长时间思考，解释通常几秒内开始显示。外语语句拆解单独生成并自动检查，没通过才让模型思考后重做。思考模式为「自动」时，可在「设置 → AI 服务」里分别调整解释和制卡的思考强度；鼠标移到「AI 解释」「AI 制卡」等按钮上时会提前连好服务，点下去更快。",
+          en: "AI explanations and AI card creation are much faster: by default the model no longer spends a long time thinking first, so explanations usually start showing within seconds. Foreign-sentence breakdowns are generated separately and checked automatically, and redone with thinking only if they fail. With Thinking mode set to Auto, you can set the thinking level for explanations and card creation separately in Settings → AI service. Hovering over AI explain, AI cards and similar buttons now pre-connects to the service so the request starts faster."
+        }
+      },
+      {
+        kind: "new",
+        text: {
           zh: "手动制卡的「输入题」可以直接在题面里挖空：选中文字点「挖空」即可制卡，不必再填写下方的答案；「同题挖空」可在一张卡里放多个空。复习时按回车跳到下一个空，在最后一个空按回车核对，并逐空显示对错。",
           en: "Type-in cards you make by hand can now have blanks right in the question: select text and click Cloze, with no separate answer to fill in. Same-question cloze puts several blanks on one card. During review, Enter moves to the next blank, and Enter on the last one checks your answers blank by blank."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "AI 制卡页的「知识点与后续可补」板块重新排版：每个知识点标题加上与候选卡背面相同的浅色底，与下方建议条目清晰分层；每条知识点用细线分隔，展开解释不再带左侧竖线、改为浅底面板，解释正文里的表格补上了分隔线与表头底色，标题、列表和代码也更整齐；同时取消勾选后批量制卡，改为在每条「解释」右侧直接点「制卡」，单独为该条目补充卡片。",
+          en: "The Knowledge points & follow-ups section on the AI card page has a new layout: each knowledge point heading now has the same tinted background as the back of candidate cards, clearly separating it from the suggested items below; knowledge points are separated by thin rules, expanded explanations no longer have a left vertical bar and use a light panel instead, tables in explanations now have grid lines and a shaded header, and headings, lists and code are tidier. Multi-select batch card creation has been replaced by a Make card button right next to Explain on each item, so you can add cards for one item at a time."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "手动制卡时，相似卡检查提示的样式已优化。",
+          en: "Improved the styling of the similar-card warning shown while making a card by hand."
         }
       }
     ]

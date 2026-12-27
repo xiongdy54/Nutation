@@ -76,7 +76,7 @@ import { acceptUpdateSnapshot, snapshotFromEvent, updateReasonMessage, updateSou
 // 审计 #12：平滑滚动必须同时尊重系统 prefers-reduced-motion 与应用内动效等级（body.motion-off）——
 // 显式 behavior:"smooth" 会压过 theme.css 的 scroll-behavior:auto !important，只判 matchMedia 不够。
 import { motionPreference } from "../lib/mindmap/v2/animate";
-import { useGenuiAutoCards } from "../lib/genuiSettings";
+import { useExplainOutline, useGenuiAutoCards } from "../lib/genuiSettings";
 import { normalizeGenuiImageRelay, readGenuiImageSettings, type GenuiImageRelay } from "../lib/genuiImageSettings";
 import BufferedInput from "./BufferedInput";
 import TtsVoicePicker from "./TtsVoicePicker";
@@ -573,6 +573,31 @@ function GenuiSettingsRow() {
           {T("开启")}
         </button>
         <button className={!on ? "active" : ""} onClick={() => setOn(false)}>
+          {T("关闭")}
+        </button>
+      </div></div>
+    </div>
+  );
+}
+
+// v49.281 / D454：由 AI 安排解释内容（app.explainOutline，默认关）
+function ExplainOutlineRow() {
+  const T = useT();
+  const [on, setOn] = useExplainOutline();
+  return (
+    <div className="settings-row" data-testid="explain-outline-row">
+      <div className="settings-cell-label"><span className="settings-row-label">
+        {T("由 AI 安排解释内容")}
+        <SettingsInfo label={T("由 AI 安排解释内容")}>
+          {T("开启后，由 AI 决定每次解释讲哪几节、用哪些图示。第一段文字出现得更早，全部写完可能更慢。关闭时按内容类型使用固定版式。使用本地模型时始终用固定版式。")}
+        </SettingsInfo>
+      </span></div>
+<div className="settings-cell-controls">
+      <div className="seg-tabs seg-tabs-sm" role="group" aria-label={T("由 AI 安排解释内容")}>
+        <button className={on ? "active" : ""} aria-pressed={on} onClick={() => setOn(true)}>
+          {T("开启")}
+        </button>
+        <button className={!on ? "active" : ""} aria-pressed={!on} onClick={() => setOn(false)}>
           {T("关闭")}
         </button>
       </div></div>
@@ -1211,7 +1236,7 @@ function AISection() {
                 ? T("尽量关闭模型的思考过程：更快、更省，适合生成导图和制卡。个别模型无法关闭时会自动忽略。")
                 : (cfg.thinking || "auto") === "on"
                   ? T("让模型先思考再回答：更慢，但复杂内容更准确。会自动为思考预留额外的输出额度。")
-                  : T("保持模型自己的默认行为。不论哪种模式，若思考用光了输出额度而没有给出结果，都会自动加大额度重试一次。")}
+                  : T("解释和制卡按下面各自的强度思考，其他功能保持模型的默认行为。不论哪种模式，若思考用光了输出额度而没有给出结果，都会自动加大额度重试一次。")}
             </SettingsInfo>
           </label>
           <div className="seg-tabs">
@@ -1226,6 +1251,26 @@ function AISection() {
             ))}
           </div>
         </div>
+
+        {/* D450：全局「自动」时，解释与制卡各自的思考强度 */}
+        {(cfg.thinking || "auto") === "auto" &&
+          ([["explain", T("解释的思考强度")], ["card_gen", T("制卡的思考强度")]] as const).map(([key, label]) => (
+            <div className="form-field" key={key}>
+              <label>
+                {label}
+                <SettingsInfo label={label}>
+                  {T("不思考最快，几秒内开始显示。强度只用于解释的正文和制卡；图示、术语表等组件不思考，没通过本地检查才用低强度重做。调高强度后，内容更细致，但可能要等几十秒。少数模型不允许关闭思考，会自动用它的最低强度。")}
+                </SettingsInfo>
+              </label>
+              <div className="seg-tabs" data-testid={`thinking-${key}`}>
+                {([["off", T("不思考")], ["low", T("低")], ["high", T("中")], ["max", T("强")]] as const).map(([id, text]) => (
+                  <button key={id} className={(cfg.featureThinking?.[key] || "off") === id ? "active" : ""} onClick={() => save({ featureThinking: { [key]: id } })}>
+                    {text}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
 
         {((cfg.thinking || "auto") === "on" || ((cfg.thinking || "auto") === "auto" && /glm-5\.[2-9]/i.test(cfg.model))) && (
           <div className="form-field">
@@ -1280,6 +1325,7 @@ function AISection() {
 </SettingsGroup>
 <SettingsGroup>
 <GenuiSettingsRow />
+<ExplainOutlineRow />
 <GenuiImageSettingsRows />
 </SettingsGroup>
 <MindmapSettingsBlock models={models} />

@@ -32,7 +32,7 @@ function ensureDefaultBackends() {
   registerDecisionBackend(
     createLlmBackend(
       (messages, temperature, onCancelRegister, feature) =>
-        aiGateway.chat(messages, undefined, temperature, undefined, onCancelRegister, feature ?? "judge"),
+        aiGateway.chat(messages, undefined, temperature, undefined, onCancelRegister, feature ?? "judge", { policy: "route" }),
       async () => {
         try {
           const cfg = await window.aiAPI?.getConfig();

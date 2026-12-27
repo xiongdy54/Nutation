@@ -25,6 +25,8 @@ function pronounceNuispeak(text: string, lang?: string, accent?: string): string
 }
 
 export const NUI_FENCE_LANG = "nui";
+/** D451：编排器拼装的回答以此开头——组件位置已固定，渲染时不再挪动人物与配图 */
+export const FIXED_LAYOUT_MARK = "<!--nui:fixed-->";
 
 export interface FormulaBlock {
   type: "formula";
@@ -199,6 +201,8 @@ export interface ParseItem {
   steps?: string[];
   /** 易错提醒：只展示，不进基础卡 */
   warn?: string;
+  /** D455：在原句中的位置。只由软件写入（点选补充的条目），同一个词重复出现时据此指向所选的那一处 */
+  at?: TextRange[];
 }
 /** v49.250 / D423：外语语句拆解（设计 docs/design/SENTENCE-PARSE-D423.md） */
 export interface ParseBlock {
@@ -227,6 +231,48 @@ export interface PersonBlock {
   items: PersonItem[];
 }
 
+/** v49.279 / D452：词条——字、词、成语、外语单词 */
+export interface LexemeBlock {
+  type: "lexeme";
+  title?: string;
+  lang?: string;
+  /** 选文里的写法，逐字 */
+  word: string;
+  /** 词典形；与 word 相同时省略 */
+  form?: string;
+  reading?: string;
+  pos?: string;
+  /** here＝选文里用的就是这一义 */
+  senses: { def: string; pos?: string; here?: boolean }[];
+  /** 部件 / 词根 */
+  parts?: { text: string; meaning: string }[];
+}
+/** v49.279 / D452：搭配与辨析 */
+export interface UsageBlock {
+  type: "usage";
+  title?: string;
+  collocations: { text: string; meaning?: string; example?: string }[];
+  similar: { word: string; diff: string }[];
+  warn?: string;
+}
+/** v49.279 / D452：文言诗词的原文注释 */
+export interface ClassicalBlock {
+  type: "classical";
+  title?: string;
+  sentence: string;
+  notes: { text: string; reading?: string; meaning: string }[];
+  translation?: string;
+}
+/** v49.279 / D452：论证结构 */
+export interface ArgumentBlock {
+  type: "argument";
+  title?: string;
+  claim: string;
+  /** 所反对的观点 */
+  against?: string;
+  reasons: { text: string; evidence?: string }[];
+}
+
 export type UIBlock =
   | FormulaBlock
   | CompareBlock
@@ -241,12 +287,22 @@ export type UIBlock =
   | ExamplesBlock
   | BreakdownBlock
   | ParseBlock
+  | LexemeBlock
+  | UsageBlock
+  | ClassicalBlock
+  | ArgumentBlock
   | HtmlBlock
   | PersonBlock
   | ImageBlock
   | SpeechBlock;
 export type UIKind = UIBlock["type"];
-export const UI_KINDS: readonly UIKind[] = ["formula", "compare", "chart", "steps", "timeline", "tree", "quiz", "glossary", "analogy", "scale", "examples", "breakdown", "parse", "html", "speech", "person", "image"];
+export const UI_KINDS: readonly UIKind[] = ["formula", "compare", "chart", "steps", "timeline", "tree", "quiz", "glossary", "analogy", "scale", "examples", "breakdown", "parse", "lexeme", "usage", "classical", "argument", "html", "speech", "person", "image"];
+/** 组件类型的展示名（中文为键，四语经 T） */
+export const UI_KIND_LABEL: Record<UIKind | "flow", string> = {
+  formula: "公式", compare: "对比", chart: "图表", steps: "步骤", timeline: "时间线", tree: "层级", quiz: "自测", speech: "朗读",
+  glossary: "术语", analogy: "类比", scale: "量级", examples: "例子", breakdown: "句子拆解", parse: "语句拆解", lexeme: "词条",
+  usage: "搭配与辨析", classical: "原文注释", argument: "论证结构", html: "交互演示", person: "人物", image: "配图", flow: "流程图"
+};
 
 export type ParseResult = { ok: true; block: UIBlock } | { ok: false; error: string };
 
@@ -301,6 +357,12 @@ function parseTreeNode(v: unknown, depth: number): TreeNode | null {
 export function parseLangTag(block: ParseBlock): string {
   return audioLangTag(block.lang, block.sentence);
 }
+/** D452：词条的朗读语言与地址（读词典形） */
+export function wordSpeech(b: LexemeBlock): { lang: string; href: string | null } {
+  const text = b.form ?? b.word;
+  const lang = audioLangTag(b.lang, text);
+  return { lang, href: buildNuispeakHref(lang, text) };
+}
 /** 条目发音地址：读原句中的实际片段 */
 export function parseItemHref(block: ParseBlock, item: ParseItem): string | null {
   return buildNuispeakHref(parseLangTag(block), item.text.replace(/…+|\.{3,}/g, " "));
@@ -327,42 +389,72 @@ function foldWithMap(s: string): { chars: string[]; from: number[]; to: number[]
   return { chars, from, to };
 }
 
+/** 两组区间重叠的字符数 */
+export function overlapOf(a: readonly TextRange[], b: readonly TextRange[]): number {
+  let n = 0;
+  for (const x of a) for (const y of b) n += Math.max(0, Math.min(x.end, y.end) - Math.max(x.start, y.start));
+  return n;
+}
+
 /** 片段在原句中的位置；「…」/「〜」分隔的不连续结构逐段按序定位。任一段找不到 → null。
- *  拉丁等字母文字优先按词边界命中（避免 in 命中 begin），没有整词命中时才接受词内片段。 */
-export function locatePart(sentence: string, text: string): TextRange[] | null {
+ *  拉丁等字母文字优先按词边界命中（避免 in 命中 begin），没有整词命中时才接受词内片段。
+ *  near（D455）：有多处匹配时取与它重叠最多的一处；缺省取第一处。 */
+export function locatePart(sentence: string, text: string, near?: readonly TextRange[]): TextRange[] | null {
   const hay = foldWithMap(sentence);
   const segs = String(text ?? "")
     .split(/…+|\.{3,}|[〜～~]+/)
     .map((x) => foldWithMap(x).chars)
     .filter((x) => x.length > 0);
   if (!segs.length) return null;
-  const out: TextRange[] = [];
-  let begin = 0;
-  for (const seg of segs) {
-    let loose = -1;
-    let hit = -1;
+  const hitsOf = (seg: string[], begin: number): number[] => {
+    const loose: number[] = [];
+    const clean: number[] = [];
     for (let i = begin; i + seg.length <= hay.chars.length; i++) {
       if (!seg.every((c, k) => hay.chars[i + k] === c)) continue;
       const prev = sentence.slice(0, hay.from[i]).match(/.$/u)?.[0] ?? "";
       const next = sentence.slice(hay.to[i + seg.length - 1]).match(/^./u)?.[0] ?? "";
       const cut = (ALPHABETIC.test(seg[0]) && ALPHABETIC.test(prev)) || (ALPHABETIC.test(seg[seg.length - 1]) && ALPHABETIC.test(next));
       if (!cut) {
-        hit = i;
-        break;
-      }
-      if (loose < 0 && seg.length >= 2) loose = i;
+        clean.push(i);
+        if (!near) break;
+      } else if (seg.length >= 2) loose.push(i);
     }
-    const at = hit >= 0 ? hit : loose;
-    if (at < 0) return null;
-    out.push({ start: hay.from[at], end: hay.to[at + seg.length - 1] });
-    begin = at + seg.length;
+    return clean.length ? clean : loose;
+  };
+  const rangeAt = (seg: string[], i: number): TextRange => ({ start: hay.from[i], end: hay.to[i + seg.length - 1] });
+  /** 首段定在 first，其余各段依次往后找（near 时优先取重叠的那一处） */
+  const chain = (first: number): TextRange[] | null => {
+    const out = [rangeAt(segs[0], first)];
+    let begin = first + segs[0].length;
+    for (const seg of segs.slice(1)) {
+      const hits = hitsOf(seg, begin);
+      const at = (near && hits.find((i) => overlapOf([rangeAt(seg, i)], near) > 0)) ?? hits[0];
+      if (at === undefined) return null;
+      out.push(rangeAt(seg, at));
+      begin = at + seg.length;
+    }
+    return out;
+  };
+  const firsts = hitsOf(segs[0], 0);
+  if (!near) return firsts.length ? chain(firsts[0]) : null;
+  let best: TextRange[] | null = null;
+  let score = -1;
+  for (const f of firsts) {
+    const got = chain(f);
+    const n = got ? overlapOf(got, near) : -1;
+    if (n > score) { best = got; score = n; }
   }
-  return out;
+  return best;
+}
+
+/** 条目在原句中的位置：点选补充的条目用记录下来的位置，其余按文字查找 */
+export function itemRanges(sentence: string, item: ParseItem): TextRange[] {
+  return item.at ?? locatePart(sentence, item.text) ?? [];
 }
 
 /** 原句按条目边界切段；owners＝覆盖该段的条目下标，范围最小者在前（点击时选最具体的那一项） */
 export function parseSegments(block: ParseBlock): { text: string; owners: number[] }[] {
-  const ranges = block.items.map((i) => locatePart(block.sentence, i.text) ?? []);
+  const ranges = block.items.map((i) => itemRanges(block.sentence, i));
   const size = ranges.map((r) => r.reduce((n, x) => n + x.end - x.start, 0));
   const cuts = new Set<number>([0, block.sentence.length]);
   for (const r of ranges.flat()) cuts.add(r.start).add(r.end);
@@ -395,6 +487,28 @@ function parseKind(v: unknown): ParseKind {
   if (/pattern|grammar|句型|语法|文型|文法/.test(k)) return "pattern";
   if (/phrase|colloc|搭配|短语|词组|連語/.test(k)) return "phrase";
   return "word";
+}
+
+/** 语句拆解的单个条目：规范化并确认能在原句中定位；整块组件与点选补充（D455）共用 */
+export function parseItemOf(sentence: string, x: Record<string, unknown>, near?: readonly TextRange[]): ParseItem | null {
+  const text = str(x.text, 200);
+  const meaning = str(x.meaning, 200);
+  if (!text || !meaning || !locatePart(sentence, text, near)) return null;
+  const form = optStr(x.form, 120);
+  const reading = optStr(x.reading, 120);
+  const steps = Array.isArray(x.steps) ? x.steps.map((s) => str(s, 80)).filter((s): s is string => !!s).slice(0, 6) : [];
+  return {
+    kind: parseKind(x.kind),
+    text,
+    form: form && form !== text ? form : undefined,
+    // 纯假名词的读音就是词形本身：不重复显示
+    reading: reading && reading !== (form ?? text) ? reading : undefined,
+    pos: optStr(x.pos, 40),
+    meaning,
+    rule: optStr(x.rule, 160),
+    steps: steps.length >= 2 ? steps : undefined,
+    warn: optStr(x.warn, 160)
+  };
 }
 
 /** 解析 + 校验 + 轻度纠偏（字符串数字转数字、截断超长）。失败给出可读原因 */
@@ -604,34 +718,65 @@ export function parseUIBlock(source: string): ParseResult {
       const items = list<ParseItem>(
         o.items,
         (x) => {
-          const text = str(x.text, 200);
-          const meaning = str(x.meaning, 200);
-          if (!text || !meaning || !locatePart(sentence, text)) return null;
-          const kind = parseKind(x.kind);
-          const form = optStr(x.form, 120);
-          const key = `${kind}|${form ?? text}`;
+          const item = parseItemOf(sentence, x);
+          if (!item) return null;
+          const key = `${item.kind}|${item.form ?? item.text}`;
           if (seen.has(key)) return null;
           seen.add(key);
-          const reading = optStr(x.reading, 120);
-          const steps = Array.isArray(x.steps) ? x.steps.map((s) => str(s, 80)).filter((s): s is string => !!s).slice(0, 6) : [];
-          return {
-            kind,
-            text,
-            form: form && form !== text ? form : undefined,
-            // 纯假名词的读音就是词形本身：不重复显示
-            reading: reading && reading !== (form ?? text) ? reading : undefined,
-            pos: optStr(x.pos, 40),
-            meaning,
-            rule: optStr(x.rule, 160),
-            steps: steps.length >= 2 ? steps : undefined,
-            warn: optStr(x.warn, 160)
-          };
+          return item;
         },
         10
       );
       if (!items.length) return { ok: false, error: "parse.items 没有能在原句中定位的条目" };
       const lang = (str(o.lang, 12) ?? "").replace(/[^A-Za-z-]/g, "") || undefined;
       return { ok: true, block: { type: "parse", title, lang, sentence, gloss: optStr(o.gloss, 600), items } };
+    }
+    case "lexeme": {
+      const word = str(o.word, 80);
+      if (!word) return { ok: false, error: "lexeme 缺少 word" };
+      const senses = list<LexemeBlock["senses"][number]>(
+        o.senses,
+        (x, raw) => {
+          const def = typeof raw === "string" ? str(raw, 300) : str(x.def ?? x.meaning, 300);
+          return def ? { def, pos: optStr(x.pos, 40), here: x.here === true || undefined } : null;
+        },
+        6
+      );
+      if (!senses.length) return { ok: false, error: "lexeme.senses 为空" };
+      const parts = list(o.parts, (x) => { const text = str(x.text, 40), meaning = str(x.meaning, 120); return text && meaning ? { text, meaning } : null; }, 6);
+      const form = optStr(o.form, 80);
+      const lang = (str(o.lang, 12) ?? "").replace(/[^A-Za-z-]/g, "") || undefined;
+      return { ok: true, block: { type: "lexeme", title, lang, word, form: form !== word ? form : undefined, reading: optStr(o.reading, 120), pos: optStr(o.pos, 40), senses, parts: parts.length ? parts : undefined } };
+    }
+    case "usage": {
+      const collocations = list<UsageBlock["collocations"][number]>(o.collocations, (x, raw) => { const text = str(typeof raw === "string" ? raw : x.text, 120); return text ? { text, meaning: optStr(x.meaning, 160), example: optStr(x.example, 300) } : null; }, 5);
+      const similar = list(o.similar, (x) => { const word = str(x.word, 80), diff = str(x.diff, 300); return word && diff ? { word, diff } : null; }, 4);
+      if (!collocations.length && !similar.length) return { ok: false, error: "usage 没有内容" };
+      return { ok: true, block: { type: "usage", title, collocations, similar, warn: optStr(o.warn, 200) } };
+    }
+    case "classical": {
+      const sentence = str(o.sentence, 1500);
+      if (!sentence) return { ok: false, error: "classical 缺少 sentence" };
+      const seen = new Set<string>();
+      const notes = list<ClassicalBlock["notes"][number]>(
+        o.notes,
+        (x) => {
+          const text = str(x.text, 60), meaning = str(x.meaning, 200);
+          if (!text || !meaning || seen.has(text) || !locatePart(sentence, text)) return null;
+          seen.add(text);
+          return { text, reading: optStr(x.reading, 60), meaning };
+        },
+        16
+      );
+      const translation = optStr(o.translation, 2000);
+      if (!translation) return { ok: false, error: "classical 缺少 translation" };
+      return { ok: true, block: { type: "classical", title, sentence, notes, translation } };
+    }
+    case "argument": {
+      const claim = str(o.claim, 300);
+      const reasons = list<ArgumentBlock["reasons"][number]>(o.reasons, (x, raw) => { const text = str(typeof raw === "string" ? raw : x.text, 300); return text ? { text, evidence: optStr(x.evidence, 300) } : null; }, 6);
+      if (!claim || !reasons.length) return { ok: false, error: "argument 缺少 claim / reasons" };
+      return { ok: true, block: { type: "argument", title, claim, against: optStr(o.against, 300), reasons } };
     }
     case "html": {
       const html = str(o.html, 30000);
@@ -748,6 +893,18 @@ export function blockToMarkdown(b: UIBlock): string {
       }).filter(Boolean);
       return `${head}> ${b.sentence.replace(/\n+/g, " ")}\n\n${b.gloss ? `${b.gloss}\n\n` : ""}${groups.join("\n\n")}`;
     }
+    case "lexeme":
+      return `${head}**${b.word}**${[b.form, b.reading, b.pos].filter(Boolean).length ? `（${[b.form, b.reading, b.pos].filter(Boolean).join(" · ")}）` : ""}\n\n${b.senses.map((s, i) => `${i + 1}. ${s.pos ? `*${s.pos}* ` : ""}${s.def}${s.here ? "（本文义）" : ""}`).join("\n")}${b.parts ? `\n\n构成：${b.parts.map((p) => `${p.text}（${p.meaning}）`).join(" + ")}` : ""}`;
+    case "usage":
+      return `${head}${[
+        b.collocations.map((c) => `- **${c.text}**${c.meaning ? `：${c.meaning}` : ""}${c.example ? `（${c.example}）` : ""}`).join("\n"),
+        b.similar.map((s) => `- 近义 **${s.word}**：${s.diff}`).join("\n"),
+        b.warn ? `注意：${b.warn}` : ""
+      ].filter(Boolean).join("\n\n")}`;
+    case "classical":
+      return `${head}> ${b.sentence.replace(/\n+/g, " ")}\n\n${b.notes.map((n) => `- **${n.text}**${n.reading ? `（${n.reading}）` : ""}：${n.meaning}`).join("\n")}\n\n今译：${b.translation}`;
+    case "argument":
+      return `${head}**主张**：${b.claim}${b.against ? `\n\n**反对**：${b.against}` : ""}\n\n${b.reasons.map((r, i) => `${i + 1}. ${r.text}${r.evidence ? `（${r.evidence}）` : ""}`).join("\n")}`;
     case "html":
       return `${head}\`\`\`html\n${b.html}\n\`\`\``;
     case "person":
@@ -858,7 +1015,7 @@ function isHeadingLine(line: string): boolean {
  * 配图落位：把 ```nui image 围栏移动到更合适的位置。
  * 以「空行」为段落边界切分；只移动独立成段的 image 围栏，与正文混排的保持原样，避免破坏结构。
  */
-export function placeImages(markdown: string): string {
+export function placeImages(markdown: string, opts: { keepPlace?: boolean } = {}): string {
   const src = String(markdown ?? "");
   if (!src.includes("```nui")) return src;
   const lines = src.split("\n");
@@ -916,7 +1073,7 @@ export function placeImages(markdown: string): string {
   const before = new Map<Seg, Seg[]>();
   const after = new Map<Seg, Seg[]>();
   const stay: Seg[] = [];
-  for (const img of images) {
+  for (const img of opts.keepPlace ? [] : images) {
     const keys = keysOf(img.fence!);
     const has = (t: string) => keys.some((k) => t.includes(k));
     const leads = (t: string) => keys.some((k) => t.startsWith(k));
@@ -934,7 +1091,7 @@ export function placeImages(markdown: string): string {
   const ordered: Seg[] = [];
   for (const s of segs) {
     if (s.fence) {
-      if (stay.includes(s)) ordered.push(s);
+      if (opts.keepPlace || stay.includes(s)) ordered.push(s);
       continue;
     }
     ordered.push(...(before.get(s) ?? []), s, ...(after.get(s) ?? []));
@@ -1155,6 +1312,13 @@ export function groundBlock(block: UIBlock, ground?: string, { groundSource, ima
   }
   // 照抄了提示词示范的占位（〈…〉）——整块不展示
   if (/〈[^〉\n]{1,40}〉/.test(JSON.stringify(block))) return null;
+  // D452：词条的词、注释的原文必须来自选区本身
+  if (block.type === "classical" || block.type === "lexeme") {
+    const bare = (s: string) => foldForMatch(s).replace(/[\s\p{P}\p{S}]/gu, "");
+    const src = bare(groundSource ?? ground);
+    const key = bare(block.type === "lexeme" ? block.word : block.sentence);
+    return key && src.includes(key) ? block : null;
+  }
   const g = foldForMatch(ground);
   const has = (w?: string) => {
     const f = foldForMatch(w ?? "");
@@ -1169,7 +1333,7 @@ export function groundBlock(block: UIBlock, ground?: string, { groundSource, ima
 
 /** 把整段回答里的 nui 围栏替换为 Markdown 等价物（制卡材料、线程归档、导出用——避免把 JSON 喂给制卡模型） */
 export function flattenNuiFences(markdown: string): string {
-  return normalizeComponentFences(String(markdown ?? "")).replace(/```nui[^\n]*\n([\s\S]*?)```/g, (whole, body: string) => {
+  return normalizeComponentFences(String(markdown ?? "").replace(FIXED_LAYOUT_MARK, "").trimStart()).replace(/```nui[^\n]*\n([\s\S]*?)```/g, (whole, body: string) => {
     const r = parseUIBlock(body);
     return r.ok ? blockToMarkdown(r.block) : whole;
   });

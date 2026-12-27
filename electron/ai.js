@@ -7,6 +7,7 @@ const path = require("path");
 const keyVault = require("./keyVault");
 // C-19b：网络传输统一走 aiTransport（Electron net.fetch 优先——Chromium 网络栈继承系统代理；
 // 测试 / 纯 Node 回落 globalThis.fetch）。Node http/https 栈不读系统代理，海外预设需代理才可达。
+const fs = require("fs");
 const { postSSE, getJSON } = require("./aiTransport");
 // C-15：ai-config.json 与 settings.json 共用同一套 JSON 文件读写（BOM / 留档 / 原子写 + fsync）
 const { readJsonObject, writeJsonAtomic } = require("./jsonFile");
@@ -192,9 +193,8 @@ function supportsReasoningEffort(model) {
 // thinking：auto＝保持模型默认（不额外发参数，GLM 沿用 reasoning_effort）；off＝尽量关闭思考；on＝开启并按强度给预算。
 // 各家参数名不同，按服务地址 / 模型名选写法；严格服务端 400 拒收未知参数时剥掉重试一次，并在本进程内记住。
 const THINKING_MODES = ["auto", "off", "on"];
-const EFFORTS = ["low", "high", "max"]; // 界面「低 / 中 / 强」；沿用 GLM 既有取值
-const EFFORT_OPENAI = { low: "low", high: "medium", max: "high" };
-const EFFORT_BUDGET = { low: 2048, high: 8192, max: 24576 }; // 开启思考时额外给的输出额度
+// 各家写法见 thinking.js（D452）
+const { EFFORTS, EFFORT_BUDGET, hostOf, offPlans, onPlan, thinkingParams, rejectsTemperature, wantsMaxCompletionTokens } = require("./thinking");
 const THINK_BUDGET_CAP = 32000;
 // 本地运行时上下文普遍小（4k–16k），加额到 32000 会被服务端 400 拒收。
 const LOCAL_BUDGET_CAP = 16384;
@@ -204,49 +204,118 @@ function likelyReasoning(model) {
   return REASONING_MODEL_RE.test(String(model || ""));
 }
 function budgetCapFor(model, baseUrl) {
-  return thinkingFamily(model, baseUrl) === "ollama" ? LOCAL_BUDGET_CAP : THINK_BUDGET_CAP;
+  return hostOf(baseUrl) === "ollama" ? LOCAL_BUDGET_CAP : THINK_BUDGET_CAP;
 }
 const stripThinking = new Set(); // `${host}|${model}`：已证实不认思考参数
-function thinkingFamily(model, baseUrl) {
-  const m = String(model || "").toLowerCase();
-  let host = "";
-  try { host = new URL(String(baseUrl || "")).host.toLowerCase(); } catch { host = ""; }
-  if (/openrouter\.ai$/.test(host)) return "openrouter";
-  if (/^(localhost|127\.0\.0\.1):11434$/.test(host)) return "ollama";
-  if (/glm/.test(m)) return "glm";
-  if (/qwen|qwq/.test(m)) return "qwen";
-  if (/deepseek/.test(m)) return "deepseek";
-  if (/(^|\/)(gpt-5|o[1-9])/.test(m) || /api\.openai\.com$/.test(host)) return "openai";
-  if (/gemini/.test(m)) return "gemini";
-  return "generic";
+const noTemperature = new Set(); // 同上：已证实不接受自定温度
+const maxCompletion = new Set(); // 同上：max_tokens 须写成 max_completion_tokens
+
+// ---------- 按功能的思考强度 + 关闭思考的逐级尝试（D450）----------
+// 全局「自动」时，下列功能各用自己的强度（默认关闭）；全局「关闭 / 开启」是用户明确的选择，优先。
+// 未列出的功能（导图、洞察、知识抽取等）在「自动」下行为不变。
+const THINKING_LEVELS = ["off", "low", "high", "max"];
+const FEATURE_GROUP = { explain: "explain", ste: "explain", parse: "explain", component: "explain", card_gen: "card_gen" };
+// D452：强度只给正文。组件（component）不思考，语句拆解（parse）最高到「低」——否则整段解释要等最慢的一路。
+/** feature＝功能名；escalate＝本地校验不过后的重做：原本关闭的升到「低」 */
+function resolveThinking(cfg, feature, escalate) {
+  const mode = THINKING_MODES.includes(cfg.thinking) ? cfg.thinking : "auto";
+  const effort = EFFORTS.includes(cfg.reasoningEffort) ? cfg.reasoningEffort : "low";
+  if (mode === "off" || feature === "route") return { mode: "off", effort }; // 材料判型等小分类：恒不思考
+  if (feature === "component") return escalate ? { mode: "on", effort: "low" } : { mode: "off", effort };
+  if (mode === "on") return { mode, effort: feature === "parse" ? "low" : effort };
+  const group = Object.prototype.hasOwnProperty.call(FEATURE_GROUP, String(feature)) ? FEATURE_GROUP[feature] : null;
+  if (!group) return { mode: "auto", effort };
+  const saved = cfg.featureThinking && cfg.featureThinking[group];
+  const level = THINKING_LEVELS.includes(saved) ? saved : "off";
+  if (level === "off") return escalate ? { mode: "on", effort: "low" } : { mode: "off", effort };
+  return { mode: "on", effort: feature === "parse" ? "low" : level };
 }
-/** 按模式 / 强度给出要并入请求体的思考参数（auto 返回 {}） */
-function thinkingParams(mode, effort, model, baseUrl) {
-  const fam = thinkingFamily(model, baseUrl);
-  const e = EFFORTS.includes(effort) ? effort : "low";
-  if (mode === "off") {
-    switch (fam) {
-      case "openrouter": return { reasoning: { enabled: false } };
-      case "ollama": return { think: false };
-      case "openai": return { reasoning_effort: "minimal" };
-      case "gemini": return { reasoning_effort: "none" };
-      case "glm": return { thinking: { type: "disabled" } };
-      case "qwen": return { enable_thinking: false };
-      default: return { enable_thinking: false, thinking: { type: "disabled" } };
-    }
+
+// 「关闭思考」没有统一写法，还有网关收下参数却照样思考（实测 magpie 的 /chat/completions）。
+// 因此逐级尝试：被 4xx 拒收、或正文之前仍先吐思考内容 → 立即换下一种；成功的写法记入 ai-config.json。
+// messages＝同一服务地址下的 Anthropic 兼容接口 /messages（不新增域名）；final＝都不行，接受模型思考。
+const OFF_FINAL_TTL_MS = 24 * 3600 * 1000;
+const offFailed = new Map(); // key → Set(planId)，仅本进程
+const offStrikes = new Map(); // key → 已记住的写法连续失效次数
+const messagesOnBad = new Set(); // key：/messages 不接受「开启思考」参数
+const HIDDEN_THINKING_TOKENS = 64; // 思考内容不返回、只计入用量的服务：超过此数视为没关掉
+function learnedOffPlan(cfg, key) {
+  const v = cfg.thinkingWire && cfg.thinkingWire[key];
+  if (!v || typeof v.plan !== "string") return null;
+  if (v.plan === "final" && !(Date.now() - Number(v.at) < OFF_FINAL_TTL_MS)) return null;
+  return v.plan;
+}
+function pickOffPlan(cfg, key, model) {
+  const plans = offPlans(model, cfg.baseUrl);
+  const learned = learnedOffPlan(cfg, key);
+  const hit = learned && plans.find((p) => p.id === learned);
+  if (hit) return { ...hit, learned: true };
+  const failed = offFailed.get(key) || new Set();
+  return plans.find((p) => p.id === "final" || !failed.has(p.id));
+}
+function saveOffPlan(key, plan) {
+  try {
+    const cfg = readConfig();
+    const all = cfg.thinkingWire && typeof cfg.thinkingWire === "object" && !Array.isArray(cfg.thinkingWire) ? cfg.thinkingWire : {};
+    if (plan) all[key] = { plan, at: Date.now() };
+    else delete all[key];
+    cfg.thinkingWire = all;
+    writeConfig(cfg);
+  } catch { /* 只是缓存：写不进去下次重试 */ }
+}
+function failOffPlan(key, id) {
+  if (!offFailed.has(key)) offFailed.set(key, new Set());
+  offFailed.get(key).add(id);
+}
+/** 一次「关闭思考」的调用成功后：记住写法；已记住的写法连续 3 次仍在思考 → 作废重试 */
+function settleOffPlan(meta) {
+  const p = meta && meta.offPlan;
+  if (!p || !(meta.contentChars > 0)) return;
+  if (p.min) {
+    if (!p.learned) saveOffPlan(p.key, p.id);
+    return;
   }
-  if (mode === "on") {
-    switch (fam) {
-      case "openrouter": return { reasoning: { enabled: true, effort: EFFORT_OPENAI[e] } };
-      case "ollama": return { think: true };
-      case "openai":
-      case "gemini": return { reasoning_effort: EFFORT_OPENAI[e] };
-      case "glm": return supportsReasoningEffort(model) ? { thinking: { type: "enabled" }, reasoning_effort: e } : { thinking: { type: "enabled" } };
-      case "qwen": return { enable_thinking: true, thinking_budget: EFFORT_BUDGET[e] };
-      default: return { enable_thinking: true, thinking: { type: "enabled" }, reasoning_effort: EFFORT_OPENAI[e] };
-    }
+  const hidden = p.reasoningTokens > HIDDEN_THINKING_TOKENS;
+  if (hidden && !p.learned) return failOffPlan(p.key, p.id); // 下次换一种写法
+  if (!(meta.thinkingChars > 0) && !hidden) {
+    offStrikes.delete(p.key);
+    if (!p.learned) saveOffPlan(p.key, p.id);
+    return;
   }
-  return {};
+  const n = (offStrikes.get(p.key) || 0) + 1;
+  offStrikes.set(p.key, n);
+  if (n >= 3) {
+    offStrikes.delete(p.key);
+    failOffPlan(p.key, p.id);
+    saveOffPlan(p.key, null);
+  }
+}
+
+/** OpenAI 形态请求体 → Anthropic Messages 形态（文本与图片） */
+function toMessagesBody(body, thinkingOn) {
+  const system = [];
+  const messages = [];
+  for (const m of body.messages || []) {
+    if (m.role === "system") {
+      system.push(typeof m.content === "string" ? m.content : (m.content || []).map((x) => x.text || "").join("\n"));
+      continue;
+    }
+    const content = typeof m.content === "string" ? m.content : (m.content || []).map((x) => {
+      if (x.type !== "image_url") return { type: "text", text: String(x.text || "") };
+      const url = String((x.image_url && x.image_url.url) || "");
+      const d = /^data:([^;,]+);base64,(.*)$/s.exec(url);
+      return { type: "image", source: d ? { type: "base64", media_type: d[1], data: d[2] } : { type: "url", url } };
+    });
+    messages.push({ role: m.role === "assistant" ? "assistant" : "user", content });
+  }
+  return {
+    model: body.model,
+    ...(system.length ? { system: system.join("\n\n") } : {}),
+    messages,
+    max_tokens: body.max_tokens || (thinkingOn ? THINK_BUDGET_CAP : 16384), // 该接口必填
+    ...(thinkingOn || body.temperature === undefined ? {} : { temperature: body.temperature }), // 开启思考时该接口不接受自定温度
+    stream: true
+  };
 }
 
 function aiConfigPath() {
@@ -257,7 +326,24 @@ function aiConfigPath() {
 // Key、以及从旧版明文配置迁移出来的 Key 都放这里——重启后需重新输入，但绝不留明文在磁盘。
 const sessionKeys = new Map();
 
+// D451：配置常驻内存。以文件签名判新旧——应用内修改、备份恢复、外部改写都会立即生效。
+let configMemo = null; // { path, sig, cfg }
+function fileSig(p) {
+  try {
+    const s = fs.statSync(p, { bigint: true });
+    return `${s.mtimeNs}:${s.size}:${s.ino}`;
+  } catch { return ""; }
+}
 function readConfig() {
+  const p = aiConfigPath();
+  const sig = fileSig(p);
+  if (sig && configMemo && configMemo.path === p && configMemo.sig === sig) return structuredClone(configMemo.cfg);
+  const cfg = loadConfig();
+  const now = fileSig(p); // 读取时可能迁移旧格式并写回
+  configMemo = now ? { path: p, sig: now, cfg: structuredClone(cfg) } : null;
+  return cfg;
+}
+function loadConfig() {
   // C-15：统一走 jsonFile（BOM 容忍 / 非对象留档）
   const cfg = readJsonObject(aiConfigPath(), () => ({
     preset: "goat",
@@ -296,6 +382,7 @@ function readConfig() {
 }
 
 function writeConfig(cfg) {
+  configMemo = null;
   writeJsonAtomic(aiConfigPath(), cfg);
 }
 
@@ -335,6 +422,7 @@ function modelIdsFromJson(json) {
 
 // C-24（Electron 45）：safeStorage 异步化（keyVault）后 getAIConfig / setAIConfig / chatStreamOnce
 // 变 async——调用方（main.js / mindmapEngine*.js / memoryTidy.js / tests）已同步加 await。
+let keyMemo = null; // D451：{ enc, key }，只在本进程内存；密文一变即失效
 async function getAIConfig() {
   const cfg = readConfig();
   const st = await keyVault.strength();
@@ -343,7 +431,8 @@ async function getAIConfig() {
   let keyStorage = "none";
   if (cfg.apiKeyEnc && st !== "none") {
     try {
-      apiKey = await keyVault.decrypt(cfg.apiKeyEnc);
+      if (!keyMemo || keyMemo.enc !== cfg.apiKeyEnc) keyMemo = { enc: cfg.apiKeyEnc, key: await keyVault.decrypt(cfg.apiKeyEnc) };
+      apiKey = keyMemo.key;
     } catch {
       apiKey = "";
     }
@@ -371,6 +460,8 @@ async function getAIConfig() {
     presetName: preset.name,
     reasoningEffort: cfg.reasoningEffort || "low",
     thinking: THINKING_MODES.includes(cfg.thinking) ? cfg.thinking : "auto",
+    featureThinking: Object.fromEntries(["explain", "card_gen"].map((k) => [k, THINKING_LEVELS.includes(cfg.featureThinking?.[k]) ? cfg.featureThinking[k] : "off"])),
+    thinkingWire: cfg.thinkingWire && typeof cfg.thinkingWire === "object" ? cfg.thinkingWire : {},
     presets: PRESET_META
   };
 }
@@ -420,6 +511,11 @@ async function setAIConfig(partial) {
   }
   if (typeof partial.thinking === "string") {
     cfg.thinking = THINKING_MODES.includes(partial.thinking) ? partial.thinking : "auto";
+  }
+  if (partial.featureThinking && typeof partial.featureThinking === "object") {
+    const next = { ...(cfg.featureThinking || {}) };
+    for (const k of ["explain", "card_gen"]) if (THINKING_LEVELS.includes(partial.featureThinking[k])) next[k] = partial.featureThinking[k];
+    cfg.featureThinking = next;
   }
   if (partial.apiKey !== undefined) {
     if (!partial.apiKey) {
@@ -643,7 +739,9 @@ function classifyNetError(err, { cfg, host, streamStarted }) {
 }
 
 // T4（D192）：可选 model 覆盖（导图模型，共用全局服务商地址与 Key）与 maxTokens；缺省时请求体与此前逐字节一致
-function chatStream({ messages, temperature, abortSignal, retry, model, maxTokens }, send) {
+// D450：feature＝按功能取思考强度；escalate＝校验不过后的重做（见 resolveThinking）。缺省两者时行为与此前一致
+function chatStream({ messages, temperature, abortSignal, retry, model, maxTokens, feature, escalate }, send) {
+  const t0 = Date.now();
   const maxAttempts = Math.max(1, Math.min(5, Number(retry && retry.maxAttempts) || 1));
   const onRetry = retry && typeof retry.onRetry === "function" ? retry.onRetry : null;
   let attempt = 1;
@@ -651,7 +749,8 @@ function chatStream({ messages, temperature, abortSignal, retry, model, maxToken
   let budgetRetried = false;
   let stripRetried = false;
   const run = () =>
-    chatStreamOnce({ messages, temperature, abortSignal, model, maxTokens: budget }, send).then((meta) => {
+    chatStreamOnce({ messages, temperature, abortSignal, model, maxTokens: budget, feature, escalate, t0 }, send).then((meta) => {
+      settleOffPlan(meta);
       // D331：思考把输出额度用光、一个正文字都没写 → 放大额度重试一次（正文未产出，重试不会重复计入结果）
       const starved = meta && meta.contentChars === 0 && meta.thinkingChars > 0;
       if (!starved || budgetRetried || !(typeof budget === "number" && budget > 0) || (abortSignal && abortSignal.aborted)) return meta;
@@ -664,6 +763,35 @@ function chatStream({ messages, temperature, abortSignal, retry, model, maxToken
       }
       return run();
     }, async (err) => {
+      // D452：被拒的是温度 / 额度字段而非思考参数 → 只改这一处重发（每个服务与模型各至多一次）
+      if (err && err.status === 400 && err.paramKey && !(abortSignal && abortSignal.aborted)) {
+        const text = String(err.message);
+        if (/temperature/i.test(text) && err.sentTemperature && !noTemperature.has(err.paramKey)) {
+          noTemperature.add(err.paramKey);
+          return run();
+        }
+        if (/max_completion_tokens/i.test(text) && !maxCompletion.has(err.paramKey)) {
+          maxCompletion.add(err.paramKey);
+          return run();
+        }
+      }
+      // D450：这种「关闭思考」的写法不管用 → 换下一种（写法有限且逐个作废，必然终止）
+      const off = err && err.offPlan;
+      if (off && !(abortSignal && abortSignal.aborted)) {
+        const rejected = [400, 404, 405, 415, 422].includes(err.status) || (off.id === "messages" && ([401, 403, 501].includes(err.status) || err.code === "bad_content_type"));
+        if (err.code === "thinking_ignored" || rejected) {
+          if (off.id !== "final") {
+            failOffPlan(off.key, off.id);
+            if (off.learned) saveOffPlan(off.key, null);
+            return run();
+          }
+          offFailed.delete(off.key); // 不带任何思考参数也被拒：问题不在思考参数，之前的判定不作数
+        }
+      }
+      if (err && err.messagesOnKey && err.status >= 400 && err.status < 500 && err.status !== 429 && err.status !== 408 && !messagesOnBad.has(err.messagesOnKey)) {
+        messagesOnBad.add(err.messagesOnKey);
+        return run();
+      }
       // D331：带了思考参数被 400 拒收 → 记住该服务 / 模型不认，剥掉参数立即重试一次
       if (err && err.thinkingParamsSent && err.status === 400 && !stripRetried && !err.streamStarted) {
         stripRetried = true;
@@ -692,11 +820,12 @@ function chatStream({ messages, temperature, abortSignal, retry, model, maxToken
   return run();
 }
 
-async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTokens }, send) {
+async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTokens, feature, escalate, t0 }, send) {
   // v48.12 P0：TTFT / 首字节打点（只测量，不改变任何调用行为）
   const startedAt = Date.now();
   let firstByteMs = null;
   let ttftMs = null;
+  let contentMs = null; // D450：第一个正文字的时间（从 chatStream 发起算，含换写法的重试）
   const cfg = await getAIConfig();
   // 本地模型服务无需 Key
   const needKey = cfg.preset !== "local";
@@ -708,7 +837,7 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
   if (abortSignal && abortSignal.aborted) {
     return Promise.reject(abortErrorOf(abortSignal));
   }
-  const url = new URL(cfg.baseUrl.replace(/\/$/, "") + "/chat/completions");
+  let url = new URL(cfg.baseUrl.replace(/\/$/, "") + "/chat/completions");
   const useModel = (typeof model === "string" && model.trim()) || cfg.model;
   const bodyObj = {
     model: useModel,
@@ -719,27 +848,51 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
     stream_options: { include_usage: true }
   };
   // 思考强度：仅 GLM-5.2+ 接受 reasoning_effort；GLM-5.3 系思考无法关闭，low = 最轻推理档
-  const thinkMode = THINKING_MODES.includes(cfg.thinking) ? cfg.thinking : "auto";
+  const { mode: thinkMode, effort: thinkEffort } = resolveThinking(cfg, feature, escalate);
   const thinkingKey = `${url.host}|${useModel}`;
   let thinkingParamsSent = false;
-  if (thinkMode === "auto") {
+  let offPlan = null;
+  let messagesParams = null; // 非空＝改走 /messages
+  let messagesOnKey = null;
+  if (thinkMode === "off") {
+    offPlan = { ...pickOffPlan(cfg, thinkingKey, useModel), key: thinkingKey };
+    if (offPlan.wire === "messages") messagesParams = offPlan.params;
+    else Object.assign(bodyObj, offPlan.params);
+  } else if (thinkMode === "auto") {
     if (supportsReasoningEffort(useModel)) bodyObj.reasoning_effort = cfg.reasoningEffort || "low";
-  } else if (!stripThinking.has(thinkingKey)) {
-    const extra = thinkingParams(thinkMode, cfg.reasoningEffort, useModel, cfg.baseUrl);
-    if (Object.keys(extra).length) {
-      Object.assign(bodyObj, extra);
+  } else {
+    // 该服务只在 /messages 上认思考参数时，强度也从那里给，否则「低」不起作用
+    let on = onPlan(useModel, cfg.baseUrl, thinkEffort, learnedOffPlan(cfg, thinkingKey) === "messages" && !messagesOnBad.has(thinkingKey));
+    if (on.wire === "messages" && messagesOnBad.has(thinkingKey)) on = { wire: "chat", params: {} };
+    if (on.wire === "messages") {
+      messagesOnKey = thinkingKey;
+      messagesParams = on.params;
+    } else if (!stripThinking.has(thinkingKey) && Object.keys(on.params).length) {
+      Object.assign(bodyObj, on.params);
       thinkingParamsSent = true;
     }
   }
+  if (noTemperature.has(thinkingKey) || rejectsTemperature(useModel, cfg.baseUrl)) delete bodyObj.temperature;
   if (typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens > 0) {
     // D331/D382：思考预算——开启思考时总会给；auto 给会思考的模型（名字可辨时）。
-    const effortBudget = EFFORT_BUDGET[EFFORTS.includes(cfg.reasoningEffort) ? cfg.reasoningEffort : "low"];
-    const extraBudget = thinkMode === "on" || (thinkMode === "auto" && likelyReasoning(useModel)) ? effortBudget : 0;
+    const effortBudget = EFFORT_BUDGET[thinkEffort];
+    const mayThink = thinkMode === "auto" || (offPlan && offPlan.min);
+    const extraBudget = thinkMode === "on" || (mayThink && likelyReasoning(useModel)) ? effortBudget : 0;
     bodyObj.max_tokens = Math.min(budgetCapFor(useModel, cfg.baseUrl), Math.floor(maxTokens) + extraBudget);
+    if (!messagesParams && (maxCompletion.has(thinkingKey) || wantsMaxCompletionTokens(cfg.baseUrl))) {
+      bodyObj.max_completion_tokens = bodyObj.max_tokens;
+      delete bodyObj.max_tokens;
+    }
   }
-  const body = JSON.stringify(bodyObj);
+  const body = JSON.stringify(messagesParams ? { ...toMessagesBody(bodyObj, !!messagesOnKey), ...messagesParams } : bodyObj);
   const headers = { "Content-Type": "application/json" };
   if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+  if (messagesParams) {
+    url = new URL(cfg.baseUrl.replace(/\/$/, "") + "/messages");
+    headers["anthropic-version"] = "2023-06-01";
+    if (cfg.apiKey) headers["x-api-key"] = cfg.apiKey;
+    if (hostOf(cfg.baseUrl) === "anthropic") delete headers.Authorization; // 官方原生接口只认 x-api-key
+  }
   // C-19b：Content-Length 由传输层按 body 自行计算（fetch 规范中手设属 forbidden header，会被忽略）
   return (async () => {
     let streamStarted = false; // 是否已收到响应（收到响应后的失败 = 结果未知，§3.7）
@@ -764,7 +917,11 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
       }
       const e = classifyHttpError(resp.status, errText, { "retry-after": resp.header("retry-after") });
       e.streamStarted = false; // 未开始产出正文，可安全重试
+      e.paramKey = thinkingKey;
+      e.sentTemperature = bodyObj.temperature !== undefined;
       if (thinkingParamsSent) { e.thinkingParamsSent = true; e.thinkingKey = thinkingKey; }
+      if (offPlan) e.offPlan = offPlan;
+      if (messagesOnKey) e.messagesOnKey = messagesOnKey;
       throw e;
     }
 
@@ -776,12 +933,20 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
     let thinkAcc = 0;
     let lastThinkSent = 0;
     let contentAcc = 0; // D331：正文字数（「只有思考没有正文」判定）
+    let ignored = false; // D450：要求关闭思考，却在正文之前收到思考内容
     // C-19a 第 2/8 步：done 只发一次（[DONE] 与收尾双路径共用）；逐行解析抽成 handleLine，
     // 便于流结束时补处理没有换行符的末行
     let doneSent = false;
     let sawDone = false;
     const sendDoneOnce = (p) => {
       if (doneSent) return;
+      // D450：/messages 返回 200 却解析不出任何内容（服务并不真正支持该接口）→ 换下一种写法，不把空回答交给用户
+      if (offPlan && offPlan.wire === "messages" && contentAcc === 0 && thinkAcc === 0) {
+        const e = new Error("该服务的 /messages 没有返回可用内容");
+        e.code = "thinking_ignored";
+        e.offPlan = offPlan;
+        throw e;
+      }
       doneSent = true;
       send({ done: true, ...p });
     };
@@ -800,21 +965,36 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
       lastFrame = data;
       try {
         const json = JSON.parse(data);
-        if (json.usage) {
+        if (json.usage && !messagesParams) {
           const s = sanitizeUsage(json.usage);
           if (s.usage) usage = s.usage;
           usageInvalid = usageInvalid || s.invalid;
+          if (offPlan) offPlan.reasoningTokens = Number(json.usage.completion_tokens_details?.reasoning_tokens) || 0;
         }
-        const choice = json.choices?.[0] || {};
+        let choice = json.choices?.[0] || {};
+        if (messagesParams) {
+          // Anthropic 事件 → 同一套增量形态
+          const mu = json.message?.usage || json.usage;
+          if (mu) usage = { ...(usage || {}), ...sanitizeUsage({ ...(mu.input_tokens != null ? { prompt_tokens: mu.input_tokens } : {}), ...(mu.output_tokens != null ? { completion_tokens: mu.output_tokens } : {}) }).usage };
+          if (json.type === "message_stop") { sawDone = true; return true; }
+          const stop = json.delta?.stop_reason;
+          choice = { finish_reason: stop ? (stop === "max_tokens" ? "length" : "stop") : null, delta: { content: json.delta?.text, reasoning_content: json.delta?.thinking } };
+        }
         if (choice.finish_reason) finishReason = choice.finish_reason;
         const d = choice.delta || {};
         if (ttftMs == null && (d.content || (typeof (d.reasoning_content ?? d.reasoning) === "string" && (d.reasoning_content ?? d.reasoning)))) {
           ttftMs = Date.now() - startedAt;
         }
-        if (d.content) { contentAcc += d.content.length; send({ delta: d.content }); }
+        if (d.content) {
+          if (contentMs == null) contentMs = Date.now() - (t0 || startedAt);
+          contentAcc += d.content.length;
+          send({ delta: d.content });
+        }
         const think = d.reasoning_content ?? d.reasoning;
         if (typeof think === "string" && think) {
           thinkAcc += think.length;
+          // 已记住的写法偶尔失效（网关换了上游）时不中断，由 settleOffPlan 计次
+          if (offPlan && !offPlan.min && !offPlan.learned && contentAcc === 0 && think.trim()) ignored = true;
           const now = Date.now();
           if (now - lastThinkSent > 400) {
             send({ thinking: thinkAcc });
@@ -849,7 +1029,9 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
         } catch {
           json = null;
         }
-        const content = json?.choices?.[0]?.message?.content;
+        const content = messagesParams
+          ? (Array.isArray(json?.content) ? json.content : []).map((c) => (c && c.type === "text" ? c.text : "")).join("")
+          : json?.choices?.[0]?.message?.content;
         if (typeof content === "string" && content) {
           // 整包 JSON：作为一次 delta 发出并正常结束
           if (ttftMs == null) ttftMs = Date.now() - startedAt;
@@ -858,11 +1040,13 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
             if (s.usage) usage = s.usage;
             usageInvalid = usageInvalid || s.invalid;
           }
-          if (json.choices[0].finish_reason) finishReason = json.choices[0].finish_reason;
+          if (contentMs == null) contentMs = Date.now() - (t0 || startedAt);
+          if (json.choices?.[0]?.finish_reason) finishReason = json.choices[0].finish_reason;
+          else if (json.stop_reason) finishReason = json.stop_reason === "max_tokens" ? "length" : "stop";
           contentAcc += content.length;
           send({ delta: content });
-          sendDoneOnce({ usage, finishReason, ttftMs, firstByteMs, usageInvalid });
-          return { usage, finishReason, ttftMs, firstByteMs, usageInvalid, contentChars: contentAcc, thinkingChars: thinkAcc };
+          sendDoneOnce({ usage, finishReason, ttftMs, contentMs, firstByteMs, usageInvalid });
+          return { usage, finishReason, ttftMs, contentMs, firstByteMs, usageInvalid, contentChars: contentAcc, thinkingChars: thinkAcc, offPlan };
         }
       }
       const e = new Error(
@@ -870,6 +1054,7 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
       );
       e.code = "bad_content_type";
       e.retriable = false;
+      if (offPlan) e.offPlan = offPlan;
       e.streamStarted = true;
       throw e;
     }
@@ -883,22 +1068,30 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
         while ((idx = buf.indexOf("\n")) >= 0) {
           const line = buf.slice(0, idx).trim();
           buf = buf.slice(idx + 1);
-          if (handleLine(line)) {
-            sendDoneOnce({ usage, finishReason, ttftMs, firstByteMs, usageInvalid });
-            return { usage, finishReason, ttftMs, firstByteMs, usageInvalid, contentChars: contentAcc, thinkingChars: thinkAcc }; // [DONE] 之后的残余数据不再消费
+          const end = handleLine(line);
+          if (ignored) {
+            const e = new Error("模型未按要求关闭思考");
+            e.code = "thinking_ignored";
+            e.offPlan = offPlan;
+            throw e; // 退出 for await 即断开本次连接
+          }
+          if (end) {
+            sendDoneOnce({ usage, finishReason, ttftMs, contentMs, firstByteMs, usageInvalid });
+            return { usage, finishReason, ttftMs, contentMs, firstByteMs, usageInvalid, contentChars: contentAcc, thinkingChars: thinkAcc, offPlan }; // [DONE] 之后的残余数据不再消费
           }
         }
       }
     } catch (err) {
       if (abortSignal && abortSignal.aborted) throw abortErrorOf(abortSignal);
+      if (err && err.code === "thinking_ignored") throw err;
       // C-23：正文读到一半的失败同样走统一归类——ECONNRESET / net::ERR_CONNECTION_RESET → code:"network"；
       // 看门狗空闲超时保持 code:"timeout"。流已开始 = 结果未知（§3.7），retriable=false。
       throw classifyNetError(err, { cfg, host: url.host, streamStarted: true });
     }
     if (buf.trim()) handleLine(buf.trim()); // 末行没有换行符
     if (sawDone || finishReason) {
-      sendDoneOnce({ usage, finishReason, ttftMs, firstByteMs, usageInvalid });
-      return { usage, finishReason, ttftMs, firstByteMs, usageInvalid, contentChars: contentAcc, thinkingChars: thinkAcc };
+      sendDoneOnce({ usage, finishReason, ttftMs, contentMs, firstByteMs, usageInvalid });
+      return { usage, finishReason, ttftMs, contentMs, firstByteMs, usageInvalid, contentChars: contentAcc, thinkingChars: thinkAcc, offPlan };
     }
     // C-19a 第 2 步：既没有 [DONE] 也没有 finish_reason 的提前收尾 = 截断，不是成功
     const e = new Error("AI 响应在完成前中断：没有收到结束标记，结果可能不完整");
@@ -994,6 +1187,16 @@ async function detectLocalRuntime(probes) {
   };
 }
 
+/** D451：提前与用户配置的 AI 服务建立连接（Chromium 预连接：DNS + TCP + TLS，不发 HTTP 请求）。未配置 Key → 零连接 */
+async function warmUp() {
+  try {
+    const cfg = await getAIConfig();
+    if (!cfg.baseUrl || (cfg.preset !== "local" && !cfg.apiKey)) return false;
+    require("electron").session.defaultSession.preconnect({ url: new URL(cfg.baseUrl).origin, numSockets: 4 });
+    return true;
+  } catch { return false; }
+}
+
 async function testConnection() {
   const cfg = await getAIConfig();
   const needKey = cfg.preset !== "local";
@@ -1022,4 +1225,4 @@ async function getPresetKey(presetId) {
   return sessionKeys.get(presetId) || "";
 }
 
-module.exports = { getAIConfig, setAIConfig, chatStream, testConnection, listModels, detectLocalRuntime, getPresetKey, PRESETS, thinkingParams, thinkingFamily };
+module.exports = { getAIConfig, setAIConfig, chatStream, testConnection, listModels, detectLocalRuntime, getPresetKey, PRESETS, thinkingParams, resolveThinking, warmUp };

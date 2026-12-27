@@ -14,6 +14,7 @@
 // 宿主只读）+ ManualFormHandle 写入。v48.101（D146）：幽灵接受唯一路径＝Alt+Enter。
 // v49.95（D261）：跨页签幽灵草稿层与 Alt+Enter 接受整体退役——输入面不再叠加来源文字提示，
 // 跨页签内容各自保留（文本受控状态不变，解释选单「复制」仍经镜像追加）。
+import { aiGateway } from "../lib/ai";
 import ManualCardEditor, { ManualCardForm, type ManualFormHandle } from "./ManualCardEditor";
 import CardDock, { type CardsTab } from "./CardDock";
 import SidePanel from "./SidePanel";
@@ -80,7 +81,7 @@ function FreeSource({
       {/* 有内容才出现，高度随之展开（collapse-clip）；空态一行即止 */}
       <div className={`collapse-clip wb-free-clip${t ? " is-open" : ""}`}>
         <div className="collapse-inner">
-          <div className="wb-free-acts">
+          <div className="wb-free-acts" onPointerEnter={aiGateway.warm}>
             <button type="button" className={`btn btn-sm ${prefer === "explain" ? "btn-primary" : "btn-outline"}`} disabled={!t} onClick={() => onExplain(t)}>
               {T("AI 解释")}
             </button>
@@ -271,6 +272,7 @@ export default function SelectionPanels({
       onExploration={(item, kpTitle, srcKey) => sel.runExploration(item, kpTitle, srcKey)}
       explainMode={sel.explainMode}
       onExplainModeChange={(m) => sel.changeExplainMode(m)}
+      onExplainTypeChange={(t) => sel.changeExplainType(t)}
       // v48.74（D118 §3④）：生成中「停止」→ ai:abort 取消当前请求
       onStop={() => sel.stopAIRun(panel.kind === "explain" ? "explain" : "cards")}
     />
@@ -557,6 +559,7 @@ export default function SelectionPanels({
       setCardsTab("aicards");
     },
     explainPart: (block, item) => sel.explainPart(block, item),
+    explainPick: (req, onStop) => sel.explainPick(req, onStop),
     makeContrastCards: async (block, item, detail) => {
       await sel.makeContrastCards(block, item, detail);
       if (explainPanel) sel.archiveExplainToThread();

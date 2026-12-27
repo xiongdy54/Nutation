@@ -13,10 +13,10 @@ import { rubySegments } from "../lib/reader/furiganaText";
 import { forwardRef, useImperativeHandle, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { isImeComposing } from "../lib/ime";
-import { cardsApi, needsDateStamp, parseCloze, similaritySearch } from "../lib/cards";
+import { cardsApi, needsDateStamp, parseCloze, similaritySearch, type CardDraft } from "../lib/cards";
 import { bigramJaccard } from "../lib/disambiguateCore.mjs";
-import { mediaPreviewText } from "../lib/media/mediaSegments";
-import { PRECHECK_K, answerDiffers, clipText, manualPrecheckText, shouldRunPrecheck } from "../lib/disambiguateUi";
+import { PRECHECK_K, answerDiffers, manualPrecheckText, shouldRunPrecheck } from "../lib/disambiguateUi";
+import DraftFace from "./genui/DraftFace";
 import { UDC_LEAVES, UDC_MAX, UDC_OTHER, udcLabel } from "../lib/udc";
 import { useDialogA11y } from "../lib/dialogA11y";
 import { attachRipple, settle } from "../lib/press";
@@ -63,14 +63,13 @@ export interface ManualCardPayload {
   tags?: string[];
 }
 
-/** D121 §4.1：保存前预检命中的相似已有卡（已补全答案与来源） */
+/** D121 §4.1：保存前预检命中的相似已有卡（已补全答案与来源；D449 起以候选卡面呈现） */
 interface PrecheckHit {
   id: string;
-  front: string;
-  back: string;
   source: string;
   score: number;
   differs: boolean;
+  draft: CardDraft;
 }
 
 /** ManualCardForm 的宿主句柄——setFrontValue 把外部文本写入第一文本框
@@ -178,6 +177,28 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
   // qa/reverse/图片挖空＝ProseMirror（Range 折叠到末尾）；填空自 v49.245 / D418 起同为 ProseMirror。
   const fieldsRef = useRef<HTMLDivElement | null>(null);
   const pendingFrontCaret = useRef(false);
+  const focusFirstField = (preventScroll: boolean) => {
+    const first = fieldsRef.current?.querySelector<HTMLElement>(".wb-field");
+    if (!first) return;
+    const ta = first.querySelector<HTMLTextAreaElement>("textarea");
+    if (ta) {
+      ta.focus({ preventScroll });
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+      return;
+    }
+    const pm = first.querySelector<HTMLElement>(".ProseMirror");
+    if (pm) {
+      pm.focus({ preventScroll });
+      const s = window.getSelection();
+      if (s) {
+        const range = document.createRange();
+        range.selectNodeContents(pm);
+        range.collapse(false);
+        s.removeAllRanges();
+        s.addRange(range);
+      }
+    }
+  };
   // 媒体插入落点：最近聚焦的字段（默认正面；输入题答案是纯文本，恒插正面）
   const frontEditorRef = useRef<MarkdownEditorApi | null>(null);
   const backEditorRef = useRef<MarkdownEditorApi | null>(null);
@@ -201,26 +222,7 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
   useLayoutEffect(() => {
     if (!pendingFrontCaret.current) return;
     pendingFrontCaret.current = false;
-    const first = fieldsRef.current?.querySelector<HTMLElement>(".wb-field");
-    if (!first) return;
-    const ta = first.querySelector<HTMLTextAreaElement>("textarea");
-    if (ta) {
-      ta.focus({ preventScroll: true });
-      ta.setSelectionRange(ta.value.length, ta.value.length);
-      return;
-    }
-    const pm = first.querySelector<HTMLElement>(".ProseMirror");
-    if (pm) {
-      pm.focus({ preventScroll: true });
-      const s = window.getSelection();
-      if (s) {
-        const range = document.createRange();
-        range.selectNodeContents(pm);
-        range.collapse(false);
-        s.removeAllRanges();
-        s.addRange(range);
-      }
-    }
+    focusFirstField(true);
   }, [front]);
   useImperativeHandle(
     ref,
@@ -291,12 +293,20 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
   const [hits, setHits] = useState<PrecheckHit[] | null>(null);
   const [checking, setChecking] = useState(false);
   const lastChecked = useRef<string | null>(null);
+  const pendingReturnFocus = useRef(false);
+  const hitsShown = !!hits && hits.length > 0;
   const precheckText = manualPrecheckText(mode, typedBlanks[0]?.front ?? front, mode === "cloze" ? toCloze(front) : null);
   useEffect(() => {
     // 面板展开后用户改了 front：面板作废（下次保存重新检索）
     if (hits && precheckText !== lastChecked.current) setHits(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [precheckText]);
+  // D449：「返回修改」收起提示后把光标放回第一个输入框（提示消失的同帧落位）
+  useLayoutEffect(() => {
+    if (!pendingReturnFocus.current || hits) return;
+    pendingReturnFocus.current = false;
+    focusFirstField(false);
+  }, [hits]);
 
   async function onCreateClick() {
     if (shouldRunPrecheck(precheckText, lastChecked.current)) {
@@ -313,11 +323,17 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
           const otherBack = c.backMarkdown ?? "";
           list.push({
             id: c.id,
-            front: c.frontMarkdown || c.noteText || f.front || "",
-            back: otherBack,
             source: title ? `《${title}》${author}` : T("来源未知"),
             score: f.score,
-            differs: answerDiffers(mode === "typed" ? typedAnswerText : back, otherBack, bigramJaccard(mode === "typed" ? typedAnswerText : back, otherBack))
+            differs: answerDiffers(mode === "typed" ? typedAnswerText : back, otherBack, bigramJaccard(mode === "typed" ? typedAnswerText : back, otherBack)),
+            draft: {
+              cardType: c.cardType || "qa",
+              contextPrefix: c.contextPrefix ?? undefined,
+              front: c.frontMarkdown || c.noteText || f.front || "",
+              back: otherBack,
+              answerSpec: c.answerSpec ?? null,
+              dictJson: c.dictJson ?? null
+            }
           });
         }
         if (list.length > 0) {
@@ -371,6 +387,13 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
     return text;
   }
 
+  /** D449：「返回修改」收起提示、重置本次预检（未改题面再次制卡仍会重新检查），并聚焦第一个输入框 */
+  function returnToEdit() {
+    pendingReturnFocus.current = true;
+    lastChecked.current = null;
+    setHits(null);
+  }
+
   const canSave =
     mode === "typed"
       ? typedBlanks.length > 0 || (Boolean(front.trim()) && Boolean(plainAnswer.trim()))
@@ -380,40 +403,43 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
         ? Boolean(front.trim()) && Boolean(back.trim())
         : parseCloze(toCloze(front)).ords.length > 0;
 
-  // D121 §4.1：相似已有卡预检面板（内联、不弹窗；每个 front 文本只出现一次）；modal / dock 两种形态共用
+  // D121 §4.1 / D449：相似已有卡预检面板（内联、不弹窗；每个 front 文本只出现一次）；modal / dock 共用。
+  // 卡片复用新版候选卡面 DraftFace；操作按钮不再放在面板内（改由 v49.276 表单页脚主按钮承担）
   const hitsPanel =
     hits && hits.length > 0 ? (
-          <div className="manual-similar" data-testid="manual-similar-panel" role="region" aria-label={T("相似已有卡")}>
-            <p className="manual-similar-title">{T("发现 {n} 张相似已有卡——确认不是重复或矛盾后再保存", { n: hits.length })}</p>
-            <ul className="manual-similar-list">
-              {hits.map((h) => (
-                <li key={h.id} className="manual-similar-item" data-testid="manual-similar-item">
-                  <div className="disamb-candidate-q">{clipText(mediaPreviewText(h.front), 80)}</div>
-                  <div className="disamb-candidate-a">{T("答：")}{clipText(mediaPreviewText(h.back), 60) || T("（无）")}</div>
-                  <div className="disamb-candidate-meta">
-                    <span>{h.source}</span>
-                    <span className="mono">{T("相似 {n}%", { n: Math.round(h.score * 100) })}</span>
-                    {h.differs && <span className="disamb-tag">{T("答案不同")}</span>}
-                    {onDisambiguate && (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm manual-similar-disamb"
-                        disabled={saving}
-                        onClick={() => void save(h.id)}
-                      >
-                        {T("保存并辨析")}
-                      </button>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-            <div className="manual-similar-actions">
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setHits(null)}>{T("返回修改")}</button>
-              <button type="button" className="btn btn-secondary btn-sm" disabled={saving} onClick={() => void save()}>{T("仍然保存")}</button>
-            </div>
-          </div>
-        
+      <div className="manual-similar" data-testid="manual-similar-panel" role="region" aria-label={T("相似已有卡")}>
+        <p className="manual-similar-title">{T("发现 {n} 张相似已有卡——确认不是重复或矛盾后再保存", { n: hits.length })}</p>
+        <ul className="manual-similar-list">
+          {hits.map((h) => (
+            <li key={h.id} className="ai-draft card-outlined manual-similar-item" data-testid="manual-similar-item">
+              <DraftFace
+                draft={h.draft}
+                meta={
+                  <>
+                    <span>{T("相似 {n}%", { n: Math.round(h.score * 100) })}</span>
+                    {h.differs && <span className="is-warn">{T("答案不同")}</span>}
+                  </>
+                }
+              />
+              <div className="ai-draft-foot">
+                <div className="manual-similar-foot">
+                  <span className="manual-similar-source" title={h.source}>{h.source}</span>
+                  {onDisambiguate && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm manual-similar-disamb"
+                      disabled={saving}
+                      onClick={() => void save(h.id)}
+                    >
+                      {T("保存并辨析")}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </div>
     ) : null;
 
   // D427：输入题的答案区（两种形态共用）
@@ -470,7 +496,8 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !isImeComposing(e) && canSave && !saving && !checking) {
               e.preventDefault();
-              void onCreateClick();
+              if (hitsShown) void save();
+              else void onCreateClick();
             }
           }}
         >
@@ -539,18 +566,24 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
             {T("更多")}
             <IconChevronDown size={12} className={moreOpen ? "is-flip" : undefined} />
           </button>
-          <button
-            ref={createBtnRef}
-            className="btn btn-primary"
-            disabled={saving || checking || !canSave}
-            title="Ctrl+Enter"
-            onClick={(e) => {
-              settle(e.currentTarget);
-              void onCreateClick();
-            }}
-          >
-            {saving ? T("保存中…") : checking ? T("检查中…") : T("制卡")}
-          </button>
+          <div className="wb-foot-actions">
+            {hitsShown && (
+              <button type="button" className="btn btn-secondary" onClick={returnToEdit}>{T("返回修改")}</button>
+            )}
+            <button
+              ref={createBtnRef}
+              className="btn btn-primary"
+              disabled={saving || checking || !canSave}
+              title="Ctrl+Enter"
+              onClick={(e) => {
+                settle(e.currentTarget);
+                if (hitsShown) void save();
+                else void onCreateClick();
+              }}
+            >
+              {saving ? T("保存中…") : checking ? T("检查中…") : hitsShown ? T("仍然保存") : T("制卡")}
+            </button>
+          </div>
         </div>
       </>
     );
@@ -681,6 +714,9 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
 
         <div className="form-actions">
           <button className="btn btn-secondary" onClick={onCancel}>{T("取消")}</button>
+          {hitsShown && (
+            <button type="button" className="btn btn-secondary" onClick={returnToEdit}>{T("返回修改")}</button>
+          )}
           <button
             ref={createBtnRef}
             className="btn btn-primary"
@@ -688,10 +724,11 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
             onClick={(e) => {
               // D88 §4.2：settle 回弹＝真实点击主 CTA 的按压反馈（Exaggeration；animationend 自摘）
               settle(e.currentTarget);
-              void onCreateClick();
+              if (hitsShown) void save();
+              else void onCreateClick();
             }}
           >
-            {saving ? T("保存中…") : checking ? T("检查相似卡…") : T("创建卡片")}
+            {saving ? T("保存中…") : checking ? T("检查相似卡…") : hitsShown ? T("仍然保存") : T("创建卡片")}
           </button>
         </div>
     </>

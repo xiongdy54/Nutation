@@ -207,7 +207,7 @@ export function parseSteMarkers(answer: string): SteMarkers {
 
 /** 剥掉机器标记后的正文（渲染层不需要——HTML 注释本身不渲染；供相似性比较用） */
 export function stripSteMarkers(answer: string): string {
-  return String(answer ?? "").replace(/<!--ste:[a-zA-Z]+=[^>]*-->/g, "");
+  return String(answer ?? "").replace(/<!--(?:ste:[a-zA-Z]+=[^>]*|nui:fixed)-->/g, "");
 }
 
 // ---------- 事后建议的「改写≈原文」判定（D91 §5.5） ----------
