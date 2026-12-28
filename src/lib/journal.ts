@@ -50,6 +50,8 @@ export interface ShortcutStatus {
   addMaterial: { enabled: boolean; accelerator: string; registered: boolean; error: string | null };
   /** D123：独立制卡台窗口全局快捷键 */
   workbench: { enabled: boolean; accelerator: string; registered: boolean; error: string | null };
+  /** D456：查词小窗 */
+  quickDict: { enabled: boolean; accelerator: string; registered: boolean; error: string | null };
   hideOnBlur: boolean;
   autoLaunch: boolean;
 }

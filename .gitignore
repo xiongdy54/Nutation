@@ -55,3 +55,6 @@ tests/kg-graph.app.log
 tests/tmp-kga-*
 tests/kg-atlas.app.log
 __pycache__/
+
+# D456：跨软件取词程序的编译产物
+native/textgrab/bin/

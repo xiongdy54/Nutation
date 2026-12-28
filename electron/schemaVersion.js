@@ -5,12 +5,16 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
-const SCHEMA_VERSION = 15; // 每新增一个 MIGRATIONS 项就 +1，并与最后一项的 version 相等
+const SCHEMA_VERSION = 16; // 每新增一个 MIGRATIONS 项就 +1，并与最后一项的 version 相等
 
 // C-18a（审计）：due 表达式——只在「JSON 合法且 $.due 是数值」时取出，其余一律为 NULL
 // （NULL = 交给 JS 精确判定，见 db.js 的 TODAY_QUEUE_DUE_SQL 快速路径）。
 // 建索引与查询必须引用**同一个常量字符串**，SQLite 才能把查询表达式匹配到索引。
 const DUE_EXPR = "(CASE WHEN json_valid(fsrs_json) AND json_type(fsrs_json, '$.due') IN ('integer','real') THEN json_extract(fsrs_json, '$.due') END)";
+
+// D457：由正文推出的小值。建索引与查询必须用同一写法，SQLite 才会从索引取值而不读正文。
+const DOC_LENGTH_EXPR = "length(markdown)";
+const DOC_HEAD_EXPR = "substr(markdown, 1, 600)";
 
 /** 未来的迁移写在这里：{ version: 6, name: "…", up(db) { db.exec("…") } }（当前最后一项为 version 9）。禁止修改已发布的项。 */
 const MIGRATIONS = [
@@ -335,6 +339,21 @@ const MIGRATIONS = [
       const cols = db.prepare("PRAGMA table_info(cards)").all().map((c) => c.name);
       if (!cols.includes("answer_spec_json")) db.exec("ALTER TABLE cards ADD COLUMN answer_spec_json TEXT");
     }
+  },
+  {
+    // v49.284 / D457：documents 的 is_deleted / updated_at 排在 markdown 之后，SQLite 读它们要翻过整本正文的溢出页，
+    // 于是每次列书架 / 关联书名的耗时都正比于全库正文总量。两个索引把小字段与由正文推出的小值
+    //（字数、开头一段）放进索引页，查询不再触碰正文。正文建册后不改，索引只在建册与删书时更新。
+    version: 16,
+    name: "documents_metadata_indexes",
+    up(db) {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_documents_item_meta
+          ON documents(library_item_id, is_deleted, id, updated_at, ${DOC_LENGTH_EXPR}, ${DOC_HEAD_EXPR});
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_id_meta
+          ON documents(id, is_deleted, library_item_id, updated_at, ${DOC_LENGTH_EXPR});
+      `);
+    }
   }
 ];
 
@@ -386,4 +405,4 @@ function runMigrations(db) {
   return v;
 }
 
-module.exports = { SCHEMA_VERSION, MIGRATIONS, DUE_EXPR, DbTooNewError, readUserVersion, assertNotTooNew, snapshotBeforeMigration, runMigrations };
+module.exports = { SCHEMA_VERSION, MIGRATIONS, DUE_EXPR, DOC_LENGTH_EXPR, DOC_HEAD_EXPR, DbTooNewError, readUserVersion, assertNotTooNew, snapshotBeforeMigration, runMigrations };

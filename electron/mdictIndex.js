@@ -52,7 +52,8 @@ function readKeys(file) {
   return keys;
 }
 
-function buildIndex(mdxPath, outFile, onProgress = () => {}) {
+/** onText：每条正文记录回调一次（D459 据此找出散放的图片与发音） */
+function buildIndex(mdxPath, outFile, onProgress = () => {}, onText = null) {
   const tmp = outFile + ".tmp";
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   fs.rmSync(tmp, { force: true });
@@ -98,8 +99,11 @@ function buildIndex(mdxPath, outFile, onProgress = () => {}) {
     // 释义全文：按记录在文件中的顺序读取，每个数据块只解压一次
     const addFts = db.prepare("INSERT INTO fts (rowid, body) VALUES (?,?)");
     for (const [off, id] of [...first].sort((a, b) => a[0] - b[0])) {
-      if (keys[id - 1].key.startsWith("@")) continue;
+      const internal = keys[id - 1].key.startsWith("@");
+      if (internal && !onText) continue;
       const html = mdx.text(off, endOf(off));
+      onText?.(html);
+      if (internal) continue;
       if (html.startsWith("@@@LINK=")) continue;
       const body = glossText(html.slice(0, HTML_CAP));
       if (body) addFts.run(id, [...tokens(body)].join(" "));
@@ -122,6 +126,7 @@ function buildIndex(mdxPath, outFile, onProgress = () => {}) {
     const meta = db.prepare("INSERT INTO meta (k, v) VALUES (?,?)");
     meta.run("version", String(INDEX_VERSION));
     meta.run("size", String(fs.statSync(mdxPath).size));
+    meta.run("dir", path.basename(path.dirname(mdxPath)));
     db.exec("COMMIT");
     db.exec("CREATE INDEX idx_keys_norm ON keys(norm)");
     db.exec("ANALYZE");

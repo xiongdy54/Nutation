@@ -167,7 +167,7 @@ export default function DictCards({ parts, hit, reading, acceptedKeys, onAccept 
       ])}
       {made.map((card) => show(card, true))}
       {(running || failed.length > 0 || noAi || rest.length > 0 || unusable > 0) && (
-        <div className="dict-ai" role="status">
+        <div className="dict-ai" role="status" data-running={running || undefined}>
           {unusable > 0 && <span>{T("{n} 条所选内容里找不到这个词，无法制卡", { n: unusable })}</span>}
           {running && <span>{T("AI 卡片生成中…")}</span>}
           {!running && failed.length > 0 && (

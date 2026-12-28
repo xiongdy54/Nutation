@@ -181,7 +181,7 @@ const COUNT_ONLY = {
     "library:list", "library:doc", "library:itemByDoc", "library:readBookFile", "library:readPdfFile",
     "library:pasteAnchor",
     "library:pdfCoverCandidates", "library:pdfCoverSource",
-    "library:readFileBytes", "library:readContentImages", "library:readEbookFile",
+    "library:readFileBytes", "library:statBookFile", "library:readBookRange", "library:readEbookFile",
     "extracts:listDue", "extracts:listAll", "extracts:get", "extracts:chain",
     "limits:usage", "limits:state", "limits:validate", "session:queue", "session:counts", "undo:info",
     "cards:listTags", "cards:get", "cards:genInfo", "cards:listDue", "cards:todayQueue", "cards:listAll",
@@ -223,7 +223,8 @@ const COUNT_ONLY = {
   ],
   "窗口 / 壳层 / 日志（非学习行为）": [
     "win:minimize", "win:maximize", "win:close",
-    "win:workbench", "win:workbenchResize", "win:cardsChanged", "shell:openExternal", "app:relaunch",
+    "win:workbench", "win:workbenchResize", "win:workbenchTakeExplain",
+  "dictWin:answer", "dictWin:drag", "dictWin:explain", "dictWin:hide", "dictWin:open", "dictWin:painted", "dictWin:pin", "dictWin:ready", "dictWin:resize", "win:cardsChanged", "shell:openExternal", "app:relaunch",
     "logs:rendererError", "logs:openFolder",
     "capture:hide", "capture:ready", "library:requestAdd", "shortcuts:apply",
   ],

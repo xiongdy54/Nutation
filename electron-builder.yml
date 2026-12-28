@@ -114,6 +114,10 @@ compression: normal
 # 顶层白名单（见 win 段注释），所以用 afterPack 钩子。
 afterPack: scripts/after-pack-prune-native.cjs
 win:
+  # D456：跨软件取词程序（scripts/build-textgrab.mjs 编译；缺失时仅告警，应用内退回手动输入）
+  extraResources:
+    - from: native/textgrab/bin/win32-${arch}/textgrab.exe
+      to: textgrab/textgrab.exe
   target:
     - target: nsis
       arch:

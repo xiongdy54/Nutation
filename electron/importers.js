@@ -1,11 +1,11 @@
 // M6-1（v26）导入格式扩展：Word(.docx，含内嵌图) / TXT / Markdown → markdown（主进程侧纯转换，不碰 DB）
 // 规格：AI_DEVELOPMENT_GUIDE.md §9.1 M6-1。转换在主进程完成（mammoth/turndown 皆 Node 可用），
-// 渲染层只经 IPC 传文件路径与接收结果；图片字节由 db 层落 assets（kind=image-content），读侧随合成 EPUB 内嵌。
+// 渲染层只经 IPC 传文件路径与接收结果；图片字节由 db 层落 assets（kind=image-content），阅读时经 bookasset:// 取。
+const { sniffMedia } = require("./importMedia");
 const mammoth = require("mammoth");
 const TurndownService = require("turndown");
 
 // 单书内嵌图片总量上限（沿用 createAssetForItem 的 10MB 思路，按书计）
-const MAX_WORD_IMAGES_TOTAL_BYTES = 10 * 1024 * 1024;
 // DOCX 结构深度上限（F40 C-03）：mammoth 按 DOM 递归转换，表格套表格 200 层会把导入拖死。
 // 超限时降级为纯文本（保留 w:t 文本），不进入递归转换。
 const MAX_DOCX_NESTING_DEPTH = 64;
@@ -65,15 +65,6 @@ function docxXmlToPlainMarkdown(xml) {
 }
 
 // mammoth 产出的 contentType → 资产扩展名（EMF/WMF 等浏览器不可渲染的格式直接跳过）
-const MIME_TO_EXT = {
-  "image/png": "png",
-  "image/jpeg": "jpg",
-  "image/jpg": "jpg",
-  "image/gif": "gif",
-  "image/webp": "webp",
-  "image/bmp": "bmp",
-  "image/x-ms-bmp": "bmp",
-};
 
 // turndown（主进程直跑，内部自带 domino DOM）；ATX 标题（# ）是合成管线 splitMarkdownChapters 的章节切分前提
 const turndown = new TurndownService({
@@ -82,13 +73,31 @@ const turndown = new TurndownService({
   bulletListMarker: "-",
 });
 
+/** 单元格文字；图片等媒体保留为 markdown 引用（只取 textContent 会把它们丢掉，D458） */
+function cellText(cell) {
+  let out = "";
+  for (const n of Array.from(cell.childNodes)) {
+    if (n.nodeType === 3) out += n.nodeValue || "";
+    else if (n.nodeName === "IMG") out += ` ![${String(n.getAttribute("alt") || "").replace(/[[\]\n]/g, " ")}](${n.getAttribute("src") || ""}) `;
+    else if (n.nodeType === 1) out += cellText(n);
+  }
+  return out;
+}
+
+/** 版式表格：没有并列的列，或表中套表——按普通正文处理，不压成一格 */
+function isLayoutTable(tableNode) {
+  if (tableNode.querySelector("table")) return true;
+  const rows = Array.from(tableNode.querySelectorAll("tr"));
+  return Boolean(tableNode.querySelector("img")) && rows.every((r) => r.querySelectorAll("th,td").length < 2);
+}
+
 // Word 表格 → GFM 管道表（mammoth 输出 <table>；turndown 默认不识别表格会拍平文本，此处直接按 DOM 结构转）
 function tableToGfm(tableNode) {
   const rows = Array.from(tableNode.querySelectorAll("tr"));
   if (!rows.length) return "";
   const grid = rows.map((r) =>
     Array.from(r.querySelectorAll("th,td")).map((c) => {
-      const t = String(c.textContent || "").replace(/\s+/g, " ").replace(/\|/g, "\\|").trim();
+      const t = cellText(c).replace(/\s+/g, " ").replace(/\|/g, "\\|").trim();
       return t || " ";
     })
   );
@@ -107,7 +116,7 @@ function tableToGfm(tableNode) {
 
 turndown.addRule("gfmTable", {
   filter: (node) => node.nodeName === "TABLE",
-  replacement: (_content, node) => "\n\n" + tableToGfm(node) + "\n\n",
+  replacement: (content, node) => (isLayoutTable(node) ? `\n\n${content}\n\n` : "\n\n" + tableToGfm(node) + "\n\n"),
 });
 
 /**
@@ -118,9 +127,10 @@ async function wordToMarkdown(buf) {
   // C-03：先量结构深度。深嵌套表格是 mammoth 的递归炸弹，必须在转换前拦下。
   // document.xml 的读取失败仍交给 mammoth 报它自己的可读错误（保持原有行为）。
   let documentXml = null;
+  let zip = null;
   try {
     const JSZip = require("jszip");
-    const zip = await JSZip.loadAsync(buf);
+    zip = await JSZip.loadAsync(buf);
     const f = zip.file("word/document.xml");
     if (f) documentXml = await f.async("string");
   } catch {
@@ -146,15 +156,16 @@ async function wordToMarkdown(buf) {
       { buffer: buf },
       {
         convertImage: mammoth.images.imgElement(async (image) => {
-          const contentType = String(image.contentType || "").toLowerCase();
-          const ext = MIME_TO_EXT[contentType];
-          if (!ext) {
+          // 读不到（链接到外部文件）或浏览器显示不了（EMF / WMF / TIFF）：计数并留说明，不连累整份文档
+          const bytes = await image.read().catch(() => null);
+          const type = bytes && sniffMedia(bytes);
+          if (!type || type.kind !== "image") {
             skippedImages += 1;
             return { src: "" };
           }
-          const bytes = await image.read(); // mammoth image.read() → Promise<Buffer>
-          images.push({ filename: `img-${images.length}.${ext}`, bytes, mediaType: contentType });
-          return { src: `img-${images.length - 1}.${ext}` };
+          const filename = `img-${images.length}.${type.ext}`;
+          images.push({ filename, kind: "image", bytes });
+          return { src: filename };
         }),
       }
     );
@@ -173,14 +184,24 @@ async function wordToMarkdown(buf) {
     throw new Error(`Word 文档结构无法解析：${e instanceof Error ? e.message : String(e)}`);
   }
 
-  // 清掉未支持格式留下的空 <img src="">；turndown 收 HTML 出 markdown
-  const html = String(result.value || "").replace(/<img\b[^>]*\bsrc=""[^>]*>/g, "");
-  const markdown = turndown.turndown(html).trim();
-
-  const total = images.reduce((n, im) => n + im.bytes.length, 0);
-  if (total > MAX_WORD_IMAGES_TOTAL_BYTES) {
-    throw new Error(`Word 文档内嵌图片总量 ${(total / 1024 / 1024).toFixed(1)}MB 超过 10MB 上限，请压缩后重试`);
+  // 没取到的图只留说明文字；turndown 收 HTML 出 markdown
+  const html = String(result.value || "").replace(/<img\b[^>]*\bsrc=""[^>]*>/g, (tag) => /\balt="([^"]*)"/.exec(tag)?.[1] ?? "");
+  let markdown = turndown.turndown(html).trim();
+  // mammoth 不认内嵌音视频，也就没有位置信息：附在文末，至少不丢
+  const embedded = zip ? zip.file(/^word\/(?:media|embeddings)\/[^/]+\.(?:mp3|m4a|wav|wma|aac|ogg|flac|mp4|m4v|mov|webm|avi|wmv)$/i) : [];
+  let n = 0;
+  for (const f of embedded) {
+    const bytes = await f.async("nodebuffer");
+    const type = sniffMedia(bytes, f.name.split(".").pop());
+    if (!type || type.kind === "image") {
+      skippedImages += 1;
+      continue;
+    }
+    const filename = `${type.kind === "video" ? "vid" : "aud"}-${n++}.${type.ext}`;
+    images.push({ filename, kind: type.kind, bytes });
+    markdown += `\n\n![${f.name.split("/").pop()}](${filename})`;
   }
+
   return { markdown, images, messages: result.messages || [], skippedImages };
 }
 
@@ -312,7 +333,6 @@ module.exports = {
   txtToMarkdown,
   markdownFromText,
   titleFromFilename,
-  MAX_WORD_IMAGES_TOTAL_BYTES,
 };
 
 // ---------- PDF 基础文本导入（M6-2，v27：pdfjs-dist 主进程提纯文本 → 合成 EPUB；扫描版 OCR 不在本批） ----------

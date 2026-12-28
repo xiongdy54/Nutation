@@ -4,6 +4,7 @@
 // 内核可替换：未来如需更换引擎（如 epub.js 兜底 adapter，见文档可选池），业务代码与存量数据（cfi+anchorText 双锚）不受影响。
 // 表述红线：CFI 绑定特定 EPUB 结构、并非永久 ID；定位体系是「可降级恢复」（cfi → 章节索引+文本 → 全文搜索），不是零失效。
 
+import type { BookFile } from "../bookBytes";
 export type ReaderLocation = { cfi?: string; fraction?: number; pageIndex?: number };
 
 /** 阅读模式：开放配置对象（未来可扩展字段，不使用封闭枚举） */
@@ -22,6 +23,8 @@ export interface ReaderSelection {
   pageIndex?: number;
   /** 选区起点附近的原文片段（文本级兜底锚点，约 ≤60 字） */
   anchorText: string;
+  /** D456：选区所在段落（PDF 为整页文字）与选区起点在其中的位置 */
+  passage?: { text: string; offset: number };
   /** 选区含注音时的 ruby 形式（<ruby>汉字<rt>读音</rt></ruby>）；text 恒为剔除注音后的正文 */
   rubyText?: string;
 }
@@ -93,7 +96,10 @@ export interface SectionUnitInfo {
 /** 打开书的数据源：原书字节（EPUB/MOBI/FB2/CBZ/PDF） */
 export type BookSource = {
   kind: "bytes";
-  bytes: Uint8Array;
+  /** 整本字节（PDF、合成 EPUB）；与 file 二选一 */
+  bytes?: Uint8Array;
+  /** 按需读取的文件（D457：EPUB / 被动兼容电子书） */
+  file?: BookFile;
   /** 文件名（供内核识别格式） */
   name: string;
 };

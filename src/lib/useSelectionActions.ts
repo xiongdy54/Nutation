@@ -32,6 +32,7 @@ import type { ImageResolveResult } from "./genui/imageAPI";
 import { paragraphContext } from "./selectionContext";
 import { buildVocabCardDrafts, isVocabSelection, mostlyJapanese, resolveLookupLanguage, type DictionaryEntry, type ReadingContext, type VocabDraft } from "./dict";
 import { buildManager, buildReadingContext, lookupWord } from "./dictClient";
+import { registerQuickDictHost } from "./quickDict";
 import { libraryApi } from "./library";
 import { normalizeShape, shapeBBox, type OcclusionRect, type OcclusionShape, type OcclusionViewerHandoff } from "./occlusion";
 import { eventBus } from "./eventbus";
@@ -102,6 +103,8 @@ export interface SelectionActionsAdapter {
   selectionSurrounding?: () => { before: string; after: string } | null;
   /** 本次制卡的完整源文本（短材料锚点键的长度门控输入） */
   sourceTextRef: MutableRefObject<string>;
+  /** D456：选区所在段落与起点位置；取不到返回 null（回落到 bodyText 中第一次出现处） */
+  selectionPassage?: () => { text: string; offset: number } | null;
   /** 正文全文（查词原句上下文的定位底本） */
   bodyText?: string;
   /** D441：手动查词没有原句时，用当前正文判断纯汉字词是不是日语（缺省用 bodyText） */
@@ -1904,11 +1907,15 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   // ---------- M7 查词（v32，D31）：选中单词 → DictPanel（原文即显→Loading→填充/错误），在线绝不阻塞 ----------
   /** 原句上下文：markdown 全文定位选中词前后各 ~120 字（引擎书无 markdown 时用锚点文本兜底） */
   const lookupReadingRef = useRef<{ text: string; reading: string | null } | null>(null);
-  function sentenceContext(raw: string): string {
+  const lookupPassageRef = useRef<{ raw: string; text: string; at: number } | null>(null);
+  function sentenceContext(raw: string): { text: string; at: number | null } {
+    const own = lookupPassageRef.current;
+    if (own?.raw === raw) return own;
     const body = String(A().bodyText ?? "");
     const idx = body ? body.indexOf(raw) : -1;
-    if (idx >= 0) return body.slice(Math.max(0, idx - 120), idx + raw.length + 120);
-    return A().anchorText() || raw;
+    if (idx < 0) return { text: A().anchorText() || raw, at: null };
+    const from = Math.max(0, idx - 400);
+    return { text: body.slice(from, idx + raw.length + 400), at: idx - from };
   }
   async function runLookup(forceLocal = false, rawOverride?: string, readingArg?: string | null) {
     const raw = (rawOverride ?? A().selectionText() ?? "").trim();
@@ -1923,9 +1930,11 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     const seq = ++dictSeqRef.current;
     const typed = dictTypedRef.current === raw;
     const loc = A().lookupLocator();
+    const around = typed ? null : sentenceContext(raw);
     const reading = buildReadingContext({
       selectedText: raw,
-      contextText: typed ? "" : sentenceContext(raw),
+      contextText: around?.text ?? "",
+      contextOffset: around?.at,
       documentId: A().sourceContext().documentId ?? null,
       cfi: loc.cfi ?? null,
       pageIndex: loc.pageIndex ?? null,
@@ -1975,6 +1984,14 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     }
   }
   /** D441：不选文字直接打开查词面板 */
+  // D456：全局查词快捷键——本页有选区时直接用本页的侧边词典（保留出处），没有则交给查词小窗
+  const quickDictRef = useRef((): boolean => false);
+  quickDictRef.current = () => {
+    if (!A().selectionText()?.trim()) return false;
+    actLookupWord();
+    return true;
+  };
+  useEffect(() => registerQuickDictHost(() => quickDictRef.current()), []);
   function openDictPanel() {
     dictSeqRef.current++;
     dictTypedRef.current = "";
@@ -2006,6 +2023,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     // 注音读音：选区自带振り仮名 / ruby 时按读音兜底查词（furigana.ts）
     const ruby = A().selectionRuby?.() ?? null;
     const known = ruby ? rubyReading(ruby) : null;
+    const passage = A().selectionPassage?.();
+    lookupPassageRef.current = passage ? { raw: t.trim(), text: passage.text, at: passage.offset + (t.length - t.trimStart().length) } : null;
     A().rememberAnchor(t);
     A().clearSelection();
     setDictManualLangBoth(null); // v38（D35）：新选词重置手动语言

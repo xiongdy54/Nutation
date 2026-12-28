@@ -71,6 +71,14 @@ export const IconClose = (p: IconProps) => (
   </Svg>
 );
 
+/** 固定窗口（D456） */
+export const IconPin = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 17v5" />
+    <path d="M9 3h6l-1 7 3 3v2H7v-2l3-3-1-7Z" />
+  </Svg>
+);
+
 /** 侧栏开关（v49.105 / D271：阅读器两态侧栏） */
 export const IconSidebar = (p: IconProps) => (
   <Svg {...p}>

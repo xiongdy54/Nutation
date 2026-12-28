@@ -56,6 +56,8 @@ app.setAppUserModelId(NUTATION_APP_ID);
 const annotationRange = require("./annotationRange");
 // C-08：bookasset:// 路径解析（纯函数，越界/非法 id 返回 null）
 const { resolveBookassetPath } = require("./bookassetPath");
+const bookFiles = require("./bookFiles"); // D457
+const { localizeMedia } = require("./importMedia"); // D458
 const assetRemote = require("./assetRemote");
 // C-09：权限请求默认拒绝（仅剪贴板写入放行），创建任何窗口前安装
 const { installPermissionHandlers } = require("./permissions");
@@ -248,6 +250,7 @@ const dictStore = require("./dictStore");
 const quickCapture = require("./quickCapture");
 // D123：独立制卡台窗口与系统托盘（见 docs/design/CARD-WORKBENCH-D123.md）
 const workbenchWindow = require("./workbenchWindow");
+const dictWindow = require("./dictWindow"); // D456：查词小窗
 // v48.89（D132，设计 docs/design/PLUGIN-SYSTEM-D132.md）：插件/主题宿主——惰性扫描（启动主流程
 // 不触碰插件目录，§4.7），对 <userData>/plugins/ 零写入（§4.6）；IPC 四通道 + plugins:changed 广播在其内注册
 const pluginHost = require("./pluginHost");
@@ -269,7 +272,8 @@ const {
 } = require("./importers");
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: "bookasset", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+  // corsEnabled：图片制卡要在页面里 fetch 正文图片的字节（D458）；配合 serveFile 的允许跨源响应头
+  { scheme: "bookasset", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
   { scheme: "nuiimg", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
   // D392：云端 TTS 音频缓存（只读 userData/cache/tts，文件名＝内容哈希）
   { scheme: "nuitts", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
@@ -450,11 +454,13 @@ ipcMain.handle("settings:set", (_e, scope, key, value) => {
     tray.rebuild();
     quickCapture.retitle(); // 审计 F-13：已创建的单例窗口标题随语言更新
     workbenchWindow.retitle();
+    dictWindow.retitle();
   }
   // v36（M8-A）：全局快捷键组改动即时生效（重注册；被占用等失败经 shortcuts:status 在设置页可见）
   if (scope === "app" && key === "globalShortcuts") {
     try {
       quickCapture.applyGlobalShortcuts();
+      dictWindow.warm();
     } catch (err) {
       console.error("[quickCapture] 重新注册全局快捷键失败：", err);
     }
@@ -486,6 +492,7 @@ ipcMain.handle("win:workbenchResize", async (e, mode, animate) => {
   await workbenchWindow.whenResizeIdle();
   return ok;
 });
+ipcMain.handle("win:workbenchTakeExplain", (e) => workbenchWindow.takeExplain(e.sender));
 // 独立窗口建卡后：转告主窗口各页刷新（两个渲染进程的 eventBus 互不相通）
 ipcMain.on("win:cardsChanged", (e) => {
   if (mainWindow && !mainWindow.isDestroyed() && e.sender !== mainWindow.webContents) {
@@ -591,10 +598,16 @@ ipcMain.handle("library:pickEpub", async () => {
   return { name: path.basename(filePath), path: filePath, data };
 });
 
-ipcMain.handle("library:createFromEpub", (_e, payload) => {
-  const { title, markdown, toc, coverDataUrl, epubData, sourceName, author } = payload || {};
+ipcMain.handle("library:createFromEpub", async (_e, payload) => {
+  const { title, markdown, toc, coverDataUrl, epubData, sourcePath, sourceName, author } = payload || {};
   if (!markdown || !String(markdown).trim()) return null;
-  return createFromEpub(title, String(markdown), toc || [], coverDataUrl, epubData, sourceName, typeof author === "string" ? author : null);
+  const create = (staged) =>
+    createFromEpub(title, String(markdown), toc || [], coverDataUrl, epubData, sourceName, typeof author === "string" ? author : null, staged);
+  if (!sourcePath) return create(null);
+  // D457：原书按路径流式复制，字节不经渲染层；只认本会话选过 / 拖入的文件
+  const loc = resolveBookRef({ path: sourcePath });
+  if (!loc) throw new Error("读取文件失败");
+  return withStagedOriginal(loc.file, "original.epub", create);
 });
 
 // ---------- M6-1（v26）导入格式扩展：Word（含内嵌图）/ TXT / Markdown（转换在主进程，见 importers.js） ----------
@@ -623,9 +636,9 @@ ipcMain.handle("library:createFromWord", async (_e, payload) => {
   const { path: filePath, name } = payload || {};
   if (!filePath) return null;
   const buf = fs.readFileSync(String(filePath));
-  const { markdown, images } = await wordToMarkdown(buf);
+  const { markdown, images, skippedImages } = await wordToMarkdown(buf);
   if (!markdown.trim()) throw new Error("未能从该 Word 文档中提取到文本内容");
-  return dbModule.createImportedDoc({
+  const created = dbModule.createImportedDoc({
     title: titleFromFilename(name),
     markdown,
     sourceType: "word",
@@ -635,6 +648,7 @@ ipcMain.handle("library:createFromWord", async (_e, payload) => {
     images,
     author: await docxAuthor(buf)
   });
+  return { ...created, missingMedia: skippedImages || 0 };
 });
 
 ipcMain.handle("library:createFromTxt", (_e, payload) => {
@@ -655,25 +669,26 @@ ipcMain.handle("library:createFromTxt", (_e, payload) => {
   });
 });
 
-ipcMain.handle("library:createFromMarkdown", (_e, payload) => {
+ipcMain.handle("library:createFromMarkdown", async (_e, payload) => {
   const { path: filePath, name } = payload || {};
   if (!filePath) return null;
   const buf = fs.readFileSync(String(filePath));
-  const markdown = markdownFromText(decodeTextBytes(buf).text);
-  if (!markdown.trim()) throw new Error("该 Markdown 文件没有可导入的内容");
-  return dbModule.createImportedDoc({
-    title: titleFromFilename(name),
-    markdown,
-    sourceType: "markdown",
-    sourceName: name || null,
-    originalName: "original.md",
-    originalBuf: buf,
-    images: []
+  const text = decodeTextBytes(buf).text.replace(/\r\n?/g, "\n");
+  return withLocalizedMedia({ markdown: text, filePath }, (raw, images) => {
+    const markdown = markdownFromText(raw);
+    if (!markdown.trim()) throw new Error("该 Markdown 文件没有可导入的内容");
+    return dbModule.createImportedDoc({
+      title: titleFromFilename(name),
+      markdown,
+      sourceType: "markdown",
+      sourceName: name || null,
+      originalName: "original.md",
+      originalBuf: buf,
+      images
+    });
   });
 });
 
-// 读侧：取回某本书的内嵌图字节（合成 EPUB 时落进 OEBPS/images/）
-ipcMain.handle("library:readContentImages", (_e, itemId) => dbModule.readContentImages(String(itemId)));
 
 // ---------- M6-3（v30，D27）统一导入入口：单对话框多选 + 按扩展名路由 ----------
 // 全部支持格式的扩展名（渲染层按扩展名决定路由到哪条管线）
@@ -735,9 +750,58 @@ ipcMain.handle("library:readFileBytes", (_e, filePath) => {
   }
 });
 
+// D457：按区间读取——ref 为 { path }（导入：本会话选过的文件）或 { itemId }（已入库的原书）
+function resolveBookRef(ref) {
+  if (ref && ref.itemId) return dbModule.bookFileLocation(String(ref.itemId));
+  const abs = path.resolve(String((ref && ref.path) || ""));
+  return pickedReadAllowlist.has(abs) ? { file: abs, name: path.basename(abs) } : null;
+}
+ipcMain.handle("library:statBookFile", async (_e, ref) => {
+  const loc = resolveBookRef(ref);
+  const size = loc ? await bookFiles.fileSize(loc.file) : null;
+  return size == null ? null : { name: loc.name, size };
+});
+ipcMain.handle("library:readBookRange", (_e, ref, start, end) => {
+  const loc = resolveBookRef(ref);
+  return loc ? bookFiles.readRange(loc.file, start, end) : null;
+});
+let bookStaging = null;
+const getStaging = () => (bookStaging ||= bookFiles.createStaging(path.join(app.getPath("userData"), "import-staging")));
+/** D458：正文引用的图片 / 音频 / 视频先取到暂存目录，建册时一并入库；返回值带未取到的处数。 */
+async function withLocalizedMedia({ markdown, filePath, sources, pageUrl }, create) {
+  const online = readSettings().app?.importRemoteMedia !== false;
+  let staged = [];
+  try {
+    const r = await localizeMedia({
+      markdown,
+      sources: Array.isArray(sources) ? sources : [],
+      baseDir: filePath ? path.dirname(path.resolve(String(filePath))) : "",
+      pageUrl: String(pageUrl || ""),
+      stage: (src, name) => getStaging().stage(src, name),
+      download: online ? (url, maxBytes) => assetRemote.downloadMedia(url, maxBytes) : null
+    });
+    staged = [...r.media.map((m) => m.staged).filter(Boolean), ...r.duplicates];
+    return { ...create(r.markdown, r.media), missingMedia: r.missing };
+  } catch (e) {
+    if (e && e.staged) staged = e.staged;
+    throw e;
+  } finally {
+    await Promise.all(staged.map((s) => getStaging().release(s)));
+  }
+}
+/** 原件流式入库：复制到暂存目录 → 建册（改名移入）→ 清掉暂存。 */
+async function withStagedOriginal(source, name, create) {
+  const staged = await getStaging().stage(source, name);
+  try {
+    return create(staged);
+  } finally {
+    await getStaging().release(staged);
+  }
+}
+
 // HTML 建册（渲染层已解析出 markdown；主进程按路径读原文件入库）
-ipcMain.handle("library:createFromHtml", (_e, payload) => {
-  const { path: filePath, name, title, markdown } = payload || {};
+ipcMain.handle("library:createFromHtml", async (_e, payload) => {
+  const { path: filePath, name, title, markdown, sources, pageUrl } = payload || {};
   if (!markdown || !String(markdown).trim()) throw new Error("未能从该 HTML 文件中提取到正文内容");
   let buf = null;
   try {
@@ -745,33 +809,31 @@ ipcMain.handle("library:createFromHtml", (_e, payload) => {
   } catch {
     /* 原文件读取失败不阻塞（仅影响备份留存） */
   }
-  return dbModule.createImportedDoc({
+  return withLocalizedMedia({ markdown: String(markdown), filePath, sources, pageUrl }, (localized, images) => dbModule.createImportedDoc({
     title: title || titleFromFilename(name),
-    markdown: String(markdown),
+    markdown: localized,
     sourceType: "html",
     sourceName: name || null,
     originalName: "original.html",
     originalBuf: buf,
-    images: []
-  });
+    images
+  }));
 });
 
 // 被动兼容电子书（MOBI/AZW3/FB2/CBZ）建册：原文件按原扩展名入库，内核直读
-ipcMain.handle("library:createFromBookFile", (_e, payload) => {
+ipcMain.handle("library:createFromBookFile", async (_e, payload) => {
   const { path: filePath, name, ext } = payload || {};
   if (!filePath) return null;
   const cleanExt = String(ext || path.extname(String(name || filePath)).replace(/^\./, "") || "bin").toLowerCase();
   if (!/^[a-z0-9]{1,8}$/.test(cleanExt)) throw new Error("无法识别的文件扩展名");
-  const buf = fs.readFileSync(String(filePath));
-  return dbModule.createImportedDoc({
+  return withStagedOriginal(String(filePath), `original.${cleanExt}`, (staged) => dbModule.createImportedDoc({
     title: titleFromFilename(name),
     markdown: "",
     sourceType: "ebook",
     sourceName: name || null,
-    originalName: `original.${cleanExt}`,
-    originalBuf: buf,
+    staged,
     images: []
-  });
+  }));
 });
 
 ipcMain.handle("library:readEbookFile", (_e, itemId) => dbModule.readEbookFile(String(itemId)));
@@ -1443,7 +1505,7 @@ ipcMain.on("ai:abort", (_e, requestId) => {
 // 在线走主进程 net.fetch（继承系统代理；dictionaryapi.dev 实测直连超时，需代理兜底；
 // Jisho 非官方 API 已下线移除，日语由 JMDict 本地包承担）。词条存独立 dictionary.db（dictDb）。
 const dictDb = require("./dictDb");
-// v49.265 / D438：MDict 完整词典（原文件只读引用，索引独立可重建）
+// v49.265 / D438：MDict 完整词典（D459 起词典文件随导入存进数据目录，索引独立可重建）
 const mdictStore = require("./mdictStore");
 mdictStore.configure({ dataDir: app.getPath("userData") });
 const mdictSources = (all = false) => dbModule.listDictSources().filter((s) => s.format === mdictStore.FORMAT && (all || s.enabled));
@@ -1487,7 +1549,10 @@ ipcMain.handle("mdict:entry", (_e, sourceId, id) => mdictStore.entry(mdictSource
 ipcMain.handle("mdict:reverse", (_e, text) => mdictStore.reverse(mdictSources(), String(text || "")));
 
 ipcMain.handle("dict:sources", () => dbModule.listDictSources().map((s) => (
-  s.format === mdictStore.FORMAT ? { ...s, state: mdictStore.sourceState(s) } : s
+  // path＝实际读取的位置（重建索引用）；external＝旧版导入、还没有存进软件
+  s.format === mdictStore.FORMAT
+    ? { ...s, state: mdictStore.sourceState(s), path: mdictStore.mdxOf(s), external: !mdictStore.copyOf(s.id), partial: mdictStore.isPartial(s), saving: mdictStore.isSaving(s.id) }
+    : s
 )));
 ipcMain.handle("dict:toggleSource", (_e, id, enabled) => dbModule.setDictSourceEnabled(String(id), !!enabled));
 ipcMain.handle("dict:removeSource", async (_e, id) => {
@@ -1607,16 +1672,23 @@ async function importMdict(files, onProgress) {
   const counts = files.map(() => 0);
   const results = files.map(() => null);
   const failed = [];
+  const taken = new Set();
   let next = 0;
   const run = async () => {
     while (next < files.length) {
       const i = next++;
       const file = files[i];
-      const old = mdictSources(true).find((s) => path.resolve(String(s.path)) === path.resolve(file));
+      // 同一位置的词典视为更新；文件已不在的（换电脑、恢复备份后）按文件名接回原来那一条
+      const known = mdictSources(true);
+      const at = path.resolve(file);
+      const own = known.find((s) => mdictStore.mdxOf(s) === at && mdictStore.sameTitle(s, file));
+      const old = own || known.find((s) => path.resolve(String(s.path)) === at && mdictStore.sameTitle(s, file))
+        || known.find((s) => !taken.has(s.id) && mdictStore.needsSource(s) && String(s.path).split(/[\\/]/).pop() === path.basename(file));
+      if (old) taken.add(old.id);
       const id = old ? old.id : crypto.randomUUID();
       try {
         const r = await mdictStore.build(id, file, (n) => { counts[i] = n; onProgress(counts.reduce((a, b) => a + b, 0)); });
-        results[i] = { id, name: old?.name || mdictStore.displayName(file, r.title), lang: r.lang, path: file, count: r.count };
+        results[i] = { id, known: !!old, name: old?.name || mdictStore.displayName(file, r.title), lang: r.lang, path: own ? own.path : file, count: r.count };
       } catch (err) {
         failed.push(`${path.basename(file)}：${err instanceof Error ? err.message : String(err)}`);
       }
@@ -1627,10 +1699,12 @@ async function importMdict(files, onProgress) {
   } finally {
     mdictImporting = false;
   }
-  const done = results.filter(Boolean);
+  // 导入期间被用户删掉的那一部不再登记回来
+  const still = new Set(mdictSources(true).map((s) => s.id));
+  const done = results.filter((r) => r && (!r.known || still.has(r.id)));
   // 统一按文件顺序登记，来源次序不受各部建索引快慢影响
   for (const r of done) dbModule.upsertDictSource({ id: r.id, name: r.name, format: mdictStore.FORMAT, lang: r.lang, path: r.path, enabled: true, entryCount: r.count });
-  if (!done.length) throw new Error(failed.join("；"));
+  if (!done.length) throw new Error(failed.join("；") || "词典已在导入过程中删除");
   return { id: done[0].id, name: done.map((r) => r.name).join("、"), format: mdictStore.FORMAT, count: done.reduce((a, r) => a + r.count, 0), failed, parsed: true };
 }
 ipcMain.handle("dict:pickFile", () => dictStore.pickDictFile());
@@ -2796,15 +2870,16 @@ app.whenReady().then(async () => {
     jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png",
     gif: "image/gif", webp: "image/webp", svg: "image/svg+xml",
     // v32（M7）：词典发音音频（dict-audio 经 bookasset 播放）
-    mp3: "audio/mpeg", ogg: "audio/ogg", wav: "audio/wav", m4a: "audio/mp4", aac: "audio/aac"
+    mp3: "audio/mpeg", ogg: "audio/ogg", wav: "audio/wav", m4a: "audio/mp4", aac: "audio/aac",
+    // D458：导入材料里的其余图片与音视频格式
+    bmp: "image/bmp", avif: "image/avif", flac: "audio/flac", mp4: "video/mp4", webm: "video/webm"
   };
   protocol.handle("bookasset", async (request) => {
     const file = resolveBookassetPath(app.getPath("userData"), request.url);
     if (!file) return new Response("bad request", { status: 400 });
     try {
-      const data = await fs.promises.readFile(file);
       const ext = path.extname(file).slice(1).toLowerCase();
-      return new Response(data, { headers: { "content-type": BOOKASSET_TYPES[ext] || "application/octet-stream" } });
+      return await bookFiles.serveFile(file, BOOKASSET_TYPES[ext] || "application/octet-stream", request.headers.get("range"));
     } catch {
       return new Response("not found", { status: 404 });
     }
@@ -2828,6 +2903,8 @@ app.whenReady().then(async () => {
     return new Response(r.body, { status: r.status, headers: r.headers });
   });
   setTimeout(() => tts.maintainCache(), 8000).unref?.();
+  // D459：旧版只记了原文件位置的词典，启动后在后台补存进软件
+  setTimeout(() => void mdictStore.adoptAll(() => mdictSources(true)).catch(() => {}), 15000).unref?.();
 
   // M6-2 修订（v28）：pdfres:// 协议——供 pdf.js 加载 cMap/标准字体/ICC/JSXX-wasm 四类资源
   // （host=cmaps|standard_fonts|iccs|wasm，path=文件名；缺 icc/wasm 时渲染任务会卡死在 loading 态）。
@@ -2936,7 +3013,8 @@ app.whenReady().then(async () => {
       readSettings,
       writeSettings,
       sendToMain: (channel) => sendToMainWindow(channel),
-      toggleWorkbench: () => workbenchWindow.control("toggle")
+      toggleWorkbench: () => workbenchWindow.control("toggle"),
+      triggerQuickDict: () => void dictWindow.trigger()
     });
   } catch (err) {
     console.error("[quickCapture] 初始化失败：", err);
@@ -2944,6 +3022,7 @@ app.whenReady().then(async () => {
   // D123：独立制卡台窗口 + 系统托盘（失败不阻塞启动）
   try {
     workbenchWindow.init({ readSettings });
+    dictWindow.init({ readSettings, enabled: () => quickCapture.getStatus().quickDict.enabled, explain: (text) => workbenchWindow.explain(text) });
     tray.init({
       showMain: () => {
         if (!focusMainWindow()) createWindow();
@@ -3088,6 +3167,7 @@ app.on("before-quit", () => {
   updater.shutdown();
   quickCapture.prepareQuit();
   workbenchWindow.prepareQuit();
+  dictWindow.prepareQuit();
   tray.destroy();
 });
 

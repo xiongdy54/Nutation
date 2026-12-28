@@ -11,6 +11,7 @@ import { applyCaptureAppearance } from "./components/CaptureEditor";
 import { WindowSkin } from "./skins/WindowSkin"; // C-31：独立窗口外观挂载点（settings:changed 即时同步换肤 / 动效 / 强调色）
 // v48.89（D132 §6.4）：制卡台窗口跟随主题插件（主 preload 全量桥，随 preload.js 注入）
 import { installThemePluginBridge } from "./lib/themePlugins";
+import { installQuickDictSource } from "./lib/quickDict";
 import { eventBus } from "./lib/eventbus";
 import { loadLocale, useT } from "./lib/i18n";
 import { settingsStore } from "./lib/settings";
@@ -23,6 +24,7 @@ function WorkbenchWindow() {
   useEffect(() => {
     // 建卡后转告主窗口（两个渲染进程的 eventBus 互不相通）
     const offCards = eventBus.on("cards/changed", () => window.windowAPI?.notifyCardsChanged?.());
+    const offAsk = installQuickDictSource(); // D456
     const offShown = window.windowAPI?.onWorkbenchShown?.(() => void applyCaptureAppearance());
     // Esc＝收起窗口（已被下拉菜单等消费的 Esc 不处理）；软件仍在托盘运行，草稿保留
     const onKey = (e: KeyboardEvent) => {
@@ -32,6 +34,7 @@ function WorkbenchWindow() {
     return () => {
       offCards();
       offShown?.();
+      offAsk();
       window.removeEventListener("keydown", onKey);
     };
   }, []);

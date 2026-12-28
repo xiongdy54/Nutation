@@ -53,7 +53,9 @@ export function buildNuispeakHref(lang: string, text: string, accent?: string): 
   const clipped = Array.from(raw).slice(0, 200).join("");
   const tag = LANG_RE.test(String(lang ?? "").trim()) ? String(lang).trim() : "en-US";
   const acc = accent && ACCENT_RE.test(accent) ? accent : "";
-  return `nuispeak:${tag}/${encodeURIComponent(clipped)}${acc ? `?accent=${acc}` : ""}`;
+  // 圆括号会截断 Markdown 链接地址，encodeURIComponent 不处理它们
+  const body = encodeURIComponent(clipped).replace(/\(/g, "%28").replace(/\)/g, "%29");
+  return `nuispeak:${tag}/${body}${acc ? `?accent=${acc}` : ""}`;
 }
 
 /** 解析 `nuispeak:` URI；非法（语言码 / 未编码空格 / 超长 / 非法查询）返回 null。 */

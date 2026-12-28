@@ -338,6 +338,20 @@ export default function SelectionPanels({
     else void sel.runExplain(text, null, composerMode);
     setComposerText("");
   };
+  // D456：查词小窗转交的文字——空闲时立即解释；正在生成、已有内容或草稿时只放进输入框，由用户发送
+  const takeExplainRef = useRef<(text: string) => void>(() => {});
+  takeExplainRef.current = (text) => {
+    sel.setExplainOpen(true);
+    if (!hasExplainContent && !threadBusy && !composerText.trim()) sendComposer(text);
+    else setComposerText((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${text}` : text));
+  };
+  useEffect(() => {
+    const api = window.windowAPI;
+    if (placementOverride !== "window" || !api?.takeWorkbenchExplain) return;
+    const take = () => void api.takeWorkbenchExplain?.().then((text) => { if (text) takeExplainRef.current(text); });
+    take();
+    return api.onWorkbenchExplain?.(take);
+  }, [placementOverride]);
   const cardsOf = (text: string) => void sel.runAICards(text, undefined, sel.aiMode);
   const explainOf = (text: string) => void sel.runExplain(text, null);
 

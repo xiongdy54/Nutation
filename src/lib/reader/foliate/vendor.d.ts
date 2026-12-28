@@ -41,3 +41,25 @@ declare module "*foliate-js/view.js" {
 declare module "*foliate-js/epubcfi.js" {
   export const isCFI: RegExp;
 }
+
+declare module "*foliate-js/vendor/zip.js" {
+  export interface Entry {
+    filename: string;
+    directory?: boolean;
+    compressedSize: number;
+    uncompressedSize: number;
+    getData(writer: unknown): Promise<unknown>;
+  }
+  export function configure(opts: { useWebWorkers?: boolean }): void;
+  export class BlobReader {
+    constructor(blob: Blob);
+  }
+  export class BlobWriter {
+    constructor(type?: string);
+  }
+  export class TextWriter {}
+  export class ZipReader {
+    constructor(reader: BlobReader);
+    getEntries(opts?: { filenameEncoding?: string }): Promise<Entry[]>;
+  }
+}

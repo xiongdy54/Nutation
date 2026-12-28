@@ -1,10 +1,9 @@
 // 全应用统一 Markdown 编辑器（D95 §J.2 组件抽取）：Milkdown 装配 + 提交语义（dirty 守卫/
 // 幂等短路/失焦 Esc 提交/工具条）的通用受控封装。文档模型即 remark AST——「源文 markdown 进 /
 // 源文 markdown 出」是它的原生路径；编辑中零写库，提交由宿主走各自既有落库链（零新写通道）。
-// 工具条 19 钮全部走 commandsCtx 官方命令通道（不自改 DOM）；mousedown preventDefault 不失焦。
-// 形态设置（§J.2「随组件走」）：app.extractEditorToolbar（开关）/ Float（悬浮=选区锚定弹层，§K.3）/
-// Top（钉顶，§K.2）——宿主传 toolbar={false} 整行关闭；不做每面独立的形态键。
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+// 工具条（v49.289 / D462）：命令见 mdCommands.ts，外观与横向滚动见 EditorToolbar.tsx；显示方式随全局设置
+// （固定底部 / 固定顶部 / 按需出现 / 不显示），宿主传 toolbar={false} 整行关闭。
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Milkdown, MilkdownProvider, useEditor } from "@milkdown/react";
 import {
@@ -14,56 +13,52 @@ import {
   editorViewCtx,
   editorViewOptionsCtx,
   rootCtx,
-  schemaCtx,
-  commandsCtx,
   parserCtx
 } from "@milkdown/kit/core";
 import {
-  commonmark,
-  codeBlockSchema,
-  createCodeBlockCommand,
-  insertHrCommand,
-  htmlSchema,
-  toggleEmphasisCommand,
-  toggleInlineCodeCommand,
-  toggleLinkCommand,
-  toggleStrongCommand,
-  wrapInBlockquoteCommand,
-  wrapInBulletListCommand,
-  wrapInHeadingCommand,
-  wrapInOrderedListCommand
+  commonmark
 } from "@milkdown/kit/preset/commonmark";
-import { gfm, insertTableCommand, toggleStrikethroughCommand } from "@milkdown/kit/preset/gfm";
-import { history, redoCommand, undoCommand } from "@milkdown/kit/plugin/history";
+import { gfm } from "@milkdown/kit/preset/gfm";
+import { history } from "@milkdown/kit/plugin/history";
 import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
-import { $command, $markSchema, $nodeSchema, $prose, $remark, getMarkdown } from "@milkdown/kit/utils";
-import { NodeSelection, Plugin, TextSelection } from "@milkdown/kit/prose/state";
+import { $markSchema, $nodeSchema, $prose, $remark, getMarkdown } from "@milkdown/kit/utils";
+import { redo, undo } from "@milkdown/kit/prose/history";
+import { keydownHandler } from "@milkdown/kit/prose/keymap";
+import { Plugin, TextSelection, type Command, type EditorState } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { Fragment, Slice, type Node as ProseNode } from "@milkdown/kit/prose/model";
 import { decodeNuiHtml } from "../../lib/genui/clipboard";
 import { audioBlockItems, blockToMarkdown, parseUIBlock } from "../../lib/genui/spec";
 import katex from "katex";
 import remarkMath from "remark-math";
-import { placePopover, type PopoverRect } from "../../lib/popoverPlace";
+import type { PopoverRect } from "../../lib/popoverPlace";
 import { remarkMark } from "../../lib/editor/markdownOffsetMap";
 import { MERMAID_STARTER } from "./mermaidStarter";
 import {
-  GlyphBold, GlyphItalic, GlyphStrike,
-  IconCodeInline, IconLink, IconInlineMath, IconQuote, IconUl, IconOl, IconTask, IconTable,
-  IconCodeBlock, IconHr, IconMathBlock, IconMark, IconDetails, IconUndo, IconRedo, IconHeading, IconMermaid,
-  IconImage, IconAudio
+  IconAudio, IconBold, IconCodeBlock, IconCodeInline, IconDetails, IconHeading, IconHr, IconImage, IconInlineMath, IconItalic,
+  IconLink, IconMark, IconMathBlock, IconMermaid, IconOl, IconQuote, IconRedo, IconSpeak, IconStrike, IconTable, IconTask, IconUl, IconUndo
 } from "./toolbarIcons";
-import { useExtractEditorToolbar, useExtractEditorToolbarFloat, useExtractEditorToolbarTop } from "../../lib/extractCardSettings";
+import EditorToolbar, { useSelectionAnchor, useToolbarGroup, type Tool } from "./EditorToolbar";
+import LinkPopover from "./LinkPopover";
+import SlashMenu, { slashPlugin, type SlashBridge, type SlashItem } from "./SlashMenu";
+import {
+  EMPTY_BAR, insertBlock, linkTarget, makeTable, readBar, setHeading, setLink, toggleCode, toggleCodeBlock, toggleFormat,
+  toggleInlineMath, toggleList, toggleQuote, type BarState
+} from "./mdCommands";
+import { useEditorToolbarMode } from "../../lib/extractCardSettings";
+import { isPickingMedia, openMediaPicker } from "../../lib/media/picker";
 import { useT, t } from "../../lib/i18n";
 import { toast } from "../../lib/toast";
 import { isImeComposing } from "../../lib/ime";
 // v49.237 / D409：内联音频原子节点 + 媒体插入（工具栏 / 粘贴 / 拖放）
-import { SPEAKER_PREFIX, buildAudioMarkdown, buildNuispeakHref, hasAudioToken, isAudioHref, splitAudioLabel } from "../../lib/media/audioToken";
+import { SPEAKER_PREFIX, hasAudioToken, isAudioHref, splitAudioLabel } from "../../lib/media/audioToken";
 import { splitClozeSource } from "../../lib/media/mediaSegments";
 import AudioChipPopover, { inAudioPopover } from "../media/AudioChipPopover";
-import { audioChipMenuPlugin, type AudioChipMenu } from "./audioChipMenu";
+import { CHIP_EDIT_EVENT, audioChipMenuPlugin, type AudioChipMenu } from "./audioChipMenu";
+import { addSpeech } from "./speakSelection";
+import type { AudioTokenParts } from "../../lib/media/copyAudio";
 import { playAudioToken } from "../../lib/media/player";
-import { extractDataImages, isAudioMedia, isImageMedia, isMediaFile, mediaLangTag, saveDataUrlImage, saveMediaFile } from "../../lib/media/insert";
+import { extractDataImages, isAudioMedia, isImageMedia, isMediaFile, saveDataUrlImage, saveMediaFile } from "../../lib/media/insert";
 
 // ---------- math 扩展（官方 kit 无 math 预设；按 crepe latex feature 同款 $remark/$nodeSchema 装配） ----------
 
@@ -107,18 +102,6 @@ const markSchema = $markSchema("extract_mark", () => ({
     }
   }
 }));
-
-/** 标注开关：选区已在标注内 → 去除；否则施加（a=b 等单等号文本不受影响） */
-const toggleMarkCommand = $command("ToggleExtractMark", (ctx) => () => (state, dispatch) => {
-  const t = markSchema.type(ctx);
-  const { from, to } = state.selection;
-  const active = state.doc.rangeHasMark(from, to, t);
-  if (dispatch) {
-    if (active) dispatch(state.tr.removeMark(from, to, t));
-    else dispatch(state.tr.addMark(from, to, t.create()));
-  }
-  return true;
-});
 
 const inlineMathSchema = $nodeSchema("extract_math_inline", () => ({
   group: "inline",
@@ -179,27 +162,6 @@ const mathBlockSchema = $nodeSchema("extract_math_block", () => ({
   }
 }));
 
-/** 行内公式 ⇄ 选中文本（crepe toggleLatexCommand 同款往返；P0 不做浮层内编辑，反向即还原为文本） */
-const toggleInlineMathCommand = $command("ToggleExtractInlineMath", (ctx) => () => (state, dispatch) => {
-  const t = inlineMathSchema.type(ctx);
-  const { selection } = state;
-  if (selection instanceof NodeSelection && selection.node.type === t) {
-    const pos = selection.from;
-    const value = String(selection.node.attrs.value ?? "");
-    if (dispatch) {
-      const tr = state.tr.delete(pos, pos + 1).insertText(value, pos);
-      dispatch(tr.setSelection(TextSelection.create(tr.doc, pos + value.length)));
-    }
-    return true;
-  }
-  const { from, to } = selection;
-  const text = state.doc.textBetween(from, to, "\n");
-  if (dispatch) {
-    dispatch(state.tr.replaceSelectionWith(t.create({ value: text })));
-  }
-  return true;
-});
-
 // ---------- v49.237 / D409：行内音频原子节点 audioRef（解析期把音频 href 的 link 转为节点，序列化回同一链接文本） ----------
 function mdastText(node: unknown): string {
   const n = node as { type?: string; value?: unknown; children?: unknown[] } | null;
@@ -210,6 +172,7 @@ function mdastText(node: unknown): string {
 }
 
 const AUDIO_REF_TYPE = "extract_audio_ref";
+const speechNode = (token: AudioTokenParts, state: EditorState) => state.schema.nodes[AUDIO_REF_TYPE].create(token);
 
 /** v49.237 / D409 + v49.238 / D411：编辑态音频芯片 DOM（行内 audioRef 与 nui 音频块共用）。
  *  纯 DOM、不挂 React；点击 / Enter / Space 播放令牌，并阻止冒泡以免触发卡片翻面或选中干扰。 */
@@ -226,7 +189,7 @@ export function createAudioChipDom(label: string, href: string, title: string): 
   el.tabIndex = 0;
   const aria = text ? `${t("播放发音")} ${text}` : t("播放发音");
   el.setAttribute("aria-label", aria);
-  el.title = `${aria}\n${t("右键：修改文字或复制")}`;
+  el.title = `${aria}\n${t("点击：播放并编辑")}`;
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("width", "14");
@@ -255,6 +218,7 @@ export function createAudioChipDom(label: string, href: string, title: string): 
   const play = (e: Event) => {
     e.stopPropagation();
     void playAudioToken({ id, href, title });
+    el.dispatchEvent(new CustomEvent(CHIP_EDIT_EVENT, { bubbles: true, cancelable: true }));
   };
   el.addEventListener("click", play);
   el.addEventListener("keydown", (e) => {
@@ -262,8 +226,7 @@ export function createAudioChipDom(label: string, href: string, title: string): 
     if (isImeComposing(ke)) return;
     if (ke.key === "Enter" || ke.key === " ") {
       ke.preventDefault();
-      ke.stopPropagation();
-      void playAudioToken({ id, href, title });
+      play(ke);
     }
   });
   return el;
@@ -393,44 +356,6 @@ const nuiAudioBlockSchema = $nodeSchema(NUI_AUDIO_BLOCK_TYPE, () => ({
   }
 }));
 
-/** 公式块：光标处插入空块（块内文本即 TeX，以源码形式呈现） */
-const insertMathBlockCommand = $command("InsertExtractMathBlock", (ctx) => () => (state, dispatch) => {
-  const t = mathBlockSchema.type(ctx);
-  if (dispatch) {
-    dispatch(state.tr.replaceSelectionWith(t.create()));
-  }
-  return true;
-});
-
-/** 图表块（D223）：插入 language=mermaid 的围栏代码块，预填 flowchart 起手模板——编辑态以源码
- *  形式呈现（与公式块同语义），读态由 ReadMarkdown 管线经 pele 渲染成图。围栏语言也可直接
- *  键入（commonmark 输入规则 ```mermaid 即建块），此命令只是给一键起点。 */
-const insertMermaidBlockCommand = $command("InsertExtractMermaid", (ctx) => () => (state, dispatch) => {
-  const type = codeBlockSchema.type(ctx);
-  const schema = ctx.get(schemaCtx);
-  const node = type.create({ language: "mermaid" }, schema.text(MERMAID_STARTER));
-  if (dispatch) {
-    dispatch(state.tr.replaceSelectionWith(node));
-  }
-  return true;
-});
-
-/** 任务列表＝无序列表 + 选中 list_item 打上 checked 标记（gfm 预设无任务命令，这是官方命令通道上的最小组合） */
-const setTaskCheckedCommand = $command("SetExtractTaskChecked", () => () => (state, dispatch) => {
-  const { from, to } = state.selection;
-  const tr = state.tr;
-  let done = false;
-  state.doc.nodesBetween(from, to, (node, pos) => {
-    if (node.type.name === "list_item" && node.attrs.checked == null) {
-      tr.setNodeMarkup(pos, undefined, { ...node.attrs, checked: false });
-      done = true;
-    }
-    return true;
-  });
-  if (done && dispatch) dispatch(tr);
-  return done;
-});
-
 // ---------- v49.237 / D409：内联 Markdown 插入（解析 → 取行内内容 → 替换选区） ----------
 function inlineFragmentOf(doc: ProseNode): Fragment {
   if (doc.childCount === 1 && doc.firstChild && doc.firstChild.isTextblock) return doc.firstChild.content;
@@ -475,6 +400,24 @@ function pasteAudioText(view: EditorView, text: string): boolean {
   return true;
 }
 
+/** 与工具条同一套命令（预设的同名快捷键再按一次不能还原） */
+const FORMAT_KEYS = keydownHandler({
+  "Mod-b": toggleFormat("strong"),
+  "Mod-i": toggleFormat("emphasis"),
+  "Mod-Alt-x": toggleFormat("strike_through"),
+  "Mod-e": toggleCode,
+  "Mod-Shift-b": toggleQuote,
+  "Mod-Alt-8": toggleList("bullet"),
+  "Mod-Alt-7": toggleList("ordered"),
+  "Mod-Alt-c": toggleCodeBlock
+});
+
+/** 按钮顺序：常用在前（放不下时首屏可见），各组以细线分隔 */
+const ORDER = {
+  card: ["speak bold mark inlineMath", "image audio", "ul ol task quote table h", "italic strike code link", "codeBlock mathBlock mermaid details hr", "undo redo"],
+  full: ["speak bold italic mark strike link", "h ul ol task quote", "image audio inlineMath table", "code codeBlock mathBlock mermaid details hr", "undo redo"]
+};
+
 /**
  * 编辑器装配：commonmark + gfm + math(remark-math/katex) + history + listener preset（§J.2）。
  * onMarkdownUpdated＝listener 的序列化回调（提交语义的 dirty 判据来源 + 受控宿主的 onChange 镜像）。
@@ -494,6 +437,10 @@ export function createExtractEditor(
     assetOwnerKey?: string;
     /** v49.246 / D419：右键发音按钮 → 宿主弹出改文字 / 复制浮层 */
     onAudioChipMenu?: (menu: AudioChipMenu) => void;
+    /** D462：选区 / 内容变化后的工具条状态 */
+    onBar?: (bar: BarState) => void;
+    /** D462：按需出现形态的「/」插入菜单 */
+    slash?: SlashBridge;
   }
 ): Editor {
   const viewAttrs: Record<string, string> = { class: "extract-prosemirror" };
@@ -592,17 +539,27 @@ export function createExtractEditor(
         }
       })
   );
+  const barProbe = $prose(() => new Plugin({
+    view: (view) => {
+      opts?.onBar?.(readBar(view.state));
+      return { update: (v, prev) => { if (prev !== v.state) opts?.onBar?.(readBar(v.state)); } };
+    }
+  }));
+  const slash = $prose(() => slashPlugin(opts?.slash ?? { enabled: false }));
   const chipMenu = $prose(() =>
     audioChipMenuPlugin(
       (menu) => opts?.onAudioChipMenu?.(menu),
-      (node, text) => (node.type.name === AUDIO_REF_TYPE ? { ...node.attrs, label: `${SPEAKER_PREFIX} ${splitAudioLabel(text)}`.trim() } : null)
+      (node, next) =>
+        node.type.name === AUDIO_REF_TYPE
+          ? { label: `${SPEAKER_PREFIX} ${splitAudioLabel(next.label)}`.trim(), href: next.href, title: next.title ?? "" }
+          : null
     )
   );
   return Editor.make()
     .config((ctx) => {
       ctx.set(rootCtx, root);
       ctx.set(defaultValueCtx, defaultValue);
-      ctx.update(editorViewOptionsCtx, (prev) => ({ ...prev, attributes: { ...prev.attributes, ...viewAttrs } }));
+      ctx.update(editorViewOptionsCtx, (prev) => ({ ...prev, handleKeyDown: FORMAT_KEYS, attributes: { ...prev.attributes, ...viewAttrs } }));
       ctx.get(listenerCtx).markdownUpdated((ctx, markdown, prevMarkdown) => {
         opts?.onMarkdownUpdated?.(ctx, markdown, prevMarkdown);
       });
@@ -618,15 +575,12 @@ export function createExtractEditor(
     .use(markSchema)
     .use(audioRefSchema)
     .use(nuiAudioBlockSchema)
-    .use(toggleMarkCommand)
-    .use(toggleInlineMathCommand)
-    .use(insertMathBlockCommand)
-    .use(insertMermaidBlockCommand)
-    .use(setTaskCheckedCommand)
     .use(dirtyProbe)
     .use(nuiPaste)
     .use(mediaPaste)
     .use(chipMenu)
+    .use(slash)
+    .use(barProbe)
     .use(history)
     .use(listener);
 }
@@ -638,10 +592,6 @@ export interface MarkdownEditorApi {
   focusBlock: (index: number) => void;
   /** 光标落文档末尾并聚焦（快速记录「继续向下写」语义） */
   focusEnd: () => void;
-  /** 媒体插入（宿主自带按钮用；与工具条同一条链）：选图片 / 选音频 / 朗读选中文字 */
-  pickImage: () => void;
-  pickAudio: () => void;
-  insertPronounce: () => void;
 }
 
 export interface MarkdownEditorProps {
@@ -657,6 +607,8 @@ export interface MarkdownEditorProps {
   variant?: "full" | "compact";
   /** 工具条开关（§J.2：形态设置随组件走；false＝整行不渲染，markdown 语法输入与快捷键仍在） */
   toolbar?: boolean;
+  /** 按钮顺序：card＝卡片字段（公式、图片、音频靠前），缺省＝正文 */
+  toolset?: keyof typeof ORDER;
   /** 最小行数（映射为 ProseMirror 最小高度；缺省 full=无、compact=2） */
   minRows?: number;
   /** 卸载时兜底提交（摘录卡「换卡不丢字」要 true；受控表单传 false 防外部置值重建时误报提交） */
@@ -689,6 +641,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
     placeholder,
     variant = "full",
     toolbar = true,
+    toolset = "full",
     minRows,
     commitOnUnmount = false,
     onKeyDown,
@@ -724,7 +677,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
   const baselineEditorRef = useRef<Editor | null>(null);
   /** wrapper（blur/Esc/键盘透传的挂点 + 浮层工具条测量） */
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const toolbarRef = useRef<HTMLDivElement | null>(null);
   // v49.237 / D409：工具栏「插入图片 / 插入音频」隐藏文件选择器
   const imgInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
@@ -742,6 +694,15 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
   }
   const recreateKey = syncRef.current.key;
 
+  const toolbarMode = useEditorToolbarMode();
+  const showToolbar = toolbar && toolbarMode !== "off";
+  const onDemand = showToolbar && toolbarMode === "demand";
+  const group = useToolbarGroup(showToolbar && !onDemand);
+  const [bar, setBar] = useState<BarState>(EMPTY_BAR);
+  const slash = useRef<SlashBridge>({ enabled: false }).current;
+  slash.enabled = onDemand;
+  const anchor = useSelectionAnchor(() => wrapRef.current?.querySelector(".ProseMirror"), onDemand);
+  const [linkEdit, setLinkEdit] = useState<{ from: number; to: number; href: string; anchor: PopoverRect } | null>(null);
   const [chipMenu, setChipMenu] = useState<AudioChipMenu | null>(null);
   const { loading, get } = useEditor(
     (root) =>
@@ -757,7 +718,9 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
         },
         placeholder,
         assetOwnerKey,
-        onAudioChipMenu: setChipMenu
+        onAudioChipMenu: setChipMenu,
+        onBar: (next) => setBar((b) => ((Object.keys(next) as Array<keyof BarState>).every((k) => b[k] === next[k]) ? b : next)),
+        slash
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [recreateKey, placeholder]
@@ -876,10 +839,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
   useImperativeHandle(ref, () => ({
     commit,
     focusBlock,
-    focusEnd,
-    pickImage: () => imgInputRef.current?.click(),
-    pickAudio: () => audioInputRef.current?.click(),
-    insertPronounce: () => insertPronounceToken()
+    focusEnd
   }));
 
   /**
@@ -910,6 +870,8 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
   const onRootBlur = (e: ReactFocusEvent<HTMLDivElement>) => {
     // D419：焦点在正文、发音按钮及其浮层之间移动，仍在编辑中
     const next = e.relatedTarget;
+    // 系统文件选择框打开中，或焦点移到工具条
+    if (isPickingMedia() || (next instanceof Element && next.closest("[data-editor-toolbar]"))) return;
     if (inAudioPopover(next) || (next && wrapRef.current?.querySelector(".ProseMirror")?.contains(next))) return;
     commit();
   };
@@ -949,17 +911,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ---------- 工具条（19 钮；形态＝dock-bottom / dock-top / float-selection） ----------
-  const toolbarOn = useExtractEditorToolbar();
-  const toolbarFloat = useExtractEditorToolbarFloat();
-  const toolbarTop = useExtractEditorToolbarTop();
-  const showToolbar = toolbar && toolbarOn;
-  const toolbarMode: "dock-bottom" | "dock-top" | "float-selection" = toolbarFloat
-    ? "float-selection"
-    : toolbarTop
-      ? "dock-top"
-      : "dock-bottom";
-
+  // ---------- 工具条（D462） ----------
   const run = (fn: (editor: Editor) => void) => {
     const editor = editorInstanceRef.current;
     if (!editor) return;
@@ -969,49 +921,11 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
       /* 编辑器未就绪/已销毁：静默 */
     }
   };
-
-  const call = (cmdKey: unknown, payload?: unknown) => {
-    run((editor) => {
-      editor.action((ctx) => {
-        ctx.get(commandsCtx).call(cmdKey as never, payload as never);
-      });
-    });
-  };
-
-  /** 标题层级（D97 用户指令「标题层级选择」）：1/2/3＝H1-H3，0＝正文 */
-  const applyHeading = (level: number) => {
-    run((editor) => {
-      editor.action((ctx) => {
-        ctx.get(commandsCtx).call(wrapInHeadingCommand.key, level);
-      });
-    });
-  };
-
-  /** 折叠列表（D97）：插入 `<details>` 模板——以 inline html 节点入文（commonmark html schema 的
-      value 承载原文），序列化原样吐回＝往返逐字节；编辑态显示源码块，读态（rehype-raw+sanitize
-      放行 details/summary）呈现为可折叠块。Milkdown 无 details 结构支持，这是诚实的最小实现。 */
-  const insertDetails = () => {
-    run((editor) => {
-      editor.action((ctx) => {
-        const view = ctx.get(editorViewCtx);
-        const node = htmlSchema.type(ctx).create({
-          value: '<details>\n<summary>折叠标题</summary>\n\n待展开的内容\n\n</details>'
-        });
-        view.dispatch(view.state.tr.replaceSelectionWith(node));
-      });
-    });
-  };
-
-  /** 任务列表：先包无序列表，再给选中的 list_item 打 checked（同一命令通道顺序两发） */
-  const taskList = () => {
-    run((editor) => {
-      editor.action((ctx) => {
-        const mgr = ctx.get(commandsCtx);
-        mgr.call(wrapInBulletListCommand.key);
-        mgr.call(setTaskCheckedCommand.key);
-      });
-    });
-  };
+  const withView = (fn: (view: EditorView) => void) => run((editor) => editor.action((ctx) => fn(ctx.get(editorViewCtx))));
+  const exec = (cmd: Command) => withView((view) => {
+    if (!cmd(view.state, view.dispatch)) toast(T("当前位置不能使用此格式"));
+    view.focus();
+  });
 
   // ---------- v49.237 / D409：插入图片 / 音频（工具栏 + 文件选择器 + 朗读选中文字） ----------
   const insertMarkdownAtSelection = (md: string) => {
@@ -1032,263 +946,56 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
     }
     if (parts.length) insertMarkdownAtSelection(parts.join(" "));
   };
-  const insertPronounceToken = () => {
-    let text = "";
-    run((editor) => {
-      editor.action((ctx) => {
-        const view = ctx.get(editorViewCtx);
-        const { from, to } = view.state.selection;
-        text = view.state.doc.textBetween(from, to, " ").trim();
-      });
-    });
-    if (!text) { toast(T("请先选中要朗读的文字")); return; }
-    const href = buildNuispeakHref(mediaLangTag(text), text);
-    if (!href) { toast(T("请先选中要朗读的文字")); return; }
-    insertMarkdownAtSelection(buildAudioMarkdown(text, href));
+  const editLink = () => withView((view) => {
+    const target = linkTarget(view.state);
+    if (!target) return;
+    const a = view.coordsAtPos(target.from);
+    const b = view.coordsAtPos(target.to);
+    setLinkEdit({ ...target, anchor: { x: a.left, y: a.top, width: Math.max(1, a.top === b.top ? b.right - a.left : 1), height: b.bottom - a.top } });
+  });
+
+  const on = new Set(bar.active.split(" "));
+  const needSel = T("请先选中文字");
+  const inCode = bar.code && T("代码和公式中不能使用此格式");
+  const TOOLS: Record<string, Omit<Tool, "id" | "active">> = {
+    speak: { title: T("为选中文字添加发音"), icon: <IconSpeak />, off: inCode || (!bar.sel && needSel), run: () => withView((view) => addSpeech(view, speechNode)) },
+    bold: { title: T("加粗"), keys: "Mod-B", icon: <IconBold />, off: inCode, run: () => exec(toggleFormat("strong")) },
+    italic: { title: T("斜体"), keys: "Mod-I", icon: <IconItalic />, off: inCode, run: () => exec(toggleFormat("emphasis")) },
+    strike: { title: T("删除线"), keys: "Mod-Alt-X", icon: <IconStrike />, off: inCode, run: () => exec(toggleFormat("strike_through")) },
+    mark: { title: T("标注"), icon: <IconMark />, off: inCode, run: () => exec(toggleFormat("extract_mark")) },
+    code: { title: T("行内代码"), keys: "Mod-E", icon: <IconCodeInline />, off: inCode || (!bar.sel && !on.has("code") && needSel), run: () => exec(toggleCode) },
+    link: { title: T("链接"), icon: <IconLink />, off: inCode || (!bar.link && needSel), run: editLink },
+    inlineMath: { title: T("行内公式"), icon: <IconInlineMath />, off: inCode || (!bar.sel && !on.has("inlineMath") && needSel), run: () => exec(toggleInlineMath) },
+    image: { title: T("插入图片"), icon: <IconImage />, run: () => openMediaPicker(imgInputRef.current) },
+    audio: { title: T("插入音频"), icon: <IconAudio />, run: () => openMediaPicker(audioInputRef.current) },
+    h: {
+      title: T("标题层级"),
+      icon: <IconHeading />,
+      run: () => {},
+      menu: (["标题 1", "标题 2", "标题 3", "正文"] as const).map((label, i) => ({ id: String((i + 1) % 4), label: T(label), active: i < 3 ? on.has(`h${i + 1}`) : !on.has("h"), run: () => exec(setHeading((i + 1) % 4)) }))
+    },
+    quote: { title: T("引用"), keys: "Mod-Shift-B", icon: <IconQuote />, run: () => exec(toggleQuote) },
+    ul: { title: T("无序列表"), keys: "Mod-Alt-8", icon: <IconUl />, run: () => exec(toggleList("bullet")) },
+    ol: { title: T("有序列表"), keys: "Mod-Alt-7", icon: <IconOl />, run: () => exec(toggleList("ordered")) },
+    task: { title: T("待办事项"), icon: <IconTask />, run: () => exec(toggleList("task")) },
+    table: { title: T("表格（3×3）"), icon: <IconTable />, run: () => exec(insertBlock(makeTable)) },
+    codeBlock: { title: T("代码块"), keys: "Mod-Alt-C", icon: <IconCodeBlock />, run: () => exec(toggleCodeBlock) },
+    mathBlock: { title: T("公式块"), icon: <IconMathBlock />, run: () => exec(insertBlock((s) => s.schema.nodes.extract_math_block.create())) },
+    mermaid: { title: T("插入图表（Mermaid）"), icon: <IconMermaid />, run: () => exec(insertBlock((s) => s.schema.nodes.code_block.create({ language: "mermaid" }, s.schema.text(MERMAID_STARTER)))) },
+    // <details> 以行内 html 节点承载原文，序列化原样吐回；读态呈现为可折叠块
+    details: { title: T("折叠列表"), icon: <IconDetails />, run: () => exec(insertBlock((s) => s.schema.nodes.paragraph.create(null, s.schema.nodes.html.create({ value: "<details>\n<summary>折叠标题</summary>\n\n待展开的内容\n\n</details>" })))) },
+    hr: { title: T("分隔线"), icon: <IconHr />, run: () => exec(insertBlock((s) => s.schema.nodes.hr.create())) },
+    undo: { title: T("撤销"), keys: "Mod-Z", icon: <IconUndo />, off: !bar.undo && T("没有可撤销的操作"), run: () => exec(undo) },
+    redo: { title: T("重做"), keys: "Mod-Y", icon: <IconRedo />, off: !bar.redo && T("没有可重做的操作"), run: () => exec(redo) }
   };
-
-  /** 工具条按钮（D97 用户指令：统一图标 + 悬停 title 显示功能名称）：
-      行内七（含标注）+ 块级十（含标题下拉/折叠/表格/图表）+ 历史二。tb 钩子保留给测试与样式。 */
-  const BUTTONS: Array<{ tb: string; title: string; icon: ReactNode; run: () => void; menu?: boolean }> = [
-    { tb: "bold", title: T("加粗"), icon: <GlyphBold />, run: () => call(toggleStrongCommand.key) },
-    { tb: "italic", title: T("斜体"), icon: <GlyphItalic />, run: () => call(toggleEmphasisCommand.key) },
-    { tb: "strike", title: T("删除线"), icon: <GlyphStrike />, run: () => call(toggleStrikethroughCommand.key) },
-    { tb: "code", title: T("行内代码"), icon: <IconCodeInline />, run: () => call(toggleInlineCodeCommand.key) },
-    { tb: "link", title: T("链接（选中文字后点此；再点一次取消）"), icon: <IconLink />, run: () => call(toggleLinkCommand.key, {}) },
-    { tb: "image", title: T("插入图片"), icon: <IconImage />, run: () => imgInputRef.current?.click() },
-    { tb: "audio", title: T("插入音频"), icon: <IconAudio />, menu: true, run: () => setAudioMenuOpen((v) => !v) },
-    { tb: "inlineMath", title: T("行内公式"), icon: <IconInlineMath />, run: () => call(toggleInlineMathCommand.key) },
-    { tb: "mark", title: T("标注（==高亮==）"), icon: <IconMark />, run: () => call(toggleMarkCommand.key) },
-    { tb: "h", title: T("标题层级"), icon: <IconHeading />, menu: true, run: () => setHMenuOpen((v) => !v) },
-    { tb: "quote", title: T("引用"), icon: <IconQuote />, run: () => call(wrapInBlockquoteCommand.key) },
-    { tb: "ul", title: T("无序列表"), icon: <IconUl />, run: () => call(wrapInBulletListCommand.key) },
-    { tb: "ol", title: T("有序列表"), icon: <IconOl />, run: () => call(wrapInOrderedListCommand.key) },
-    { tb: "task", title: T("待办事项（任务列表）"), icon: <IconTask />, run: taskList },
-    { tb: "details", title: T("折叠列表（<details>，读态可折叠）"), icon: <IconDetails />, run: insertDetails },
-    { tb: "table", title: T("表格（3×3）"), icon: <IconTable />, run: () => call(insertTableCommand.key, { row: 3, col: 3 }) },
-    { tb: "codeBlock", title: T("代码块"), icon: <IconCodeBlock />, run: () => call(createCodeBlockCommand.key) },
-    { tb: "hr", title: T("分隔线"), icon: <IconHr />, run: () => call(insertHrCommand.key) },
-    { tb: "mathBlock", title: T("公式块"), icon: <IconMathBlock />, run: () => call(insertMathBlockCommand.key) },
-    { tb: "mermaid", title: T("插入图表（Mermaid）"), icon: <IconMermaid />, run: () => call(insertMermaidBlockCommand.key) },
-    { tb: "undo", title: T("撤销（编辑器内历史）"), icon: <IconUndo />, run: () => call(undoCommand.key) },
-    { tb: "redo", title: T("重做"), icon: <IconRedo />, run: () => call(redoCommand.key) }
+  const groups = ORDER[toolset].map((g) => g.split(" ").map((id): Tool => ({ id, active: on.has(id), ...TOOLS[id] })));
+  const slashItems: SlashItem[] = !onDemand ? [] : [
+    ...TOOLS.h.menu!.slice(0, 3).map((m) => ({ id: `h${m.id}`, title: m.label, icon: <IconHeading />, alias: `h${m.id} biaoti bt`, run: m.run })),
+    ...([["ul", "wuxu liebiao list bullet"], ["ol", "youxu liebiao list number"], ["task", "daiban todo task"], ["quote", "yinyong quote"], ["image", "tupian image"], ["audio", "yinpin audio"], ["table", "biaoge table"], ["mathBlock", "gongshi math"], ["codeBlock", "daima code"], ["mermaid", "tubiao chart mermaid"], ["details", "zhedie details"], ["hr", "fenge hr line"]] as const)
+      .map(([id, alias]) => ({ id, alias, title: TOOLS[id].title, icon: TOOLS[id].icon, run: TOOLS[id].run }))
   ];
-
-  // ---------- 悬浮态＝选区锚定弹层（§K.3，与 SelectionMenu/AnnotationEditor 同一族定位逻辑） ----------
-  // 仅编辑态出现；锚点＝编辑器内当前选区的包围盒（上方居中，空间不足翻转到下方居中）。
-  // 出现时机与选区菜单家族一致＝**手势完成（mouseup）之后**——拖选中途挂载弹层会触发
-  // ProseMirror 把 DOM 选区重置回过期 state（实测：selectionchange 内同步挂载 portal +
-  // 强制布局，原生拖选扩展被打断、PM 以自身（塌缩）state 覆写 DOM 选区＝选区丢失）。
-  // 收起时机：选区塌缩（点击正文落 caret）/ 滚动 / 换卡（卸载）；命令后选区变化即重算锚点。
-  const [floatAnchor, setFloatAnchor] = useState<PopoverRect | null>(null);
-  const [floatPos, setFloatPos] = useState<{ left: number; top: number; placement: "above" | "below" } | null>(null);
-  const dragActiveRef = useRef(false);
-  /** 标题层级下拉（tb="h"）：开合 + 点外即收（工具条 preventDefault mousedown 不影响 document 监听） */
-  const [hMenuOpen, setHMenuOpen] = useState(false);
-  const hMenuRef = useRef<HTMLSpanElement | null>(null);
-  useEffect(() => {
-    if (!hMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (hMenuRef.current?.contains(e.target as Node)) return;
-      setHMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onDown, true);
-    return () => document.removeEventListener("mousedown", onDown, true);
-  }, [hMenuOpen]);
-  /** v49.237 / D409：插入音频下拉（选本地音频文件 / 朗读选中文字生成发音） */
-  const [audioMenuOpen, setAudioMenuOpen] = useState(false);
-  const audioMenuRef = useRef<HTMLSpanElement | null>(null);
-  useEffect(() => {
-    if (!audioMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (audioMenuRef.current?.contains(e.target as Node)) return;
-      setAudioMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onDown, true);
-    return () => document.removeEventListener("mousedown", onDown, true);
-  }, [audioMenuOpen]);
-  /** 锚点读取的去重 rAF 句柄：**挂载/卸载弹层永远出帧执行**——在 selectionchange 事件派发内
-      同步挂载 portal（实测）会打断 ProseMirror 的选区收尾（PM 把 DOM 选区重置回过期 state） */
-  const anchorRafRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    if (!showToolbar || toolbarMode !== "float-selection") {
-      setFloatAnchor(null);
-      return;
-    }
-    const readSelection = () => {
-      const root = wrapRef.current?.querySelector(".ProseMirror") ?? null;
-      const sel = typeof window !== "undefined" ? window.getSelection() : null;
-      if (!root || !sel || !sel.rangeCount) {
-        setFloatAnchor(null);
-        return;
-      }
-      const range = sel.getRangeAt(0);
-      if (!root.contains(range.commonAncestorContainer) || sel.isCollapsed) {
-        setFloatAnchor(null);
-        return;
-      }
-      const rect = range.getBoundingClientRect();
-      if (!rect || (!rect.width && !rect.height)) {
-        setFloatAnchor(null);
-        return;
-      }
-      setFloatAnchor({ x: rect.left, y: rect.top, width: rect.width, height: rect.height });
-    };
-    const scheduleRead = () => {
-      if (anchorRafRef.current != null) return;
-      anchorRafRef.current = window.requestAnimationFrame(() => {
-        anchorRafRef.current = null;
-        readSelection();
-      });
-    };
-    const onSelectionChange = () => {
-      // 拖选手势进行中不挂载/不重定位（见上注）；塌选仍要即时收（点正文落 caret）
-      if (dragActiveRef.current) return;
-      scheduleRead();
-    };
-    const onDown = (e: MouseEvent) => {
-      const root = wrapRef.current?.querySelector(".ProseMirror") ?? null;
-      dragActiveRef.current = !!root && !!e.target && root.contains(e.target as Node);
-      if (anchorRafRef.current != null) {
-        window.cancelAnimationFrame(anchorRafRef.current);
-        anchorRafRef.current = null;
-      }
-      if (dragActiveRef.current) setFloatAnchor(null);
-    };
-    const onUp = () => {
-      const wasDragging = dragActiveRef.current;
-      dragActiveRef.current = false;
-      // 等 PM 完成拖选收尾（state 定格）再读；rAF 同时保证挂载出帧（见 anchorRafRef 注）
-      if (wasDragging) scheduleRead();
-    };
-    const onScrollOrResize = () => setFloatAnchor(null); // 锚点失效（滚动/改窗）即收起
-    document.addEventListener("selectionchange", onSelectionChange);
-    document.addEventListener("mousedown", onDown, true);
-    document.addEventListener("mouseup", onUp);
-    document.addEventListener("scroll", onScrollOrResize, true);
-    window.addEventListener("resize", onScrollOrResize);
-    return () => {
-      document.removeEventListener("selectionchange", onSelectionChange);
-      document.removeEventListener("mousedown", onDown, true);
-      document.removeEventListener("mouseup", onUp);
-      document.removeEventListener("scroll", onScrollOrResize, true);
-      window.removeEventListener("resize", onScrollOrResize);
-      if (anchorRafRef.current != null) {
-        window.cancelAnimationFrame(anchorRafRef.current);
-        anchorRafRef.current = null;
-      }
-    };
-  }, [showToolbar, toolbarMode]);
-
-  // 定位：先渲染在视口外一帧等测量（浮层家族同规），再按实测尺寸算位置；翻面侧随 placement 给 transform-origin
-  useLayoutEffect(() => {
-    if (toolbarMode !== "float-selection" || !floatAnchor) {
-      setFloatPos(null);
-      return;
-    }
-    const el = toolbarRef.current;
-    if (!el) return;
-    const res = placePopover({
-      anchor: floatAnchor,
-      size: { width: el.offsetWidth, height: el.offsetHeight },
-      prefer: "above",
-      align: "center"
-    });
-    setFloatPos(res);
-  }, [floatAnchor, toolbarMode]);
-
-  // 悬浮态只在**有锚点**时挂载（无选区＝弹层不存在；塌选/滚动即整层卸载）；每次重挂重播 pop-in，
-  // 与弹窗家族「出现即入位」一致。dock 两态恒渲染（sticky 随文档流）。
-  const toolbarNode =
-    showToolbar && (toolbarMode !== "float-selection" || floatAnchor) ? (
-    <div
-      ref={toolbarRef}
-      className={`extract-face-toolbar md-toolbar-${variant}${toolbarMode === "float-selection" ? " is-float-pop" : toolbarMode === "dock-top" ? " is-dock-top" : " is-dock-bottom"}`}
-      data-testid="extract-editor-toolbar"
-      data-toolbar-mode={toolbarMode}
-      data-place={floatPos?.placement}
-      role="toolbar"
-      aria-label={toolbarLabel}
-      style={
-        toolbarMode === "float-selection"
-          ? floatPos
-            ? { left: floatPos.left, top: floatPos.top }
-            : { left: -9999, top: 0 }
-          : undefined
-      }
-      /* mousedown preventDefault：点工具条不转移焦点（ProseMirror 不失焦、选区保住＝弹层不收） */
-      onMouseDown={(e) => e.preventDefault()}
-    >
-      {BUTTONS.map((b) =>
-        b.menu ? (
-          <span key={b.tb} className="md-tb-menu-wrap" ref={b.tb === "h" ? hMenuRef : audioMenuRef}>
-            <button
-              type="button"
-              className="extract-face-toolbar-btn"
-              data-tb={b.tb}
-              title={b.title}
-              aria-haspopup="menu"
-              aria-expanded={b.tb === "h" ? hMenuOpen : audioMenuOpen}
-              onClick={b.run}
-            >
-              {b.icon}
-            </button>
-            {b.tb === "h" && hMenuOpen && (
-              <span className="md-tb-menu" role="menu" aria-label={T("标题层级")}>
-                {([["1", "标题 1"], ["2", "标题 2"], ["3", "标题 3"], ["0", "正文"]] as const).map(([lv, label]) => (
-                  <button
-                    key={lv}
-                    type="button"
-                    role="menuitem"
-                    className="md-tb-menu-item"
-                    data-h={lv}
-                    onClick={() => {
-                      setHMenuOpen(false);
-                      applyHeading(Number(lv));
-                    }}
-                  >
-                    {T(label)}
-                  </button>
-                ))}
-              </span>
-            )}
-            {b.tb === "audio" && audioMenuOpen && (
-              <span className="md-tb-menu" role="menu" aria-label={T("插入音频")}>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="md-tb-menu-item"
-                  data-audio="file"
-                  onClick={() => {
-                    setAudioMenuOpen(false);
-                    audioInputRef.current?.click();
-                  }}
-                >
-                  {T("选择音频文件")}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="md-tb-menu-item"
-                  data-audio="tts"
-                  onClick={() => {
-                    setAudioMenuOpen(false);
-                    insertPronounceToken();
-                  }}
-                >
-                  {T("朗读选中文字")}
-                </button>
-              </span>
-            )}
-          </span>
-        ) : (
-          <button key={b.tb} type="button" className="extract-face-toolbar-btn" data-tb={b.tb} title={b.title} onClick={b.run}>
-            {b.icon}
-          </button>
-        )
-      )}
-    </div>
+  const toolbarNode = showToolbar && (onDemand || group.show) ? (
+    <EditorToolbar groups={groups} mode={toolbarMode} label={toolbarLabel} variant={variant} anchor={linkEdit ? null : anchor} scroll={group.scroll} />
   ) : null;
 
   return (
@@ -1296,6 +1003,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
       ref={wrapRef}
       className={`markdown-editor markdown-editor-${variant}${className ? ` ${className}` : ""}`}
       aria-label={ariaLabel}
+      onFocus={group.activate}
       onBlur={onRootBlur}
       onMouseDownCapture={onWrapMouseDownCapture}
       onKeyDown={onRootKeyDown}
@@ -1330,15 +1038,26 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
           void onPickMediaFiles(files, "audio");
         }}
       />
-      {/* 悬浮弹层 portal 到 body：卡片宿主普遍带入场动画（fill both 的 transform 动画使其成为
-          fixed 后代的包含块，如 .extract-face 的 stage-card-in）——portal 脱离动画子树，
-          placePopover 的视口坐标才成立（弹窗家族本就渲染在页级，同一理由）。 */}
-      {toolbarNode && toolbarMode === "float-selection" ? createPortal(toolbarNode, document.body) : toolbarNode}
+      {toolbarNode && !onDemand && group.slot ? createPortal(toolbarNode, group.slot) : toolbarNode}
+      {onDemand && <SlashMenu bridge={slash} items={slashItems} />}
+      {linkEdit && (
+        <LinkPopover
+          anchor={linkEdit.anchor}
+          href={linkEdit.href}
+          onDone={(href, refocus) => {
+            setLinkEdit(null);
+            withView((view) => {
+              if (href !== undefined) setLink(linkEdit, href)(view.state, view.dispatch);
+              if (refocus) view.focus();
+            });
+          }}
+        />
+      )}
       {chipMenu && (
         <AudioChipPopover
           anchor={chipMenu.anchor}
           token={chipMenu.token}
-          onRename={chipMenu.rename}
+          onEdit={chipMenu.edit}
           onClose={(refocus) => {
             setChipMenu(null);
             if (refocus) chipMenu.focus();

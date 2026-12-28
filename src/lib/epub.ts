@@ -4,13 +4,16 @@ import ePub from "@likecoin/epub-ts";
 import type { Book } from "@likecoin/epub-ts";
 import TurndownService from "turndown";
 import DOMPurify from "dompurify";
+import { openLazyZip, type LazyZip, type ZipEntryInfo } from "./reader/foliate/lazyZip";
+import { bookFileFromBytes, type BookFile } from "./bookBytes";
 
 export interface EpubImportResult {
   title: string;
   markdown: string;
   toc: { title: string; href: string }[];
   coverDataUrl: string;
-  epubData: Uint8Array;
+  /** 原书在磁盘上的路径：主进程据此流式复制入库，字节不过 IPC（D457） */
+  sourcePath?: string;
   sourceName: string;
   /** D121 §1.1：OPF dc:creator（多值以「、」连接）；取不到为 undefined */
   author?: string;
@@ -42,14 +45,11 @@ const turndown = new TurndownService({
   bulletListMarker: "-"
 });
 
-// ---------- 导入侧资源上限（F40 C-02 / C-20 / C-22）----------
-// 解压炸弹的防御必须在**解压之前**：只读 ZIP 中央目录里声明的体积，不碰条目内容。
-// 绝对值上限是主闸（与压缩比无关，重复度高的合法书也能过）；压缩比只作为超大条目的补充信号。
-const MAX_EPUB_UNZIPPED_TOTAL_BYTES = 160 * 1024 * 1024;
-const MAX_EPUB_UNZIPPED_ENTRY_BYTES = 96 * 1024 * 1024;
+// ---------- 导入侧防护（F40 C-02 / C-20 / C-22；D457 取消体积上限）----------
+// 体积不是风险：条目按需逐个解压，内存只与单章有关。真正要拦的是解压炸弹——
+// 声明体积很大而压缩后极小；正常文字与图片远达不到这个压缩比。
 const MAX_EPUB_RATIO_GUARD_BYTES = 32 * 1024 * 1024;
-const MIN_EPUB_RATIO_GUARD_BYTES = 64 * 1024;
-const MAX_EPUB_COMPRESSION_RATIO = 400;
+const MAX_EPUB_COMPRESSION_RATIO = 100;
 // turndown 的 join() 对「父节点子元素数」是二次方复杂度；逐块转写把单次规模压到常数级。
 const MAX_TURNDOWN_BLOCK_CHILDREN = 500;
 // 与 htmlImport 同口径的嵌套深度护栏（EPUB 章节同样是不可信 HTML）。
@@ -67,89 +67,24 @@ const HTML_IMPLIED_END: Record<string, string[]> = {
   option: ["option"]
 };
 
-interface ZipCentralEntry {
-  name: string;
-  uncompressed: number;
-  compressed: number;
-}
-
-/** 读 ZIP 中央目录（只读字节，不解压）。结构不可识别时返回 null，交给解析器自行报错。 */
-function readZipCentralDirectory(bytes: Uint8Array): ZipCentralEntry[] | null {
-  const len = bytes.length;
-  if (len < 22) return null;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let eocd = -1;
-  const stop = Math.max(0, len - 22 - 65535);
-  for (let i = len - 22; i >= stop; i--) {
-    if (view.getUint32(i, true) === 0x06054b50) {
-      eocd = i;
-      break;
-    }
-  }
-  if (eocd < 0 || eocd + 22 > len) return null;
-  const count = view.getUint16(eocd + 10, true);
-  const cdSize = view.getUint32(eocd + 12, true);
-  const cdOffset = view.getUint32(eocd + 16, true);
-  if (!count || cdOffset + 46 > len || cdOffset + cdSize > len) return null;
-  const entries: ZipCentralEntry[] = [];
-  let p = cdOffset;
-  for (let i = 0; i < count && p + 46 <= len; i++) {
-    if (view.getUint32(p, true) !== 0x02014b50) return null;
-    const compressed = view.getUint32(p + 20, true);
-    const uncompressed = view.getUint32(p + 24, true);
-    const nameLen = view.getUint16(p + 28, true);
-    const extraLen = view.getUint16(p + 30, true);
-    const commentLen = view.getUint16(p + 32, true);
-    const nameEnd = p + 46 + nameLen;
-    if (nameEnd > len) return null;
-    entries.push({
-      name: new TextDecoder().decode(bytes.subarray(p + 46, nameEnd)),
-      uncompressed,
-      compressed
-    });
-    p = nameEnd + extraLen + commentLen;
-  }
-  return entries;
-}
-
 function formatMB(bytes: number): string {
   return (bytes / 1024 / 1024).toFixed(1) + "MB";
 }
 
-/** C-02：解压前按中央目录声明的体积拒绝炸弹；超限抛可读错误，不做部分解压。 */
-function assertEpubArchiveWithinLimits(bytes: Uint8Array): void {
-  const entries = readZipCentralDirectory(bytes);
-  if (!entries) return; // 中央目录都没有：让解析器给出它自己的结构错误
-  let total = 0;
+/** 空 ZIP（仅目录结束记录）：只用来让 epub-ts 建出 Archive 实例 */
+const EMPTY_ZIP = new Uint8Array(22);
+EMPTY_ZIP.set([0x50, 0x4b, 0x05, 0x06]);
+
+/** C-02：解压前按中央目录声明拒绝炸弹；只看压缩比，不限制书的大小。 */
+function assertNoZipBomb(entries: ZipEntryInfo[]): void {
   for (const e of entries) {
-    if (!e.name || e.name.endsWith("/")) continue;
-    if (e.uncompressed === 0xffffffff) {
-      throw new Error("这本 EPUB 含 ZIP64 超大条目，暂不支持导入（条目声明体积超出常规 ZIP 范围）");
-    }
-    total += e.uncompressed;
-    if (e.uncompressed > MAX_EPUB_UNZIPPED_ENTRY_BYTES) {
+    const ratio = e.uncompressedSize / Math.max(1, e.compressedSize);
+    if (e.uncompressedSize >= MAX_EPUB_RATIO_GUARD_BYTES && ratio > MAX_EPUB_COMPRESSION_RATIO) {
       throw new Error(
-        `这本 EPUB 的单个条目「${e.name}」解压后约 ${formatMB(e.uncompressed)}，超过 ` +
-          `${formatMB(MAX_EPUB_UNZIPPED_ENTRY_BYTES)} 的安全上限，已拒绝导入以免内存耗尽`
+        `这本 EPUB 的条目「${e.filename}」压缩比异常（${Math.round(ratio)}:1，` +
+          `解压后 ${formatMB(e.uncompressedSize)}），疑似恶意文件，已拒绝导入`
       );
     }
-    if (
-      e.uncompressed >= MAX_EPUB_RATIO_GUARD_BYTES &&
-      e.compressed >= MIN_EPUB_RATIO_GUARD_BYTES &&
-      e.compressed > 0 &&
-      e.uncompressed / e.compressed > MAX_EPUB_COMPRESSION_RATIO
-    ) {
-      throw new Error(
-        `这本 EPUB 的条目「${e.name}」压缩比异常（${Math.round(e.uncompressed / e.compressed)}:1，` +
-          `解压后 ${formatMB(e.uncompressed)}），已拒绝导入以免内存耗尽`
-      );
-    }
-  }
-  if (total > MAX_EPUB_UNZIPPED_TOTAL_BYTES) {
-    throw new Error(
-      `这本 EPUB 解压后总大小约 ${formatMB(total)}，超过 ${formatMB(MAX_EPUB_UNZIPPED_TOTAL_BYTES)} 的` +
-        `安全上限，已拒绝导入以免内存耗尽`
-    );
   }
 }
 
@@ -293,25 +228,30 @@ async function extractCover(book: Book): Promise<string> {
   return "";
 }
 
-export async function importEpubFile(): Promise<EpubImportResult | null> {
-  if (!window.libraryAPI) throw new Error("API 不可用");
-  const picked = await window.libraryAPI.pickEpub();
-  if (!picked) return null;
-  return parseEpubBytes(picked.name, picked.data as Uint8Array);
+/** 由内存字节解析 EPUB（合成书与测试用）；真实导入走 parseEpubFile */
+export function parseEpubBytes(name: string, rawBytes: Uint8Array): Promise<EpubImportResult> {
+  return parseEpubFile(bookFileFromBytes(name || "book.epub", rawBytes));
 }
 
-/** M6-3（v30，D27）：由字节解析 EPUB（统一导入入口的 epub 分支；原 importEpubFile 保留兼容） */
-export async function parseEpubBytes(name: string, rawBytes: Uint8Array): Promise<EpubImportResult> {
-  const picked = { name: name || "book.epub", data: rawBytes };
-  const raw = picked.data as Uint8Array;
-  // C-02：解压炸弹在解压前拒绝（只读中央目录声明的体积）
-  assertEpubArchiveWithinLimits(raw);
-  const arrayBuffer = raw.buffer.slice(
-    raw.byteOffset,
-    raw.byteOffset + raw.byteLength
-  ) as ArrayBuffer;
+/** M6-3（v30，D27）/ D457：由按需读取的文件解析 EPUB（统一导入入口的 epub 分支） */
+export async function parseEpubFile(picked: BookFile): Promise<EpubImportResult> {
+  let zip: LazyZip;
+  try {
+    zip = await openLazyZip(picked, assertNoZipBomb);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw msg.startsWith("这本 EPUB") ? e : new Error(`这本 EPUB 的结构无法解析：${msg}`);
+  }
 
-  const book: Book = ePub(arrayBuffer);
+  // replacements 默认会把全书图片逐个解压成 blob；导入只取文字与封面，关掉。
+  const book: Book = ePub(undefined, { replacements: "none" });
+  // epub-ts 默认把整包字节交给 JSZip；换成按需解压的归档，其余解析逻辑不变。
+  const archived = book as unknown as { unarchive: (input: unknown) => Promise<unknown>; archive: { zip: unknown } };
+  const createArchive = archived.unarchive.bind(book);
+  archived.unarchive = async () => {
+    await createArchive(EMPTY_ZIP.slice().buffer);
+    archived.archive.zip = zip;
+  };
   // C-22：book.ready 也把 navigation 等支路并在一起；不 await 它时仍要接住拒绝，
   // 否则库内部失败会让进程留下 unhandledRejection。
   void book.ready.catch(() => undefined);
@@ -325,6 +265,7 @@ export async function parseEpubBytes(name: string, rawBytes: Uint8Array): Promis
     bookPatchable.loadNavigation = (pkg: unknown) =>
       Promise.resolve().then(() => original(pkg)).catch(() => undefined);
   }
+  void book.open(new ArrayBuffer(0), "binary").catch(() => undefined); // 失败由下面的 loaded.* 报出
   try {
     // 不 await book.ready（它把 navigation 也并进去了）；正文所需的元数据各自独立 settle。
     await Promise.all([book.loaded.manifest, book.loaded.spine, book.loaded.metadata]);
@@ -350,6 +291,13 @@ export async function parseEpubBytes(name: string, rawBytes: Uint8Array): Promis
     href: t.href || ""
   }));
 
+  // 文件名 → 目录项（同名取第一个）。逐章线性查找在上万章的书上是二次方。
+  const tocByFile = new Map<string, (typeof toc)[number]>();
+  for (const t of toc) {
+    const file = t.href.split("/").pop() || "";
+    if (!tocByFile.has(file)) tocByFile.set(file, t);
+  }
+
   const spineItems = book.spine?.spineItems ?? [];
   let markdown = "";
   const failures: string[] = [];
@@ -360,8 +308,7 @@ export async function parseEpubBytes(name: string, rawBytes: Uint8Array): Promis
       // C-04：逐章容错，单章坏（目录谎报/条目缺失）只跳过该章，不连坐同包正常章。
       const sectionHtml = await book.load(section.href || section.url || "", "string");
       if (typeof sectionHtml !== "string") throw new Error("章节内容不可读");
-      const base = (section.href || "").split("/").pop();
-      const tocItem = toc.find((t) => t.href.split("/").pop() === base);
+      const tocItem = tocByFile.get((section.href || "").split("/").pop() || "");
       const chapterTitle = tocItem?.title || `第 ${i + 1} 章`;
       let chapterMd: string;
       if (htmlExceedsBudget(sectionHtml)) {
@@ -393,7 +340,6 @@ export async function parseEpubBytes(name: string, rawBytes: Uint8Array): Promis
     markdown: markdown.trim(),
     toc,
     coverDataUrl,
-    epubData: raw,
     sourceName: picked.name,
     author: normalizeAuthor((meta as { creator?: unknown; author?: unknown } | undefined)?.creator ?? (meta as { author?: unknown } | undefined)?.author)
   };
@@ -451,6 +397,20 @@ function escapeHtmlText(s: string): string {
 }
 
 /** markdown → 正文 HTML（KaTeX 服务端渲染为自包含 HTML+CSS，无脚本；占位符法避免被 markdown 转义） */
+const ALT_DOLLAR = "@@ALTDOLLAR@@";
+/** 入库媒体说明里的 $ 不是公式（公式标签写进 alt 属性会撑破标签）：先换成占位，渲染后还原（D458） */
+function shieldAltDollars(markdown: string): string {
+  let out = "";
+  let from = 0;
+  for (const m of markdown.matchAll(/\]\((?=(?:img|aud|vid)-\d+\.)/g)) {
+    const seg = markdown.slice(from, m.index);
+    const at = seg.lastIndexOf("![");
+    out += at < 0 || seg.indexOf("\n", at) >= 0 ? seg : seg.slice(0, at) + seg.slice(at).replace(/\$/g, ALT_DOLLAR);
+    from = m.index;
+  }
+  return out + markdown.slice(from);
+}
+
 export function renderMarkdownToBodyHtml(markdown: string): string {
   const mathSlots: string[] = [];
   let renderedCount = 0;
@@ -472,13 +432,13 @@ export function renderMarkdownToBodyHtml(markdown: string): string {
     return `@@KATEX${idx}@@`;
   };
   // $$…$$（display，含多行）先行；再行内 $…$
-  const withSlots = markdown
+  const withSlots = shieldAltDollars(markdown)
     .replace(/\$\$([\s\S]+?)\$\$/g, (m, tex) => stash(String(tex).trim(), true, m))
     // A-6（审计）：原写法会把 `costs $5 and the box $10` 整段当行内公式，两个 $ 号被吞、正文被改写
     // （违反 §9.1 M6-1「正文不做任何改写」）。加边界守卫：开 $ 后不得紧跟数字或空白，闭 $ 前不得是空白。
     // 于是货币写法与裸 $ 不再被吞，`$x$` 这类真行内公式照旧。
     .replace(/\$(?![0-9\s])([^$\n]*?[^\s$])\$/g, (m, tex) => stash(String(tex).trim(), false, m));
-  return synthMd.render(withSlots).replace(/@@KATEX(\d+)@@/g, (_m, i) => mathSlots[Number(i)] ?? "");
+  return synthMd.render(withSlots).split(ALT_DOLLAR).join("$").replace(/@@KATEX(\d+)@@/g, (_m, i) => mathSlots[Number(i)] ?? "");
 }
 
 function escapeXml(s: string): string {
@@ -564,8 +524,27 @@ export function rewriteImgSrcs(bodyHtml: string, filenames: Set<string>): string
   });
 }
 
+/**
+ * D458：入库媒体（`![说明](img-0.png | aud-0.mp3 | vid-0.mp4)`，命名见 electron/importMedia.js）直指本书资产
+ * bookasset://（mediaBase＝本书资产根），翻到哪章取哪章、音视频按 Range 流式播放，都不进合成包——打开耗时与媒体总量无关。
+ * 音视频换成播放器；粘贴书里指向本机音频资产的链接同样换成播放器。
+ */
+export function rewriteMediaTags(bodyHtml: string, mediaBase?: string): string {
+  const player = (tag: "audio" | "video", src: string, label: string) =>
+    // 一个元素换一个元素、文字仍在首位：同段后面已有批注的定位不变
+    `<span>${label}<${tag} controls="controls" preload="metadata" src="${src}" style="display:block;${tag === "audio" ? "width:100%;max-width:32em" : "max-width:100%"}"></${tag}></span>`;
+  let out = bodyHtml;
+  if (mediaBase) {
+    out = out.replace(/(<img\b[^>]*?\ssrc=")(?:\.\/)?(?=img-\d+\.[a-z0-9]{2,5}")/g, `$1${mediaBase}`);
+    out = out.replace(/<img\b[^>]*?\ssrc="((aud|vid)-\d+\.[a-z0-9]{2,5})"[^>]*>/g, (m, file: string, kind: string) =>
+      player(kind === "vid" ? "video" : "audio", mediaBase + file, /\salt="([^"]*)"/.exec(m)?.[1] ?? ""));
+  }
+  return out.replace(/<a href="(bookasset:\/\/[\w-]+\/[\w.-]+\.(?:mp3|wav|ogg|m4a|aac|flac))"[^>]*>([^<]*)<\/a>/g, (_m, src: string, label: string) =>
+    player("audio", src, label));
+}
+
 const imageExtMime: Record<string, string> = {
-  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp"
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp", avif: "image/avif"
 };
 
 export function mediaTypeForFilename(filename: string): string {
@@ -587,7 +566,7 @@ function imageHashSuffix(images: SynthImage[]): string {
 export async function buildSyntheticEpub(
   title: string,
   markdown: string,
-  opts?: { lang?: string; embedKatexCss?: boolean; images?: SynthImage[] }
+  opts?: { lang?: string; embedKatexCss?: boolean; images?: SynthImage[]; mediaBase?: string }
 ): Promise<{ bytes: Uint8Array; toc: { label: string; href: string }[] }> {
   const lang = opts?.lang || "zh";
   const images = (opts?.images ?? []).filter((im) => im && im.filename && im.bytes && im.bytes.length > 0);
@@ -646,7 +625,7 @@ ${tocLis}
   );
   const katexCss = opts?.embedKatexCss === false ? "" : katexCssText;
   chapters.forEach((c, i) => {
-    const bodyHtml = imageNameSet.size ? rewriteImgSrcs(c.bodyHtml, imageNameSet) : c.bodyHtml;
+    const bodyHtml = rewriteMediaTags(imageNameSet.size ? rewriteImgSrcs(c.bodyHtml, imageNameSet) : c.bodyHtml, opts?.mediaBase);
     // A-5（审计）：KaTeX 样式必须逐章注入——每章是独立 xhtml，只注首页则其余章拿不到样式，
     // 公式渲染成堆叠裸字形（历史上第 0 章恒是空壳章掩盖了这一点；syn-3 起空壳章已删、
     // §9.4「粘贴书空首章」清理完毕，逐章注入保持不变）。

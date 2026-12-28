@@ -78,6 +78,12 @@ contextBridge.exposeInMainWorld("windowAPI", {
   workbench: (action) => ipcRenderer.invoke("win:workbench", action),
   // v49.95（D261）：图片挖空编辑器进入 / 退出时展开 / 收回独立制卡台宽度
   workbenchResize: (mode, animate) => ipcRenderer.invoke("win:workbenchResize", mode, animate !== false),
+  takeWorkbenchExplain: () => ipcRenderer.invoke("win:workbenchTakeExplain"),
+  onWorkbenchExplain: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on("win:workbenchExplain", handler);
+    return () => ipcRenderer.removeListener("win:workbenchExplain", handler);
+  },
   notifyCardsChanged: () => ipcRenderer.send("win:cardsChanged"),
   onCardsChanged: (cb) => {
     const handler = () => cb();
@@ -89,6 +95,34 @@ contextBridge.exposeInMainWorld("windowAPI", {
     ipcRenderer.on("win:workbenchShown", handler);
     return () => ipcRenderer.removeListener("win:workbenchShown", handler);
   }
+});
+
+// D456：查词小窗。ask / answer＝主进程向 Nutation 自己的窗口要选区；其余只有小窗使用
+contextBridge.exposeInMainWorld("quickDictAPI", {
+  onAsk: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on("dictWin:ask", handler);
+    return () => ipcRenderer.removeListener("dictWin:ask", handler);
+  },
+  answer: (id, result) => ipcRenderer.send("dictWin:answer", id, result),
+  onGrabbed: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on("dictWin:grabbed", handler);
+    return () => ipcRenderer.removeListener("dictWin:grabbed", handler);
+  },
+  onHidden: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on("dictWin:hidden", handler);
+    return () => ipcRenderer.removeListener("dictWin:hidden", handler);
+  },
+  ready: () => ipcRenderer.send("dictWin:ready"),
+  painted: (seq) => ipcRenderer.send("dictWin:painted", seq),
+  resize: (height) => ipcRenderer.send("dictWin:resize", height),
+  hide: () => ipcRenderer.send("dictWin:hide"),
+  pin: (on) => ipcRenderer.send("dictWin:pin", on === true),
+  drag: (on) => ipcRenderer.send("dictWin:drag", on === true),
+  explain: (text) => ipcRenderer.send("dictWin:explain", text),
+  open: () => ipcRenderer.send("dictWin:open")
 });
 
 // v48.75（D119）：应用日志——openFolder 打开 logs 目录；report 为渲染层错误转发
@@ -144,8 +178,6 @@ contextBridge.exposeInMainWorld("libraryAPI", {
   createFromMarkdown: (payload) => ipcRenderer.invoke("library:createFromMarkdown", payload),
   pickPdf: () => ipcRenderer.invoke("library:pickPdf"),
   createFromPdf: (payload) => ipcRenderer.invoke("library:createFromPdf", payload),
-  // 读侧：某本书的内嵌图字节（[{filename, bytes:Uint8Array}]），随合成 EPUB 落包
-  readContentImages: (id) => ipcRenderer.invoke("library:readContentImages", id),
   // M6-2 修订（v28 PDF 原生阅读）：读 PDF 原文件字节给 pdf.js 内核打开
   readPdfFile: (id) => ipcRenderer.invoke("library:readPdfFile", id),
   pdfCoverCandidates: (input) => ipcRenderer.invoke("library:pdfCoverCandidates", input),
@@ -154,6 +186,9 @@ contextBridge.exposeInMainWorld("libraryAPI", {
   pdfCoverBackfillMark: (input) => ipcRenderer.invoke("library:pdfCoverBackfillMark", input),
   // M6-3（v30，D27）统一导入入口：多选对话框 + 按扩展名路由所需的读取/建册
   pickImportFiles: () => ipcRenderer.invoke("library:pickImportFiles"),
+  // D457：按区间读取（ref = { path } 导入源 | { itemId } 已入库原书），大书不整读
+  statBookFile: (ref) => ipcRenderer.invoke("library:statBookFile", ref),
+  readBookRange: (ref, start, end) => ipcRenderer.invoke("library:readBookRange", ref, start, end),
   readFileBytes: (filePath) => ipcRenderer.invoke("library:readFileBytes", filePath),
   createFromHtml: (payload) => ipcRenderer.invoke("library:createFromHtml", payload),
   createFromBookFile: (payload) => ipcRenderer.invoke("library:createFromBookFile", payload),

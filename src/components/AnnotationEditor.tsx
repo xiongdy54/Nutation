@@ -20,8 +20,10 @@ import { inAudioPopover } from "./media/AudioChipPopover";
 import { useT } from "../lib/i18n";
 import { IconSelCardCount, IconSelCheck, IconSelTrash } from "./selectionIcons";
 // v49.237 / D409：批注编辑（Tier 2）媒体插入 / 粘贴 / 实时预览
-import { buildAudioMarkdown, buildNuispeakHref, hasAudioToken } from "../lib/media/audioToken";
-import { clipboardMediaToMarkdown, isAudioMedia, isImageMedia, isMediaFile, mediaLangTag, saveMediaFile } from "../lib/media/insert";
+import { hasAudioToken } from "../lib/media/audioToken";
+import { clipboardMediaToMarkdown, isAudioMedia, isImageMedia, isMediaFile, saveMediaFile } from "../lib/media/insert";
+import { isPickingMedia, openMediaPicker } from "../lib/media/picker";
+import AnnotToolbar from "./editor/AnnotToolbar";
 
 /** 已保存态的迟到窗口：防抖落库后短暂显示「已保存」再隐去 */
 const SAVED_HINT_MS = 1400;
@@ -89,7 +91,6 @@ export default function AnnotationEditor({
   const taRef = useRef<HTMLTextAreaElement>(null);
   const imgInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
-  const pickingRef = useRef(false);
   const pendingCaretRef = useRef<[number, number] | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number; placement: "above" | "below" } | null>(null);
   const [text, setText] = useState(comment ?? "");
@@ -119,23 +120,15 @@ export default function AnnotationEditor({
     pendingCaretRef.current = null;
     try { el.focus({ preventScroll: true }); el.setSelectionRange(s, e); } catch { /* 忽略 */ }
   }, [text]);
-  const insertAtCaret = (md: string) => {
+  /** keep＝插在选区之后，不替换选中文字 */
+  const insertAtCaret = (md: string, keep = false) => {
     const el = taRef.current;
-    const start = el ? el.selectionStart : text.length;
+    const start = el ? (keep ? el.selectionEnd : el.selectionStart) : text.length;
     const end = el ? el.selectionEnd : text.length;
     pendingCaretRef.current = [start + md.length, start + md.length];
     setText(text.slice(0, start) + md + text.slice(end));
   };
-  const openPicker = (which: "image" | "audio") => {
-    pickingRef.current = true;
-    const clear = () => { pickingRef.current = false; };
-    window.addEventListener("focus", clear, { once: true });
-    window.setTimeout(clear, 60000);
-    if (which === "image") imgInputRef.current?.click();
-    else audioInputRef.current?.click();
-  };
   const onPickFiles = async (files: FileList | null, kind: "image" | "audio") => {
-    pickingRef.current = false;
     if (!files || !files.length) return;
     const parts: string[] = [];
     for (const f of Array.from(files)) {
@@ -145,15 +138,6 @@ export default function AnnotationEditor({
       if (md) parts.push(md);
     }
     if (parts.length) insertAtCaret(parts.join(" "));
-  };
-  const insertPronounce = () => {
-    const el = taRef.current;
-    if (!el) return;
-    const selected = text.slice(el.selectionStart, el.selectionEnd).trim();
-    if (!selected) return;
-    const href = buildNuispeakHref(mediaLangTag(selected), selected);
-    if (!href) return;
-    insertAtCaret(buildAudioMarkdown(selected, href));
   };
   const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const cd = e.clipboardData;
@@ -310,7 +294,7 @@ export default function AnnotationEditor({
   // 失焦即落库**并收起**（R37）：浮层内换焦点（点删除、点色块）不算「离开浮层」，
   // 故只在焦点移到**浮层之外**时才收，避免点删除时先写一次空批注。
   function handleBlur(e: React.FocusEvent<HTMLTextAreaElement>) {
-    if (pickingRef.current) return; // 文件选择对话框打开中：不算离开浮层
+    if (isPickingMedia()) return; // 文件选择对话框打开中：不算离开浮层
     const next = e.relatedTarget as Node | null;
     if (next && panelRef.current?.contains(next)) return;
     if (downInsideRef.current) return; // 点浮层内空白 / 动作：不是离开
@@ -481,17 +465,7 @@ export default function AnnotationEditor({
           onPaste={onPaste}
         />
         {/* v49.237 / D409：批注编辑媒体插入（Tier 2）——图片 / 音频文件 / 朗读选中文字 */}
-        <div className="annot-media-bar">
-          <button type="button" className="annot-media-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => openPicker("image")} title={T("插入图片")}>
-            {T("插入图片")}
-          </button>
-          <button type="button" className="annot-media-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => openPicker("audio")} title={T("插入音频")}>
-            {T("插入音频")}
-          </button>
-          <button type="button" className="annot-media-btn" onMouseDown={(e) => e.preventDefault()} onClick={insertPronounce} title={T("朗读选中文字生成发音令牌")}>
-            {T("朗读选中")}
-          </button>
-        </div>
+        <AnnotToolbar textarea={taRef} onImage={() => openMediaPicker(imgInputRef.current)} onAudio={() => openMediaPicker(audioInputRef.current)} onSpeech={(md) => insertAtCaret(md, true)} />
         <input
           ref={imgInputRef}
           type="file"

@@ -14,7 +14,7 @@ import { useT } from "../lib/i18n";
 
 /** 导入结果报告（原 AddBookModal 同构）：成功/失败分列，失败带原因 */
 interface ImportReport {
-  okList: { name: string; title?: string }[];
+  okList: { name: string; title?: string; missingMedia?: number }[];
   failList: { name: string; error?: string }[];
 }
 
@@ -61,12 +61,13 @@ export default function ImportFilesModal({ onClose, initialFiles }: Props) {
       hasResultRef.current = true;
       // 全成功 → 直接关窗（走 requestClose 播出场）。只要有失败，窗口就留着展示，
       // 让用户看清是哪几个文件、为什么没进来，而不是被一次 onClose 带走。
-      if (failList.length === 0) {
+      // 书进来了但有图片 / 音频没取到，同样要让用户看见（D458）。
+      if (failList.length === 0 && !okList.some((o) => o.missingMedia)) {
         requestClose();
         return;
       }
       setReport({
-        okList: okList.map((o) => ({ name: o.name, title: o.title })),
+        okList: okList.map((o) => ({ name: o.name, title: o.title, missingMedia: o.missingMedia })),
         failList: failList.map((o) => ({ name: o.name, error: o.error }))
       });
     } catch (err) {
@@ -102,14 +103,17 @@ export default function ImportFilesModal({ onClose, initialFiles }: Props) {
             </p>
           ) : (
             report ? (
-              <div className="import-report has-fail">
+              <div className={`import-report${report.failList.length ? " has-fail" : ""}`}>
                 <span className="import-report-title">
                   {T("导入成功 {n} 本 · 失败 {m} 个", { n: report.okList.length, m: report.failList.length })}
                 </span>
                 {report.okList.length > 0 && (
                   <ul>
                     {report.okList.map((o, i) => (
-                      <li key={`ok-${i}-${o.name}`}>{o.title || o.name}</li>
+                      <li key={`ok-${i}-${o.name}`}>
+                        {o.title || o.name}
+                        {o.missingMedia ? T("（{n} 处图片或音视频没能取到，已保留说明或原链接）", { n: o.missingMedia }) : null}
+                      </li>
                     ))}
                   </ul>
                 )}

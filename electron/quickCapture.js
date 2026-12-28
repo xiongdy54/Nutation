@@ -27,6 +27,8 @@ const DEFAULT_ACCEL_CAPTURE = process.platform === "darwin" ? "Cmd+Shift+Space" 
 const DEFAULT_ACCEL_ADD_MATERIAL = "Ctrl+Alt+N";
 // D123：独立制卡台窗口（手动制卡 / AI 制卡 / AI 解释）
 const DEFAULT_ACCEL_WORKBENCH = "Ctrl+Alt+K";
+// D456：查词小窗（跨软件取词）
+const DEFAULT_ACCEL_QUICK_DICT = "Ctrl+Alt+D";
 const PERSIST_TRAILING_MS = 4000;
 const PERSIST_MAX_MS = 20000;
 
@@ -114,6 +116,7 @@ let status = {
   quickCapture: { enabled: true, accelerator: DEFAULT_ACCEL_CAPTURE, registered: false, error: null },
   addMaterial: { enabled: true, accelerator: DEFAULT_ACCEL_ADD_MATERIAL, registered: false, error: null },
   workbench: { enabled: true, accelerator: DEFAULT_ACCEL_WORKBENCH, registered: false, error: null },
+  quickDict: { enabled: true, accelerator: DEFAULT_ACCEL_QUICK_DICT, registered: false, error: null },
   hideOnBlur: true,
   autoLaunch: false
 };
@@ -131,6 +134,9 @@ function readShortcutConfig() {
   // 与前两键相同则回落默认（同「两键相同」的处理口径）
   const wbConflict = accelWbRaw === accelCapture || accelWbRaw === accelAdd;
   const accelWb = wbConflict ? DEFAULT_ACCEL_WORKBENCH : accelWbRaw;
+  const qd = raw.quickDict || {};
+  const accelDictRaw = normalizeAccelerator(qd.accelerator) || DEFAULT_ACCEL_QUICK_DICT;
+  const dictConflict = [accelCapture, accelAdd, accelWb].includes(accelDictRaw);
   // 两键相同：后注册的必然抢不到，直接判为非法并回落默认（避免用户看到「被占用」却找不到原因）
   const sameAccel = accelCapture === accelAdd;
   return {
@@ -149,6 +155,11 @@ function readShortcutConfig() {
       enabled: wb.enabled !== false,
       accelerator: accelWb,
       conflict: wbConflict
+    },
+    quickDict: {
+      enabled: qd.enabled !== false,
+      accelerator: dictConflict ? DEFAULT_ACCEL_QUICK_DICT : accelDictRaw,
+      conflict: dictConflict
     },
     autoLaunch: raw.autoLaunch === true
   };
@@ -228,6 +239,10 @@ function applyGlobalShortcuts() {
     ? tryRegister(cfg.workbench.accelerator, () => ctx?.toggleWorkbench?.(), "制卡台")
     : { registered: false, error: null };
 
+  const quickDict = cfg.quickDict.enabled
+    ? tryRegister(cfg.quickDict.accelerator, () => ctx?.triggerQuickDict?.(), "查词")
+    : { registered: false, error: null };
+
   if (cfg.autoLaunch !== isAutoLaunchOn()) applyAutoLaunch(cfg.autoLaunch);
 
   status = {
@@ -243,6 +258,12 @@ function applyGlobalShortcuts() {
       accelerator: cfg.workbench.accelerator,
       ...workbench,
       error: workbench.error || (cfg.workbench.conflict ? "与另一个全局快捷键相同，已回落默认" : null)
+    },
+    quickDict: {
+      enabled: cfg.quickDict.enabled,
+      accelerator: cfg.quickDict.accelerator,
+      ...quickDict,
+      error: quickDict.error || (cfg.quickDict.conflict ? "与另一个全局快捷键相同，已回落默认" : null)
     },
     hideOnBlur: cfg.quickCapture.hideOnBlur,
     autoLaunch: cfg.autoLaunch

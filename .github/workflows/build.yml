@@ -77,6 +77,11 @@ jobs:
             *)       echo "unknown os"; exit 1 ;;
           esac
 
+      # D456：跨软件取词程序（C++，仅 Windows）；放在测试之前，两个架构都编译
+      - name: Build textgrab (Windows)
+        if: runner.os == 'Windows'
+        run: node scripts/build-textgrab.mjs x64 arm64
+
       # C-35c：一致性机器闸门（规则 1-8：未定义 Token / 颜色字面量棘轮 / !important+svg
       # 棘轮 / 动效时长 / 编辑器白名单 / IME 守卫 / hover-opacity 棘轮 / skin-audit+i18n-check）。
       # npm ci 之后、测试之前；这是阻断性步骤（无 continue-on-error）——基线只许变小。

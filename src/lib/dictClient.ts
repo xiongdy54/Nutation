@@ -190,6 +190,8 @@ export async function lookupWord(rawText: string, opts: LookupWordOptions = {}):
 export function buildReadingContext(opts: {
   selectedText: string;
   contextText?: string;
+  /** D456：选中词在 contextText 中的位置 */
+  contextOffset?: number | null;
   documentId?: string | null;
   chapterId?: string | number | null;
   cfi?: string | null;
@@ -197,7 +199,7 @@ export function buildReadingContext(opts: {
   anchorText?: string | null;
 }): ReadingContext {
   const normalized = normalizeWord(opts.selectedText);
-  const sentence = extractSentence(opts.contextText || "", opts.selectedText);
+  const sentence = extractSentence(opts.contextText || "", opts.selectedText, opts.contextOffset);
   return {
     documentId: opts.documentId ?? null,
     chapterId: opts.chapterId ?? null,

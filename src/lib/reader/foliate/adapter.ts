@@ -935,9 +935,10 @@ export function createFoliateKernel(host: HTMLElement): ReaderKernel {
         azw: "application/vnd.amazon.ebook",
         azw3: "application/vnd.amazon.ebook"
       };
-      const file = new File([source.bytes as unknown as BlobPart], fileName, {
-        type: MIME_BY_EXT[ext] || "application/epub+zip"
-      });
+      const type = MIME_BY_EXT[ext] || "application/epub+zip";
+      const file = source.file
+        ? { ...source.file, name: fileName, type }
+        : new File([source.bytes as unknown as BlobPart], fileName, { type });
       await view.open(file);
       // 首屏闪烁修复：renderer 在 open 后才存在、首次排版在 init 里——必须在 init 之前把
       // 已知的模式/外观写进 renderer，否则 paginator 默认（分页+双栏=对开）先画一帧，

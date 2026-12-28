@@ -21,7 +21,7 @@ function normalizeRole(role) {
 function roleFromUrl(url) {
   const u = String(url || "");
   if (u.includes("lens.html")) return "lens";
-  if (u.includes("workbench.html")) return "workbench";
+  if (u.includes("workbench.html") || u.includes("dict.html")) return "workbench"; // D456：查词小窗并入独立窗口一类
   if (u.includes("capture.html")) return "capture";
   if (u.includes("index.html")) return "main";
   return null;

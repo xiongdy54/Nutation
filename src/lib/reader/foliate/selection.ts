@@ -2,6 +2,7 @@
 // anchorText = 选区起点附近的原文片段（≤60 字），是 CFI 失效后的文本级兜底锚点（可降级恢复链最后一环）。
 import type { ReaderRect, ReaderSelection } from "../kernel";
 import { domRangeText } from "../furiganaText";
+import { passageAt } from "../passage";
 
 type FoliateView = {
   getCFI(index: number, range?: Range): string;
@@ -40,6 +41,7 @@ export function getSelectionFromContents(
       text,
       cfi: view.getCFI(index, range),
       anchorText: deriveAnchorText(range),
+      passage: passageAt(range.startContainer, range.startOffset) ?? undefined,
       ...(rubyText ? { rubyText } : {})
     };
   }

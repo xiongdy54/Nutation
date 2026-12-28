@@ -10,15 +10,19 @@ import { isImeComposing } from "../../lib/ime";
 import { parseCloze } from "../../lib/cards";
 import { useGrowBox } from "../../lib/autoGrow";
 import { clozeSelectionHasMedia, nextClozeOrd, unwrapCloze, wrapCloze } from "../../lib/editor/clozeSource";
-import { buildAudioMarkdown, buildNuispeakHref } from "../../lib/media/audioToken";
-import { isAudioMedia, isImageMedia, mediaLangTag, saveMediaFile } from "../../lib/media/insert";
+import { isAudioMedia, isImageMedia, saveMediaFile } from "../../lib/media/insert";
+import { isPickingMedia, openMediaPicker } from "../../lib/media/picker";
+import { useEditorToolbarMode } from "../../lib/extractCardSettings";
 import { inAudioPopover } from "../media/AudioChipPopover";
+import EditorToolbar, { useSelectionAnchor, type Tool } from "./EditorToolbar";
+import SlashMenu, { isSlashMenuOpen, type SlashBridge } from "./SlashMenu";
+import { IconAudio, IconCloze, IconClozeSame, IconImage, IconSpeak, IconUncloze } from "./toolbarIcons";
 import MarkdownEditor, { type MarkdownEditorApi } from "./MarkdownEditor";
 import { ClozeSourceEditor, type ClozeSelection, type ClozeSourceEditorApi } from "./ClozeSourceEditor";
 import { useT } from "../../lib/i18n";
 import { toast } from "../../lib/toast";
 
-/** §J P0（#4）：制卡表单字段统一 Markdown 紧凑档（无工具条、矮盒 minRows=2）。
+/** §J P0（#4）：制卡表单字段统一 Markdown 紧凑档（矮盒 minRows=2；同一张卡的字段放进 EditorToolbarGroup 共用一条工具条）。
     onChange 实时镜像（canSave 门控与挖空预览保持逐键响应）；提交语义不需要（表单保存走「创建卡片」），
     onCommit 置空——失焦提交只做镜像核对，不写库（落库链零新通道）。 */
 export const MdField = forwardRef<MarkdownEditorApi, {
@@ -33,7 +37,7 @@ export const MdField = forwardRef<MarkdownEditorApi, {
       ref={ref}
       value={value}
       variant="compact"
-      toolbar={false}
+      toolset="card"
       minRows={minRows}
       placeholder={placeholder}
       ariaLabel={label}
@@ -42,26 +46,6 @@ export const MdField = forwardRef<MarkdownEditorApi, {
     />
   );
 });
-
-/** 媒体插入三钮（插入图片 / 插入音频 / 朗读选中）：各题型工具行共用 */
-export function MediaButtons({ onImage, onAudio, onPronounce, pronounceDisabled }: { onImage: () => void; onAudio: () => void; onPronounce: () => void; pronounceDisabled?: boolean }) {
-  const T = useT();
-  // mousedown 阻止默认：点击不夺走编辑器焦点，选区得以保留
-  const keep = (e: React.MouseEvent) => e.preventDefault();
-  return (
-    <>
-      <button type="button" className="wb-cloze-btn" onMouseDown={keep} onClick={onImage} title={T("插入图片")}>
-        {T("插入图片")}
-      </button>
-      <button type="button" className="wb-cloze-btn" onMouseDown={keep} onClick={onAudio} title={T("插入音频")}>
-        {T("插入音频")}
-      </button>
-      <button type="button" className="wb-cloze-btn" disabled={pronounceDisabled} onMouseDown={keep} onClick={onPronounce} title={T("朗读选中文字生成发音令牌")}>
-        {T("朗读选中")}
-      </button>
-    </>
-  );
-}
 
 /** 制卡台输入字段外壳（D123 修订）：默认一行、随内容伸缩（高度过渡由 CSS 的 --dur-panel/--ease 承担）；
     右下角可选「带入…」悬停钮（设计稿绿色小字）：点击把外部文本写入该字段；无外部文本但有 generate
@@ -163,19 +147,33 @@ export function ClozeField({ value, onChange, onPick, assetOwnerKey = "workbench
     }
     if (parts.length) editorRef.current?.insert(parts.join(" "));
   };
-  const insertPronounce = () => {
-    const s = editorRef.current?.getSelection();
-    if (!s) return;
-    if (clozeSelectionHasMedia(s.text, s.start, s.end)) { toast(T("请先选中要朗读的文字")); return; }
-    const text = s.text.slice(s.start, s.end).trim();
-    const href = text ? buildNuispeakHref(mediaLangTag(text), text) : null;
-    if (!href) { toast(T("请先选中要朗读的文字")); return; }
-    editorRef.current?.insert(buildAudioMarkdown(text, href));
-  };
   const ords = parseCloze(value).ords;
   const blanks = (value.match(/\{\{c\d+::/g) ?? []).length;
-  // 工具钮 mousedown 阻止默认：点击不夺走编辑器焦点，选区得以保留
-  const keep = (e: React.MouseEvent) => e.preventDefault();
+  // 挖空是填空题的必需操作：工具条设为「不显示」时仍固定在下方
+  const setting = useEditorToolbarMode();
+  const mode = setting === "off" ? "bottom" : setting;
+  const anchor = useSelectionAnchor(() => editorRef.current?.root(), mode === "demand");
+  const slash = useRef<SlashBridge>({ enabled: false }).current;
+  slash.enabled = mode === "demand";
+  const needSel = !hasSel && T("请先选中文字");
+  const media: Tool[] = [
+    { id: "image", title: T("插入图片"), icon: <IconImage />, run: () => openMediaPicker(imgInputRef.current) },
+    { id: "audio", title: T("插入音频"), icon: <IconAudio />, run: () => openMediaPicker(audioInputRef.current) }
+  ];
+  const groups: Tool[][] = [
+    [
+      { id: "cloze", title: T("挖空"), keys: "Mod-Shift-C", icon: <IconCloze />, off: needSel, run: () => wrap(false) },
+      { id: "clozeSame", title: T("同题挖空：与上一个空一起遮住"), keys: "Mod-Alt-Shift-C", icon: <IconClozeSame />, off: needSel || (ords.length === 0 && T("请先挖一个空")), run: () => wrap(true) },
+      { id: "uncloze", title: T("取消挖空"), icon: <IconUncloze />, off: !inBlank && T("请把光标放在挖空里"), run: remove }
+    ],
+    [{ id: "speak", title: T("为选中文字添加发音"), icon: <IconSpeak />, off: needSel, run: () => editorRef.current?.speak() }],
+    media
+  ];
+  const stat = (
+    <span className="wb-cloze-stat mono" aria-live="polite">
+      {blanks === 0 ? (typed ? null : T("尚无挖空")) : T("{cards} 张卡 · {blanks} 个空", { cards: ords.length, blanks })}
+    </span>
+  );
   return (
     <>
       <GrowField pick={onPick ? { label: onPick.label, empty: T("没有选区"), get: onPick.get, apply: (t) => onChange(t) } : undefined}>
@@ -187,6 +185,7 @@ export function ClozeField({ value, onChange, onPick, assetOwnerKey = "workbench
           ariaLabel={typed?.label ?? T("挖空文本")}
           placeholder={typed?.placeholder ?? T("输入一段话，选中文字后点「挖空」")}
           assetOwnerKey={assetOwnerKey}
+          slash={slash}
           onKeyDown={(e) => {
             if (isImeComposing(e)) return false; // 输入法组字中不触发快捷键
             // Anki 快捷键：Ctrl+Shift+C 挖空（新题）；Ctrl+Alt+Shift+C 同题挖空
@@ -197,22 +196,15 @@ export function ClozeField({ value, onChange, onPick, assetOwnerKey = "workbench
         />
       </GrowField>
       {typed?.answer}
-      <div className="wb-cloze-bar">
-        <button type="button" className="wb-cloze-btn" disabled={!hasSel} onMouseDown={keep} onClick={() => wrap(false)} title={T("选中文字后点击：新建一题（c1、c2…，Ctrl+Shift+C）")}>
-          {T("挖空")}
-        </button>
-        <button type="button" className="wb-cloze-btn" disabled={!hasSel || ords.length === 0} onMouseDown={keep} onClick={() => wrap(true)} title={T("与上一个挖空同属一题，复习时一起遮（Ctrl+Alt+Shift+C）")}>
-          {T("同题挖空")}
-        </button>
-        <button type="button" className="wb-cloze-btn" disabled={!inBlank} onMouseDown={keep} onClick={remove} title={T("光标放在某个挖空里，点击还原为普通文字")}>
-          {T("取消挖空")}
-        </button>
-        {/* v49.237 / D409：媒体插入（图片 / 音频文件 / 朗读选中文字） */}
-        <MediaButtons onImage={() => imgInputRef.current?.click()} onAudio={() => audioInputRef.current?.click()} onPronounce={insertPronounce} pronounceDisabled={!hasSel} />
-        <span className="wb-cloze-stat mono" aria-live="polite">
-          {blanks === 0 ? (typed ? null : T("尚无挖空")) : T("{cards} 张卡 · {blanks} 个空", { cards: ords.length, blanks })}
-        </span>
-      </div>
+      {mode === "demand" ? (
+        <>
+          <div className="wb-cloze-foot">{stat}</div>
+          <EditorToolbar groups={groups} mode={mode} label={T("填空工具")} anchor={anchor} />
+          <SlashMenu bridge={slash} items={media.map((m) => ({ id: m.id, title: m.title, icon: m.icon, alias: m.id === "image" ? "tupian image" : "yinpin audio", run: m.run }))} />
+        </>
+      ) : (
+        <EditorToolbar groups={groups} mode={mode} label={T("填空工具")} trailing={stat} />
+      )}
       <input
         ref={imgInputRef}
         type="file"
@@ -255,12 +247,13 @@ export function ClozeDraftEditor({ value, onDone }: { value: string; onDone: (ne
     <div
       className="cloze-draft-editor"
       onBlur={(e) => {
+        if (isPickingMedia()) return; // 系统文件选择框打开中
         // relatedTarget 在字段内部（Tab 到挖空工具钮）＝焦点没走，不提交
         // D419：移到发音按钮浮层同理
         if (!inAudioPopover(e.relatedTarget) && !e.currentTarget.contains(e.relatedTarget as Node)) onDone(draftRef.current);
       }}
       onKeyDownCapture={(e) => {
-        if (isImeComposing(e) || inAudioPopover(e.target)) return;
+        if (isImeComposing(e) || inAudioPopover(e.target) || isSlashMenuOpen()) return;
         if (e.key === "Escape" || (e.key === "Enter" && (e.ctrlKey || e.metaKey))) {
           // D215：编辑器消费 Esc/Ctrl+Enter 后阻断冒泡——宿主弹层（useDialogA11y document 级
           // 冒泡监听）不再跟着关掉；与 MarkdownEditor 的 onRootKeyDown 同一口径

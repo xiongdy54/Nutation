@@ -38,7 +38,8 @@ import type {
 } from "../kernel";
 import { createMultiHighlight } from "../multiHighlight";
 import { buildTextIndex, findFlatSpan, spanToRange } from "../textRange";
-import { annotatePdfTextLayer, filterRubyItems, pdfLayerText, pdfRangeText } from "../furigana";
+import { isRubyNode, annotatePdfTextLayer, filterRubyItems, pdfLayerText, pdfRangeText } from "../furigana";
+import { passageAt } from "../passage";
 import { t } from "../../i18n";
 import { drawBadges } from "../badges";
 import { annotSoft, annotSolid } from "../annotColor";
@@ -736,7 +737,7 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
         /* workerSrc 不可达时 open 会抛错（pdf.js v6 无主线程回退），由调用方提示 */
       }
       const loadingTask = getDocument({
-        data: source.bytes.slice(),
+        data: source.bytes!.slice(), // PDF 恒以整本字节打开（App.loadReaderBook）
         ...PDF_RESOURCE_OPTIONS,
       });
       doc = (await loadingTask.promise) as unknown as PdfDoc;
@@ -955,7 +956,9 @@ export function createPdfKernel(host: HTMLElement): ReaderKernel {
       const pageEl = (range.startContainer as Node).parentElement?.closest?.(".page") as HTMLElement | null;
       const pageNum = pageEl?.dataset?.pageNumber ? Number(pageEl.dataset.pageNumber) : viewer.currentPageNumber;
       const pageIndex = Math.max(0, (Number.isFinite(pageNum) ? pageNum : viewer.currentPageNumber) - 1);
-      return { text, pageIndex, anchorText: text.slice(0, 60), ...(rubyText ? { rubyText } : {}) };
+      const layer = pageEl?.querySelector(".textLayer");
+      const passage = (layer && passageAt(range.startContainer, range.startOffset, layer, isRubyNode)) || undefined;
+      return { text, pageIndex, anchorText: text.slice(0, 60), passage, ...(rubyText ? { rubyText } : {}) };
     },
 
     // D121 §2.3：PDF 选区前后文——取选区所在页 text layer 文本，以选区文本定位后取其前 600 / 后 400 字

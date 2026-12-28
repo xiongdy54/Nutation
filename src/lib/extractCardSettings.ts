@@ -77,73 +77,44 @@ export async function readExtractCardSettings(): Promise<ExtractCardSettings> {
 
 const EXTRACT_KEYS = ["extractEditorToolbar", "extractEditorToolbarFloat", "extractEditorToolbarTop", "extractFaceFontFollow", "extractFaceFontSize", "extractFaceFontFamily"] as const;
 
-/** 工具栏开关的渲染层订阅（设置页改动即时生效） */
-export function useExtractEditorToolbar(): boolean {
-  const [on, setOn] = useState(DEFAULT_EXTRACT_EDITOR_TOOLBAR);
-  useEffect(() => {
-    let alive = true;
-    const load = () => {
-      void readExtractCardSettings().then((s) => {
-        if (alive) setOn(s.extractEditorToolbar);
-      });
-    };
-    load();
-    const off = eventBus.on("settings/changed", (p) => {
-      const payload = p as { scope?: string; key?: string } | undefined;
-      if (payload?.scope === "app" && payload.key === "extractEditorToolbar") load();
-    });
-    return () => {
-      alive = false;
-      off();
-    };
-  }, []);
-  return on;
-}
+/** v49.289 / D462：工具条显示方式＝三个既有键的合并视图（不新增键，旧取值原样有效） */
+export type EditorToolbarMode = "bottom" | "top" | "demand" | "off";
+type ToolbarKeys = Pick<ExtractCardSettings, "extractEditorToolbar" | "extractEditorToolbarFloat" | "extractEditorToolbarTop">;
 
-/** 工具栏形态订阅（§K.3：false＝随文档流 dock（钉底/钉顶由 Top 键定），true＝悬浮于选中文字的弹层） */
-export function useExtractEditorToolbarFloat(): boolean {
-  const [float, setFloat] = useState(DEFAULT_EXTRACT_EDITOR_TOOLBAR_FLOAT);
-  useEffect(() => {
-    let alive = true;
-    const load = () => {
-      void readExtractCardSettings().then((s) => {
-        if (alive) setFloat(s.extractEditorToolbarFloat);
-      });
-    };
-    load();
-    const off = eventBus.on("settings/changed", (p) => {
-      const payload = p as { scope?: string; key?: string } | undefined;
-      if (payload?.scope === "app" && payload.key === "extractEditorToolbarFloat") load();
-    });
-    return () => {
-      alive = false;
-      off();
-    };
-  }, []);
-  return float;
-}
+export const toolbarModeOf = (s: ToolbarKeys): EditorToolbarMode =>
+  !s.extractEditorToolbar ? "off" : s.extractEditorToolbarFloat ? "demand" : s.extractEditorToolbarTop ? "top" : "bottom";
 
-/** dock 态钉底/钉顶订阅（§K.2：false＝sticky 吸滚动区下缘（默认），true＝吸顶并让开吸顶头带） */
-export function useExtractEditorToolbarTop(): boolean {
-  const [top, setTop] = useState(DEFAULT_EXTRACT_EDITOR_TOOLBAR_TOP);
+export const toolbarKeysOf = (mode: EditorToolbarMode): ToolbarKeys => ({
+  extractEditorToolbar: mode !== "off",
+  extractEditorToolbarFloat: mode === "demand",
+  extractEditorToolbarTop: mode === "top"
+});
+
+/** 最近一次读到的取值：新挂载的编辑器首帧即用，避免先按默认形态闪一下 */
+let lastToolbarMode: EditorToolbarMode = "bottom";
+
+/** 工具条显示方式的渲染层订阅（设置页改动即时生效） */
+export function useEditorToolbarMode(): EditorToolbarMode {
+  const [mode, setMode] = useState(lastToolbarMode);
   useEffect(() => {
     let alive = true;
     const load = () => {
       void readExtractCardSettings().then((s) => {
-        if (alive) setTop(s.extractEditorToolbarTop);
+        lastToolbarMode = toolbarModeOf(s);
+        if (alive) setMode(lastToolbarMode);
       });
     };
     load();
     const off = eventBus.on("settings/changed", (p) => {
       const payload = p as { scope?: string; key?: string } | undefined;
-      if (payload?.scope === "app" && payload.key === "extractEditorToolbarTop") load();
+      if (payload?.scope === "app" && payload.key?.startsWith("extractEditorToolbar")) load();
     });
     return () => {
       alive = false;
       off();
     };
   }, []);
-  return top;
+  return mode;
 }
 
 /**

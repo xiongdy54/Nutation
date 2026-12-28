@@ -1,3 +1,4 @@
+import type { BookFile } from "../lib/bookBytes";
 import {
   useCallback,
   useEffect,
@@ -144,7 +145,7 @@ interface Props {
     occlusion?: { rects: { x: number; y: number; w: number; h: number; ord: number }[]; shapes?: unknown; regionScope?: string; cardOrd?: number; assetPath?: string };
   } | null;
   /** 原书文件字节（存在即走阅读内核；粘贴书/摘录 R1b 合流） */
-  book?: { bytes: Uint8Array; name: string; engine?: "foliate" | "pdf" } | null;
+  book?: { bytes?: Uint8Array; file?: BookFile; name: string; engine?: "foliate" | "pdf" } | null;
   sourceTitle?: string;
   /** D121 §1.3：书籍作者（制卡时写入 sourceRef.author） */
   sourceAuthor?: string;
@@ -535,6 +536,7 @@ export default function Reader({
     selectionText: () => selection?.text ?? null,
     selectionSpans: () => selection?.spans,
     selectionRuby: () => selection?.rubyText ?? null,
+    selectionPassage: () => engineSelRef.current?.passage ?? null,
     contextRef: () => enrichedContextRef(),
     sourceContext: () => ({ documentId: contextRef?.documentId, extractId: contextRef?.extractId }),
     labels: { title, sourceTitle, sourceAuthor, section: contextLabel },
@@ -641,7 +643,7 @@ export default function Reader({
   const engineKind: "foliate" | "pdf" = book?.engine === "pdf" ? "pdf" : "foliate";
   // 引擎数据源必须按引用稳定（useMemo）：内联字面量会让 ReaderEngine 每次重渲染都销毁重建内核
   const engineSource = useMemo(
-    () => (book ? { kind: "bytes" as const, bytes: book.bytes, name: book.name } : null),
+    () => (book ? { kind: "bytes" as const, bytes: book.bytes, file: book.file, name: book.name } : null),
     [book]
   );
   const kernelRef = useRef<ReaderKernel | null>(null);

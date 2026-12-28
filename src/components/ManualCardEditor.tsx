@@ -23,7 +23,8 @@ import { attachRipple, settle } from "../lib/press";
 import { IconChevronDown, IconClose } from "./icons";
 import OcclusionShapes from "./OcclusionShapes";
 // C-34b：字段编辑器抽到 editor/CardFields.tsx（制卡台与复习页/浏览器卡面共用同一套）——纯移动
-import { ClozeField, GrowField, MdField, MediaButtons } from "./editor/CardFields";
+import { ClozeField, GrowField, MdField } from "./editor/CardFields";
+import { EditorToolbarGroup } from "./editor/EditorToolbar";
 import type { MarkdownEditorApi } from "./editor/MarkdownEditor";
 import { readMotionTiming, shiftMotionAllowed } from "../lib/railShift";
 import { PlainAnswerField } from "./editor/PlainAnswerField";
@@ -199,18 +200,12 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
       }
     }
   };
-  // 媒体插入落点：最近聚焦的字段（默认正面；输入题答案是纯文本，恒插正面）
-  const frontEditorRef = useRef<MarkdownEditorApi | null>(null);
-  const backEditorRef = useRef<MarkdownEditorApi | null>(null);
-  const mediaSide = useRef<"front" | "back">("front");
-  const mediaTarget = () => (mode === "qa" && mediaSide.current === "back" ? backEditorRef.current : frontEditorRef.current);
   // 切题型：按页签左右位置滑入，位移 / 时长 / 缓动与主页签切换同一组 Token，只动 transform
   const prevMode = useRef(mode);
   useLayoutEffect(() => {
     const from = MODE_ORDER.indexOf(prevMode.current);
     const to = MODE_ORDER.indexOf(mode);
     prevMode.current = mode;
-    mediaSide.current = "front";
     const el = fieldsRef.current;
     if (!el || from === to || typeof el.animate !== "function" || !shiftMotionAllowed()) return;
     const { duration, easing } = readMotionTiming(document.body, "--dur-view", "--ease-enter");
@@ -479,15 +474,6 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
           busy: answerGenerating
         }
       : undefined;
-    const mediaBar = (
-      <div className="wb-cloze-bar">
-        <MediaButtons
-          onImage={() => mediaTarget()?.pickImage()}
-          onAudio={() => mediaTarget()?.pickAudio()}
-          onPronounce={() => mediaTarget()?.insertPronounce()}
-        />
-      </div>
-    );
     return (
       <>
         <div
@@ -504,22 +490,21 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
           {mode === "typed" ? (
             <ClozeField key="typed" value={front} onChange={setFront} onPick={onPickSelection && !front.trim() ? { label: T("带入选区"), get: onPickSelection } : undefined} typed={{ label: T("题面"), placeholder: T("正面（问题）"), answer: typedFields }} />
           ) : mode === "qa" ? (
-            <>
-              <GrowField pick={front.trim() ? undefined : pickSel} onFocus={() => { mediaSide.current = "front"; }}><MdField ref={frontEditorRef} minRows={1} value={front} onChange={setFront} placeholder={T("正面（问题）")} label={T("题面")} /></GrowField>
-              <GrowField pick={back.trim() ? undefined : pickAns} onFocus={() => { mediaSide.current = "back"; }}><MdField ref={backEditorRef} minRows={1} value={back} onChange={setBack} placeholder={T("背面（答案）")} label={T("答案")} /></GrowField>
-              {mediaBar}
-            </>
+            <EditorToolbarGroup key="qa">
+              <GrowField pick={front.trim() ? undefined : pickSel}><MdField minRows={1} value={front} onChange={setFront} placeholder={T("正面（问题）")} label={T("题面")} /></GrowField>
+              <GrowField pick={back.trim() ? undefined : pickAns}><MdField minRows={1} value={back} onChange={setBack} placeholder={T("背面（答案）")} label={T("答案")} /></GrowField>
+            </EditorToolbarGroup>
           ) : mode === "cloze" ? (
             <ClozeField key="cloze" value={front} onChange={setFront} onPick={onPickSelection && !front.trim() ? { label: T("带入选区"), get: onPickSelection } : undefined} />
           ) : imageRegion ? (
-            <>
+            <EditorToolbarGroup key="image">
               <div className="occlusion-stage occlusion-preview manual-region-preview">
                 <img src={imageRegion.dataUrl} alt="" className="occlusion-img" />
                 <OcclusionShapes occlusion={{ shapes: [imageRegion.shape] }} cardOrd={0} />
               </div>
               <GrowField><MdField minRows={1} value={front} onChange={setFront} placeholder={T("正面（默认「图中遮挡区域对应的是什么？」）")} label={T("正面（图片挖空）")} /></GrowField>
               <GrowField pick={back.trim() ? undefined : pickAns}><MdField minRows={1} value={back} onChange={setBack} placeholder={T("背面（答案，必填）")} label={T("背面（图片挖空）")} /></GrowField>
-            </>
+            </EditorToolbarGroup>
           ) : (
             <p className="wb-empty">{T("点上方「图片挖空」开始截图")}</p>
           )}
@@ -618,7 +603,7 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
             </div>
           </>
         ) : mode === "qa" ? (
-          <>
+          <EditorToolbarGroup>
             <div className="form-field">
               <label>{T("正面（问题，建议「领域前缀: 问题」）")}</label>
               <MdField value={front} onChange={setFront} placeholder={T("例：统计: 中位数是什么？")} label={T("题面")} />
@@ -627,7 +612,7 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
               <label>{T("背面（答案，目标 ≤15 字）")}</label>
               <MdField value={back} onChange={setBack} placeholder={T("例：排序后位于中间位置的数")} label={T("答案")} />
             </div>
-          </>
+          </EditorToolbarGroup>
         ) : mode === "cloze" ? (
           <div className="form-field">
             <label>
@@ -642,7 +627,7 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
               {T("图片挖空：正面按所选区域遮挡，答案面显示原图与答案文本。区域来自阅读器中的图片选区。")}
             </p>
             {imageRegion ? (
-              <>
+              <EditorToolbarGroup>
                 <div className="occlusion-stage occlusion-preview manual-region-preview">
                   <img src={imageRegion.dataUrl} alt="" className="occlusion-img" />
                   <OcclusionShapes occlusion={{ shapes: [imageRegion.shape] }} cardOrd={0} />
@@ -655,7 +640,7 @@ export const ManualCardForm = forwardRef<ManualFormHandle, {
                   <label>{T("背面（答案，必填）")}</label>
                   <MdField value={back} onChange={setBack} placeholder={T("例：海马体")} label={T("背面（图片挖空）")} />
                 </div>
-              </>
+              </EditorToolbarGroup>
             ) : (
               <p className="form-hint">
                 {T("尚未选择图片区域：请关闭本窗口，点击阅读材料中的图片进入聚焦，用工具条框选区域后选择「手动制卡」。")}

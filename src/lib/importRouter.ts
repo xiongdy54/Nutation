@@ -15,6 +15,8 @@ export interface ImportOutcome {
   ok: boolean;
   title?: string;
   error?: string;
+  /** 书已建好，但有这么多处图片 / 音视频没能取到（D458） */
+  missingMedia?: number;
 }
 
 export type PickedFile = { name: string; path: string };
@@ -28,21 +30,21 @@ export async function importOne(picked: PickedFile): Promise<ImportOutcome> {
   }
   try {
     if (kind === "epub") {
-      const bytes = await libraryApi.readFileBytes(picked.path);
-      if (!bytes) return { name, ok: false, error: "读取文件失败" };
-      const { parseEpubBytes } = await import("./epub");
-      const parsed = await parseEpubBytes(name, bytes);
-      const ok = await libraryApi.createFromEpub(parsed);
+      const file = await libraryApi.openBookFile({ path: picked.path });
+      if (!file) return { name, ok: false, error: "读取文件失败" };
+      const { parseEpubFile } = await import("./epub");
+      const parsed = await parseEpubFile(file);
+      const ok = await libraryApi.createFromEpub({ ...parsed, sourcePath: picked.path });
       return ok ? { name, ok: true, title: parsed.title } : { name, ok: false, error: "建册失败" };
     }
     if (kind === "html") {
       const bytes = await libraryApi.readFileBytes(picked.path);
       if (!bytes) return { name, ok: false, error: "读取文件失败" };
       const { decodeHtmlBytes, htmlToMarkdown } = await import("./htmlImport");
-      const { title, markdown } = htmlToMarkdown(decodeHtmlBytes(bytes));
+      const { title, markdown, sources, pageUrl } = htmlToMarkdown(decodeHtmlBytes(bytes));
       if (!markdown.trim()) return { name, ok: false, error: "未能提取到正文内容" };
-      const created = await libraryApi.createFromHtml({ path: picked.path, name, title, markdown });
-      return created ? { name, ok: true, title: created.title } : { name, ok: false, error: "建册失败" };
+      const created = await libraryApi.createFromHtml({ path: picked.path, name, title, markdown, sources, pageUrl });
+      return created ? { name, ok: true, title: created.title, missingMedia: created.missingMedia } : { name, ok: false, error: "建册失败" };
     }
     if (kind === "ebook") {
       const created = await libraryApi.createFromBookFile({ path: picked.path, name });
@@ -54,7 +56,7 @@ export async function importOne(picked: PickedFile): Promise<ImportOutcome> {
       void import("./pdfCoverQueue").then(queue => queue.pokeCoverQueue(created.id))
         .catch(error => console.warn("[pdf-cover] Queue unavailable:", error?.name));
     }
-    return created ? { name, ok: true, title: created.title } : { name, ok: false, error: "未能提取到内容" };
+    return created ? { name, ok: true, title: created.title, missingMedia: created.missingMedia } : { name, ok: false, error: "未能提取到内容" };
   } catch (err) {
     return { name, ok: false, error: err instanceof Error ? err.message : String(err) };
   }

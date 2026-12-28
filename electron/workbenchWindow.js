@@ -407,6 +407,20 @@ function control(action) {
   }
 }
 
+// D456：查词小窗转交的过长文字。先存着，由制卡台来取（窗口可能还没建好）
+let pendingExplain = null;
+function explain(text) {
+  pendingExplain = String(text || "").slice(0, 32000) || null;
+  show();
+  if (loaded && win && !win.isDestroyed()) win.webContents.send("win:workbenchExplain");
+}
+function takeExplain(sender) {
+  if (!win || win.isDestroyed() || sender !== win.webContents) return null;
+  const text = pendingExplain;
+  pendingExplain = null;
+  return text;
+}
+
 function prepareQuit() {
   quitting = true;
 }
@@ -421,4 +435,4 @@ function retitle() {
   if (win && !win.isDestroyed()) win.setTitle(tMain("制卡台"));
 }
 
-module.exports = { init, retitle, control, show, hide, toggle, prepareQuit, themeBackground, resize, whenResizeIdle };
+module.exports = { explain, takeExplain, init, retitle, control, show, hide, toggle, prepareQuit, themeBackground, resize, whenResizeIdle };

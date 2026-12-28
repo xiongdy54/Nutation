@@ -3,6 +3,7 @@ import type { EditableFields, Side } from "../../lib/disambiguateUi";
 import { isArchived, sourceLabel, sourceOf, type CardWithTitle } from "./shared";
 // C-34d：辨析字段统一卡片字段编辑器（docs/EDIT-CONTRACT.md）
 import { MdField } from "../editor/CardFields";
+import { EditorToolbarGroup } from "../editor/EditorToolbar";
 import { useT } from "../../lib/i18n";
 
 export default function CardPane({
@@ -44,16 +45,18 @@ export default function CardPane({
         <span>{T("前缀（contextPrefix）")}{mark("contextPrefix")}</span>
         <input type="text" value={fields.contextPrefix} onChange={(e) => onChange({ contextPrefix: e.target.value })} />
       </label>
-      <label className="disamb-field">
+      <EditorToolbarGroup>
+      <div className="disamb-field">
         <span>{T("问题")}{isCloze ? T("（挖空原文）") : ""}{mark("front")}</span>
         {/* C-34d：辨析改写卡面正反面统一用 MdField（所见即所得紧凑档）——此前裸 textarea 纯文本，
             markdown 源码/挖空语法在辨析时被当成纯文字；受控 onChange 语义不变（宿主保存链不动）。 */}
-        <MdField value={fields.front} onChange={(v) => onChange({ front: v })} minRows={3} />
-      </label>
-      <label className="disamb-field">
+        <MdField label={T("问题")} value={fields.front} onChange={(v) => onChange({ front: v })} minRows={3} />
+      </div>
+      <div className="disamb-field">
         <span>{T("答案")}{mark("back")}</span>
-        <MdField value={fields.back} onChange={(v) => onChange({ back: v })} minRows={3} />
-      </label>
+        <MdField label={T("答案")} value={fields.back} onChange={(v) => onChange({ back: v })} minRows={3} />
+      </div>
+      </EditorToolbarGroup>
       <p className="disamb-source">
         {sourceLabel(src)}
         {src.anchor ? ` · ${src.anchor}` : ""}

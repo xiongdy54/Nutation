@@ -886,6 +886,10 @@ export default function ExtractReviewView({ onJumpToDoc, bookItemIds, scopeLimit
     itemId: null,
     sourceTextRef,
     bodyText: String(shown?.contentMarkdown ?? ""),
+    selectionPassage: () => {
+      const at = faceSel?.ranges?.[0]?.start;
+      return at == null || !shown ? null : { text: String(shown.contentMarkdown ?? ""), offset: at };
+    },
     lookupLocator: () => ({ cfi: null, pageIndex: null }),
     anchorText: () => shown?.contextRef?.anchorText ?? null,
     rememberAnchor: () => {

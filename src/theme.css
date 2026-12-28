@@ -3489,30 +3489,8 @@ body.theme-dark .modal-panel {
   overflow: auto;
 }
 .annot-editor .annot-editor-preview .mermaid-diagram { margin: 0; }
-/* v49.237 / D409：批注编辑（浮层与列表就地编辑）媒体插入条 */
-.annot-media-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--sp-1);
-  margin-top: var(--sp-1);
-}
-.annot-media-btn {
-  border: var(--bw-hairline) solid var(--border-subtle);
-  border-radius: var(--radius-control);
-  background: transparent;
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: var(--fs-meta);
-  padding: 1px var(--sp-2);
-  cursor: pointer;
-  transition: color var(--dur-hover) var(--ease-out-soft), border-color var(--dur-hover) var(--ease-out-soft);
-}
-.annot-media-btn:hover { color: var(--accent); border-color: var(--accent); }
-body.motion-off .annot-media-btn { transition: none; }
-@media (prefers-reduced-motion: reduce) {
-  .annot-media-btn { transition: none; }
-}
+/* v49.289 / D462：批注工具（图标与编辑工具条同款，无分隔线） */
+.annot-toolbar.extract-face-toolbar { margin: var(--sp-1) 0 0; padding: 0; border: 0; }
 @media (prefers-reduced-motion: reduce) {
   .annot-editor,
   .annot-swatch i,
@@ -4456,7 +4434,7 @@ body.motion-off .dict-tabs > button { transition: none; }
 .audio-chip.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .audio-chip:disabled,
 .audio-chip.is-missing { color: var(--text-helper); border-color: var(--border-subtle); cursor: default; opacity: 0.65; }
-/* v49.246 / D419：发音按钮浮层（改文字 / 复制） */
+/* v49.246 / D419、v49.288 / D461：发音按钮浮层（编辑 / 复制） */
 .audio-chip-pop {
   position: fixed;
   z-index: var(--z-tooltip);
@@ -4472,20 +4450,41 @@ body.motion-off .dict-tabs > button { transition: none; }
   font-family: var(--font-sans);
   font-size: var(--fs-secondary);
 }
-.audio-chip-pop input {
-  width: 200px;
+.audio-chip-pop.is-edit {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-2);
+  width: 288px;
+  padding: var(--sp-3);
+}
+.audio-chip-pop label {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-2);
+}
+.audio-chip-pop label > span { color: var(--text-secondary); }
+.audio-chip-pop :is(input, select) {
+  width: 100%;
   min-width: 0;
-  height: 26px;
-  padding: 0 var(--sp-2);
+  height: 28px;
+  padding-block: 0;
+  padding-left: var(--sp-2);
   border: var(--bw-hairline) solid var(--border-subtle);
   border-radius: var(--radius-input);
-  background: var(--surface-input);
+  background-color: var(--surface-input);
   color: var(--text-primary);
   font: inherit;
   outline: none;
 }
-.audio-chip-pop input:focus { border-color: var(--accent); }
+.audio-chip-pop :is(input, select):focus { border-color: var(--accent); }
+.audio-chip-pop-actions { display: flex; justify-content: space-between; }
+/* 文字与上方标签、输入框外缘对齐（抵掉按钮自身内边距） */
+.is-edit .audio-chip-pop-actions { margin: 0 calc(-1 * var(--sp-2)); }
 .audio-chip-pop button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
   height: 26px;
   padding: 0 var(--sp-2);
   border: 0;
@@ -4496,7 +4495,11 @@ body.motion-off .dict-tabs > button { transition: none; }
   white-space: nowrap;
   cursor: pointer;
 }
-.audio-chip-pop button:hover { background: var(--grey-1); }
+.audio-chip-pop button:hover:not(:disabled) { background: var(--grey-1); }
+.audio-chip-pop button:disabled { color: var(--text-helper); cursor: default; }
+/* v49.289 / D462：链接地址浮层 */
+.audio-chip-pop.md-link-pop input { width: 260px; }
+.audio-chip-pop.md-link-pop input[aria-invalid] { border-color: var(--error); }
 .audio-chip-spin {
   width: 12px;
   height: 12px;
@@ -4739,6 +4742,7 @@ body.motion-off .regen-glyph.is-busy .regen-glyph-alt { opacity: 0.55; }
   position: sticky;
   bottom: 0;
   z-index: 4;
+  flex: none; /* D460：滚动根是纵向 flex，缺此项时内容超一屏就会把栏压矮（72 → 约 41） */
   height: 72px;
   margin-inline: calc(var(--sp-16) * -1);
   padding: 0 var(--sp-4);
@@ -10201,30 +10205,54 @@ html[data-side-anim] .cb-shell:has(> .side-panel[data-open]) > .queue-wrap { mar
 .markdown-editor-compact:focus-within { border-color: var(--accent); }
 .markdown-editor-compact .ProseMirror { min-height: calc(var(--md-editor-min-rows, 2) * 1.7em); }
 
-/* ---------- 工具条（编辑器下方一行；.btn-rail 同族：24px 档、hairline 描边、meta 字号） ----------
-   §K 第二轮三形态（v1.4 的「分节拉伸 + margin-top:auto 钉底」退役——空白缺陷＝被拉伸的空编辑面）：
-   · dock-bottom（默认）＝随文档流紧跟正文（正文短＝零大空白），长文滚动时 sticky 吸滚动区下缘
-     （宿主有吸底栏的按作用域让位：摘录页/复习页 stage-bar 72px）；
-   · dock-top（app.extractEditorToolbarTop）＝flex order:-1 顶到编辑面视觉首位 + sticky 吸顶
-     （让开吸顶头带，偏移按宿主头带实测：摘录页 95px / 复习页 49px）；
-   · float-selection（app.extractEditorToolbarFloat）＝选区锚定弹层：position:fixed +
-     placePopover（上方居中、空间不足翻到下方居中），纸底+浮层阴影+中性描边，与弹窗家族
-     同一套 pop-in 入场（见文件头浮层家族规则；reduced-motion 自动降级为零动画）。 */
+/* ---------- 编辑工具条（v49.289 / D462，EditorToolbar.tsx；全部编辑面共用） ----------
+   · 固定底部＝随文档流紧跟正文，长文滚动时 sticky 吸滚动区下缘（宿主有吸底栏的按作用域让位）；
+   · 固定顶部＝flex order:-1 顶到编辑面视觉首位 + sticky 吸顶；
+   · 按需出现＝选区锚定弹层：position:fixed + placePopover，与弹窗家族同一套 pop-in 入场。 */
 .extract-face-toolbar {
   display: flex;
-  /* D109（用户指令）硬不变量：任何形态任何宽度恒单行横排——永不换行竖排；
-     空间不足时按钮行内横向滚动（scrollbar 由全局细样式承载）。 */
+  /* D109（用户指令）硬不变量：任何形态任何宽度恒单行横排——永不换行竖排；空间不足时 .md-tb-strip 横向滚动。 */
   flex-wrap: nowrap;
-  overflow-x: auto;
   align-items: center;
-  gap: var(--sp-1);
+  gap: var(--sp-2);
+  min-width: 0;
   margin-top: var(--sp-2);
   padding-top: var(--sp-2);
   border-top: var(--bw-hairline) solid var(--border-subtle);
 }
+.md-tb-strip {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+/* 首个图标与正文左缘对齐（抵掉按钮内边距） */
+.extract-face-toolbar:not(.is-float-pop) > .md-tb-strip { margin-left: -6px; }
+/* 未到头的一侧渐隐，提示还有按钮 */
+.md-tb-strip[data-fade="end"] { mask-image: linear-gradient(to right, var(--paper) calc(100% - 28px), transparent); }
+.md-tb-strip[data-fade="start"] { mask-image: linear-gradient(to left, var(--paper) calc(100% - 28px), transparent); }
+.md-tb-strip[data-fade="both"] { mask-image: linear-gradient(to right, transparent, var(--paper) 28px, var(--paper) calc(100% - 28px), transparent); }
+.md-tb-group { display: flex; flex: none; align-items: center; gap: 2px; }
+.md-tb-group + .md-tb-group::before {
+  content: "";
+  width: var(--bw-hairline);
+  height: 14px;
+  margin: 0 var(--sp-1);
+  background: var(--border-subtle);
+}
+/* 同组字段共用一条：位于最后一个字段之下，固定顶部时移到最前 */
+.editor-toolbar-group { display: flex; flex-direction: column; gap: inherit; min-width: 0; }
+.editor-toolbar-slot:empty { display: none; }
+.editor-toolbar-slot:has(> .is-dock-top) { order: -1; }
+.editor-toolbar-slot > .extract-face-toolbar { margin: 0; }
+:is(.wb-fields, .wb-fields .editor-toolbar-slot) > .extract-face-toolbar { margin: 0; padding: 0; border: 0; }
+.ai-draft-foot > .editor-toolbar-group { gap: var(--sp-2); }
+.cloze-draft-editor { display: flex; flex-direction: column; min-width: 0; }
+.wb-cloze-foot { display: flex; }
 /* D97（用户指令）：钉底＝满幅条带贴卡面底边——负外距抵消 .sec 内距，条带下缘与卡框零空隙。
    摘录页正文在卡内滚动（.milkdown 为滚动区），工具条不随内容滚走＝恒定钉在底缘。 */
-.extract-page .extract-face-toolbar.is-dock-bottom {
+.extract-page .extract-face-toolbar.is-dock-bottom:not(.annot-toolbar) {
   position: static;
   margin: var(--sp-2) calc(var(--sp-6) * -1) calc(var(--sp-4) * -1);
   padding: var(--sp-2) var(--sp-6);
@@ -10241,56 +10269,47 @@ html[data-side-anim] .cb-shell:has(> .side-panel[data-open]) > .queue-wrap { mar
   background: var(--paper);
 }
 /* 合并复习分支保持页面滚动模型：工具条 sticky 让位（review-head 49px / stage-bar 72px） */
-.review-wrap .extract-face-toolbar.is-dock-bottom { position: sticky; bottom: 72px; z-index: 2; background: var(--paper); }
+.review-wrap .extract-face-toolbar.is-dock-bottom:not(.annot-toolbar) { position: sticky; bottom: 72px; z-index: 2; background: var(--paper); }
 .review-wrap .extract-face-toolbar.is-dock-top { position: sticky; top: 49px; z-index: 2; background: var(--paper); }
 .extract-face-toolbar.is-float-pop {
   position: fixed;
   margin: 0;
-  padding: var(--sp-1) var(--sp-2);
+  padding: var(--sp-1);
   border: var(--bw-hairline) solid var(--border-strong);
   background: var(--surface-overlay);
   box-shadow: var(--shadow-popover);
   width: max-content;
-  max-width: min(720px, calc(100vw - 16px));
-  z-index: var(--z-sticky);
-  /* v49.237 / D409：22 钮后在窄窗仍保持居中锚定选区（仅悬浮档紧凑间距 / 钮宽，其它档不变） */
-  gap: 2px;
-  padding: var(--sp-1) 6px;
+  /* 收窄到常用按钮的宽度，居中贴住选区；其余横向滚动 */
+  max-width: min(480px, calc(100vw - 16px));
+  z-index: var(--z-tooltip);
 }
-.extract-face-toolbar.is-float-pop .extract-face-toolbar-btn { width: 24px; }
 .extract-face-toolbar-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  width: 26px;
-  height: 24px;
-  flex-shrink: 0; /* D109：单行硬不变量——不压缩，溢出走工具条行内横滚 */
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0; /* D109：单行硬不变量——不压缩 */
   padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
   background: none;
-  border: 1px solid transparent;
-  font-family: var(--font-sans);
-  font-size: var(--fs-meta);
   color: var(--text-secondary);
   cursor: pointer;
-  white-space: nowrap;
+  transition: color var(--dur-hover) var(--ease-out-soft), background-color var(--dur-hover) var(--ease-out-soft);
 }
-.extract-face-toolbar-btn:hover { background: var(--grey-1); color: var(--text-primary); border-color: var(--border-subtle); }
+.extract-face-toolbar-btn:hover, .extract-face-toolbar-btn[aria-expanded="true"] { background: var(--grey-1); color: var(--text-primary); }
 .extract-face-toolbar-btn:active { color: var(--accent); }
-/* 瑞士风焦点：单 accent 描边，无光晕 */
-.extract-face-toolbar-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
-/* 字形钮（B/I/S）：语义由排版样式承载——斜体真斜、删除线真带线（D97 用户实测纠偏） */
-.md-glyph { line-height: 1; font-size: 13px; }
-.md-glyph-bold { font-weight: 700; }
-.md-glyph-italic { font-style: italic; font-family: Georgia, "Times New Roman", serif; }
-.md-glyph-strike { text-decoration: line-through; text-decoration-thickness: 1.5px; }
+.extract-face-toolbar-btn.is-on { background: var(--accent-soft); color: var(--accent); }
+.extract-face-toolbar-btn[aria-disabled="true"] { background: none; color: var(--text-placeholder); cursor: default; }
+/* 瑞士风焦点：单 accent 描边，画在内侧（横向滚动区会裁掉外侧） */
+.extract-face-toolbar-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+body.motion-off .extract-face-toolbar-btn { transition: none; }
+@media (prefers-reduced-motion: reduce) { .extract-face-toolbar-btn { transition: none; } }
 /* 标题层级下拉（tb=h） */
-.md-tb-menu-wrap { position: relative; display: inline-flex; flex-shrink: 0; } /* D109：单行硬不变量同上 */
 .md-tb-menu {
-  position: absolute;
-  top: 26px;
-  left: 0;
-  z-index: var(--z-sticky);
+  position: fixed;
+  z-index: var(--z-tooltip);
   display: flex;
   flex-direction: column;
   min-width: 88px;
@@ -10311,6 +10330,10 @@ html[data-side-anim] .cb-shell:has(> .side-panel[data-open]) > .queue-wrap { mar
   white-space: nowrap;
 }
 .md-tb-menu-item:hover { background: var(--grey-1); }
+.md-tb-menu-item.is-on { background: var(--accent-soft); color: var(--accent); }
+.md-slash-menu { min-width: 180px; max-height: 280px; overflow-y: auto; }
+.md-slash-menu .md-tb-menu-item { display: flex; align-items: center; gap: var(--sp-2); flex: none; }
+.md-slash-menu svg { flex: none; }
 .md-tb-menu-item[data-h="1"] { font-size: 15px; font-weight: 600; }
 .md-tb-menu-item[data-h="2"] { font-size: 14px; font-weight: 600; }
 .md-tb-menu-item[data-h="3"] { font-size: 13px; font-weight: 600; }
@@ -11048,20 +11071,6 @@ html.wbw-occl-out .occlusion-editor-layer {
 }
 
 /* 填空（v49.245 / D418：输入面改用 ClozeSourceEditor，外壳沿用 .markdown-editor 与.wb-field 样式已覆盖；此处只留工具行） */
-.wb-cloze-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); min-width: 0; }
-.wb-cloze-btn {
-  height: 24px;
-  padding: 0 var(--sp-1);
-  background: transparent;
-  border: 0;
-  color: var(--accent);
-  font-size: var(--fs-meta);
-  white-space: nowrap;
-  cursor: pointer;
-}
-/* D142（§2.1 同政策延伸）：填空工具行转文字钮——hover 灰底（原 accent-soft 底 + accent 描边退役）、禁用＝placeholder 字无框 */
-.wb-cloze-btn:hover:not(:disabled) { background: var(--grey-1); }
-.wb-cloze-btn:disabled { color: var(--text-placeholder); cursor: default; }
 .wb-cloze-stat { margin-left: auto; font-size: var(--fs-meta); color: var(--text-helper); white-space: nowrap; }
 /* v49.237 / D409：编辑器内原子音频节点（v49.245 / D418 起 ClozeField 共用此芯片，原预览盒退役） */
 .audio-chip-editor { user-select: none; vertical-align: middle; }
@@ -11077,7 +11086,6 @@ html.wbw-occl-out .occlusion-editor-layer {
 }
 .nui-audio-block-editor .audio-chip { margin: 0; }
 @media (prefers-reduced-motion: no-preference) {
-  .wb-cloze-btn { transition: background-color var(--dur) var(--ease-out-soft), border-color var(--dur) var(--ease-out-soft), color var(--dur) var(--ease-out-soft); }
 }
 
 /* 修订 5：不再依赖挂载动画（transition 由 is-collapsed 的增减驱动，见 CardDock 的 shown 门控） */
@@ -12000,8 +12008,8 @@ body[data-flow-resizing="1"] .flow-shift-target { transition: none; }
   color: color-mix(in srgb, var(--reader-fg, var(--ink)) 82%, transparent);
   overflow-y: auto;
   padding-bottom: 14px;
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent); /* consistency-allow: mask */
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent); /* consistency-allow: mask */
+  -webkit-mask-image: linear-gradient(to bottom, var(--paper) calc(100% - 16px), transparent); /* consistency-allow: mask */
+  mask-image: linear-gradient(to bottom, var(--paper) calc(100% - 16px), transparent); /* consistency-allow: mask */
 }
 .flow-explain::-webkit-scrollbar { width: 6px; }
 .flow-explain::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--reader-fg, var(--ink)) 18%, transparent); }
@@ -13251,3 +13259,23 @@ body.theme-dark .settings-panel .seg-tabs button.active { background: color-mix(
   .settings-panel .seg-tabs button { height: 26px; }
   .settings-panel .ai-preset-group .skin-list { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ---------- v49.283 / D456：查词小窗 ---------- 高度随内容，由主进程按上报的高度调整窗口 */
+.qd-body { overflow: hidden; }
+.qd { display: flex; flex-direction: column; max-height: 100vh; background: var(--paper); color: var(--text-primary); }
+.qd > .ai-panel { width: auto; max-width: none; min-height: 0; flex: 0 1 auto; border-left: 0; }
+/* 顶栏＝查词框：无外框、无留白；图标与正文左右边线对齐。按住右侧按钮可拖动窗口 */
+.qd .ai-panel-head { height: 40px; gap: 0; padding: 0 calc(var(--sp-4) - 6px) 0 calc(var(--sp-4) - 7px); }
+.qd .ai-panel-head:has(+ .dict-view[hidden]) { border-bottom: 0; }
+.qd .dict-search { height: 100%; margin-block: 0; background: none; }
+.qd .dict-search:is(:hover, :focus-within) { box-shadow: none; }
+.qd .ai-panel-head > .icon-btn { width: 28px; height: 28px; touch-action: none; }
+.qd .ai-panel-head > .icon-btn[aria-pressed="true"] { background: var(--grey-1); color: var(--accent); }
+.qd .ai-panel-head > .icon-btn[aria-pressed="true"] svg { fill: currentColor; }
+.qd .ai-panel-body { flex: 0 1 auto; min-height: 0; }
+.qd .ai-panel-body[hidden] { display: none; }
+.qd-lead { flex: none; display: flex; align-items: baseline; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); border-bottom: var(--bw-hairline) solid var(--border-subtle); font-size: var(--fs-secondary); line-height: 1.6; color: var(--text-secondary); }
+.qd-lead > p { flex: 1; min-width: 0; margin: 0; max-height: 6.4em; overflow-y: auto; overflow-wrap: anywhere; }
+.qd-long { flex-direction: column; align-items: stretch; gap: var(--sp-3); }
+.qd-long > .btn { align-self: flex-start; }
+.qd-toast { position: fixed; left: 50%; bottom: var(--sp-3); transform: translateX(-50%); max-width: calc(100% - var(--sp-6)); padding: var(--sp-1) var(--sp-3); background: var(--text-primary); color: var(--paper); font-size: var(--fs-meta); pointer-events: none; }

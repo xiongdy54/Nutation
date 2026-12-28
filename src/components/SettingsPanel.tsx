@@ -24,6 +24,8 @@ import {
   DEFAULT_EXTRACT_EDITOR_TOOLBAR,
   DEFAULT_EXTRACT_EDITOR_TOOLBAR_FLOAT,
   DEFAULT_EXTRACT_EDITOR_TOOLBAR_TOP,
+  toolbarKeysOf,
+  toolbarModeOf,
   DEFAULT_EXTRACT_FACE_FONT_FOLLOW,
   DEFAULT_EXTRACT_FACE_FONT_SIZE,
   DEFAULT_EXTRACT_FACE_FONT_FAMILY,
@@ -704,6 +706,35 @@ function GenuiImageSettingsRows() {
           </div></div></div>
       )}
     </>
+  );
+}
+
+/** D458：导入材料时是否联网取回文中引用的网络图片与音频 */
+function ImportRemoteMediaRow() {
+  const T = useT();
+  const [on, setOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void settingsStore.get<unknown>("app", "importRemoteMedia", true).then((v) => { if (alive) setOn(v !== false); });
+    return () => { alive = false; };
+  }, []);
+  if (on === null) return null;
+  const change = (v: boolean) => {
+    setOn(v);
+    void settingsStore.set("app", "importRemoteMedia", v);
+  };
+  const label = T("导入时下载文中的网络图片和音频");
+  return (
+    <div className="settings-row">
+      <div className="settings-cell-label"><span className="settings-row-label">
+        {label}
+        <SettingsInfo label={label}>{T("导入网页或 Markdown 时，把文中引用的网络图片和音频下载到本机，之后离线也能看。只访问这些图片和音频的地址。关闭后不联网，文中保留原链接。")}</SettingsInfo>
+      </span></div>
+      <div className="settings-cell-controls"><div className="seg-tabs seg-tabs-sm" role="group" aria-label={label}>
+        <button type="button" className={on ? "active" : ""} aria-pressed={on} onClick={() => change(true)}>{T("开启")}</button>
+        <button type="button" className={!on ? "active" : ""} aria-pressed={!on} onClick={() => change(false)}>{T("关闭")}</button>
+      </div></div>
+    </div>
   );
 }
 
@@ -2360,59 +2391,25 @@ function ReaderSection() {
       </div>
 </SettingsGroup>
 <SettingsGroup title={T("摘录卡编辑器")}>
-{/* D95 §E：编辑器富文本工具栏开关（v48.114 / D160 全局化：MarkdownEditor 组件内读键 ⇒ 全部带工具条的
-          编辑宿主一并生效——摘录卡、书架粘贴导入等；关＝整行不渲染，markdown 语法输入不受影响） */}
+{/* v49.289 / D462：工具条显示方式（合并原三个开关；全部编辑面生效） */}
 <div className="settings-row">
         <div className="settings-cell-label"><span className="settings-row-label">
-          {T("编辑器富文本工具栏")}
-          <SettingsInfo label={T("编辑器富文本工具栏")}>
-            {T("全局生效：摘录卡、书架「添加书籍」粘贴导入等所有 Markdown 编辑面的底部工具条。编辑时选中文字即可加粗/标题/列表/公式等；关闭后仍可用 markdown 语法输入与快捷键。")}
+          {T("编辑工具条")}
+          <SettingsInfo label={T("编辑工具条")}>
+            {T("对所有卡片、摘录和笔记的输入框生效。按需出现：选中文字时在旁边显示工具条，输入 / 时显示插入菜单。填空题的挖空工具始终可用。")}
           </SettingsInfo>
         </span></div>
 <div className="settings-cell-controls">
-        <label className="widget-toggle-main">
-          <input
-            type="checkbox"
-            data-testid="setting-extract-editor-toolbar"
-            checked={ext.extractEditorToolbar}
-            onChange={(e) => saveExtract({ ...ext, extractEditorToolbar: e.target.checked })}
-          />
-          <span>{T("编辑时显示")}</span>
-        </label></div>
-      </div>
-{/* D95 v1.4→§K.3：工具栏形态——dock（钉底/钉顶）/悬浮＝选区锚定弹层 */}
-<div className="settings-row">
-        <div className="settings-cell-label"><span className="settings-row-label">
-          {T("工具栏形态")}
-          <SettingsInfo label={T("工具栏形态")}>{T("悬浮＝工具条弹层锚定当前选中的文字；关闭＝随文档流固定在顶部或底部。")}</SettingsInfo>
-        </span></div>
-<div className="settings-cell-controls">
-        <label className="widget-toggle-main">
-          <input
-            type="checkbox"
-            data-testid="setting-extract-editor-toolbar-float"
-            checked={ext.extractEditorToolbarFloat}
-            onChange={(e) => saveExtract({ ...ext, extractEditorToolbarFloat: e.target.checked })}
-          />
-          <span>{T("悬浮于选中文字")}</span>
-        </label></div>
-      </div>
-{/* §K.2：dock 态钉底/钉顶（悬浮态优先于本键；钉顶时工具条吸顶并让开吸顶头带） */}
-<div className="settings-row">
-        <div className="settings-cell-label"><span className="settings-row-label">
-          {T("工具栏固定位置（非悬浮时）")}
-          <SettingsInfo label={T("工具栏固定位置")}>{T("开启＝钉顶（吸顶并让开吸顶头带）；关闭＝钉底。悬浮形态优先于本键。")}</SettingsInfo>
-        </span></div>
-<div className="settings-cell-controls">
-        <label className="widget-toggle-main">
-          <input
-            type="checkbox"
-            data-testid="setting-extract-editor-toolbar-top"
-            checked={ext.extractEditorToolbarTop}
-            onChange={(e) => saveExtract({ ...ext, extractEditorToolbarTop: e.target.checked })}
-          />
-          <span>{T("固定在顶部")}</span>
-        </label></div>
+        <div className="seg-tabs seg-tabs-sm" role="group" aria-label={T("编辑工具条")} data-testid="setting-editor-toolbar">
+          {([["bottom", "固定在底部"], ["top", "固定在顶部"], ["demand", "按需出现"], ["off", "不显示"]] as const).map(([mode, label]) => {
+            const active = toolbarModeOf(ext) === mode;
+            return (
+              <button key={mode} type="button" data-mode={mode} className={active ? "active" : ""} aria-pressed={active} onClick={() => saveExtract({ ...ext, ...toolbarKeysOf(mode) })}>
+                {T(label)}
+              </button>
+            );
+          })}
+        </div></div>
       </div>
 {/* D95 §F.2：摘录卡字号——默认跟随阅读界面，可独立自定义字号/字体（行高恒跟随） */}
 <div className="settings-row">
@@ -2454,6 +2451,9 @@ function ReaderSection() {
           </div>
         </>
       )}
+</SettingsGroup>
+<SettingsGroup title={T("导入")}>
+<ImportRemoteMediaRow />
 </SettingsGroup>
 </SettingsSection>
   );
@@ -3992,7 +3992,7 @@ function DictSection() {
   const [autoSpeak, setAutoSpeak] = useState(false);
   // v49.254 / D427：需要练习拼写的语言（AI 制卡据此产出输入题）
   const [spellLangs, setSpellLangs] = useState<string[]>([]);
-  const [sources, setSources] = useState<{ id: string; name: string; format: string; lang?: string; enabled: number; entry_count: number; path?: string; state?: "ready" | "missing" | "stale" }[]>([]);
+  const [sources, setSources] = useState<{ id: string; name: string; format: string; lang?: string; enabled: number; entry_count: number; path?: string; external?: boolean; partial?: boolean; saving?: boolean; state?: "ready" | "missing" | "stale" }[]>([]);
   const [progress, setProgress] = useState<Record<string, { progress: number; state: string; count?: number }>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -4177,7 +4177,7 @@ function DictSection() {
 <div className="settings-row">
         <div className="settings-cell-controls"><button className="btn btn-outline btn-sm" disabled={!!busy} onClick={() => void importLocal()}>{T("本地导入词典文件…")}</button>
           <button className="btn btn-outline btn-sm" disabled={!!busy} onClick={() => void importLocal("folder")}>{T("导入词典文件夹…")}</button>
-          <SettingsInfo label={T("导入词典文件夹…")}>{T("自动找出文件夹里的全部 MDict 词典（.mdx），取用其中的文字、音标、发音和图片。词典文件留在原处不复制，请勿移动或删除。")}</SettingsInfo></div>
+          <SettingsInfo label={T("导入词典文件夹…")}>{T("自动找出文件夹里的全部 MDict 词典（.mdx），取用其中的文字、音标、发音和图片。词典会完整存进软件，导入后原文件可以移动或删除。备份不包含这些词典，换电脑后需重新导入。")}</SettingsInfo></div>
       </div>
 {importName && (
         <p className="form-hint" data-testid="dict-import-progress">
@@ -4196,12 +4196,17 @@ function DictSection() {
             <div key={s.id} className="dict-catalog-row">
               <div>
                 <strong>{s.name}</strong> <span className="mono">{s.format}{s.lang ? ` · ${s.lang}` : ""} · {T("{n} 词条", { n: s.entry_count })}</span>
-                {s.state === "missing" && <div className="form-hint">{T("找不到原词典文件，请放回原位置或重新导入：{path}", { path: s.path ?? "" })}</div>}
+                {s.state === "missing" && <div className="form-hint">{T("软件里没有这部词典的文件，请重新导入。")}</div>}
+                {s.partial && !s.saving && <div className="form-hint">{T("这部词典没有存完整，部分图片和发音可能缺失。请从原词典文件重新导入。")}</div>}
+                {s.external && !s.partial && s.state !== "missing" && <div className="form-hint">{s.saving ? T("正在存进软件，完成前请勿移动或删除原文件。") : T("还没有存进软件，移动或删除原文件后将无法使用。")}</div>}
                 {s.state === "stale" && <div className="form-hint">{T("索引缺失或词典文件已更新，需要重建索引。")}</div>}
                 {Number(s.entry_count) === 0 && <div className="form-hint">{T("未建索引——点右侧「更新」重新下载解析，或删除后本地导入。")}</div>}
               </div>
               <div className="row-actions">
-                {s.state === "stale" && s.path && (
+                {s.external && !s.partial && s.state !== "missing" && !s.saving && s.path && (
+                  <button className="btn btn-outline btn-sm" disabled={!!busy} onClick={() => void runImport({ name: s.name, path: s.path! })}>{T("存进软件")}</button>
+                )}
+                {s.state === "stale" && (!s.external || s.partial) && s.path && (
                   <button className="btn btn-outline btn-sm" disabled={!!busy} onClick={() => void runImport({ name: s.name, path: s.path! })}>{T("重建索引")}</button>
                 )}
                 <button
@@ -4353,6 +4358,8 @@ interface GlobalShortcutsConfig {
   addMaterial: { enabled: boolean; accelerator: string };
   /** D123：独立制卡台窗口 */
   workbench: { enabled: boolean; accelerator: string };
+  /** D456：查词小窗 */
+  quickDict: { enabled: boolean; accelerator: string };
   autoLaunch: boolean;
 }
 
@@ -4361,10 +4368,11 @@ const DEFAULT_GLOBAL_SHORTCUTS: GlobalShortcutsConfig = {
   quickCapture: { enabled: true, accelerator: IS_MAC ? "Cmd+Shift+Space" : "Ctrl+Alt+Space", hideOnBlur: true },
   addMaterial: { enabled: true, accelerator: "Ctrl+Alt+N" },
   workbench: { enabled: true, accelerator: "Ctrl+Alt+K" },
+  quickDict: { enabled: true, accelerator: "Ctrl+Alt+D" },
   autoLaunch: false
 };
 
-type GlobalTarget = "quickCapture" | "addMaterial" | "workbench";
+type GlobalTarget = "quickCapture" | "addMaterial" | "workbench" | "quickDict";
 
 function shortcutStateLabel(s: { enabled: boolean; registered: boolean; error: string | null } | undefined, T: (k: string) => string): {
   text: string;
@@ -4446,6 +4454,35 @@ function AccessibilityRow() {
   );
 }
 
+const IS_WINDOWS = /Win/i.test(navigator.platform || navigator.userAgent || "");
+
+// D456：无法直接读取选区的软件里，是否允许用复制的方式取词（默认开；主进程读侧同规：仅 false 为关）
+function GrabCopyRow({ disabled }: { disabled: boolean }) {
+  const T = useT();
+  const [on, setOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    void settingsStore.get<unknown>("app", "dictGrabCopy", true).then((v) => setOn(v !== false));
+  }, []);
+  if (on === null) return null;
+  return (
+    <div className="kb-row">
+      <label className="kb-row-title gs-check">
+        <input
+          type="checkbox"
+          data-dict-grab-copy
+          disabled={disabled}
+          checked={on}
+          onChange={(e) => {
+            setOn(e.target.checked);
+            void settingsStore.set("app", "dictGrabCopy", e.target.checked);
+          }}
+        />
+        {T("读不到选中文字时，用复制的方式取词（随后还原剪贴板；所选文字可能留在 Win+V 历史里）")}
+      </label>
+    </div>
+  );
+}
+
 function GlobalShortcutsBlock() {
   const T = useT();
   const [cfg, setCfg] = useState<GlobalShortcutsConfig>(DEFAULT_GLOBAL_SHORTCUTS);
@@ -4465,6 +4502,7 @@ function GlobalShortcutsBlock() {
         quickCapture: { ...DEFAULT_GLOBAL_SHORTCUTS.quickCapture, ...(saved.quickCapture || {}) },
         addMaterial: { ...DEFAULT_GLOBAL_SHORTCUTS.addMaterial, ...(saved.addMaterial || {}) },
         workbench: { ...DEFAULT_GLOBAL_SHORTCUTS.workbench, ...(saved.workbench || {}) },
+        quickDict: { ...DEFAULT_GLOBAL_SHORTCUTS.quickDict, ...(saved.quickDict || {}) },
         autoLaunch: saved.autoLaunch === true
       };
       setCfg(next);
@@ -4512,7 +4550,7 @@ function GlobalShortcutsBlock() {
       }
       setCapturing(null);
       const current = cfgRef.current;
-      const others = (["quickCapture", "addMaterial", "workbench"] as const)
+      const others = (["quickCapture", "addMaterial", "workbench", "quickDict"] as const)
         .filter((k) => k !== target)
         .map((k) => current[k].accelerator);
       if (others.includes(combo)) {
@@ -4534,6 +4572,7 @@ function GlobalShortcutsBlock() {
 
   const add = shortcutStateLabel(status?.addMaterial, T);
   const wbs = shortcutStateLabel(status?.workbench, T);
+  const qds = shortcutStateLabel(status?.quickDict, T);
 
   function renderKeyButton(target: GlobalTarget, enabled: boolean) {
     const binding = cfg[target].accelerator;
@@ -4607,6 +4646,21 @@ function GlobalShortcutsBlock() {
           <label className="kb-row-title gs-check">
             <input
               type="checkbox"
+              checked={cfg.quickDict.enabled}
+              onChange={(e) => void persist({ ...cfg, quickDict: { ...cfg.quickDict, enabled: e.target.checked } })}
+            />
+            {IS_WINDOWS ? T("查词（在任何软件里查选中的词，没有选中时查鼠标下的词）") : T("查词（弹出查词小窗）")}
+          </label>
+          {conflict?.target === "quickDict" && <span className="kb-conflict">{conflict.message}</span>}
+          {renderKeyButton("quickDict", cfg.quickDict.enabled)}
+          <span className={`gs-state mono${qds.cls}`}>{qds.text}</span>
+        </div>
+        {IS_WINDOWS && <GrabCopyRow disabled={!cfg.quickDict.enabled} />}
+
+        <div className="kb-row">
+          <label className="kb-row-title gs-check">
+            <input
+              type="checkbox"
               checked={cfg.autoLaunch}
               onChange={(e) => void persist({ ...cfg, autoLaunch: e.target.checked })}
             />
@@ -4623,6 +4677,9 @@ function GlobalShortcutsBlock() {
         <div className="settings-cell-controls">{/* v48.114（D159）：「试一下快速记录」随功能暂时移除（shortcutsApi.toggleCapture 保留在 lib/journal.ts） */}
         <button className="btn btn-outline btn-sm" onClick={() => void window.windowAPI?.workbench?.("toggle")}>
           {T("试一下制卡台窗口")}
+        </button>
+        <button className="btn btn-outline btn-sm" onClick={() => window.quickDictAPI?.open()}>
+          {T("试一下查词小窗")}
         </button></div>
       </div>
 </SettingsGroup>

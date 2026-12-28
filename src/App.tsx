@@ -1,3 +1,4 @@
+import type { BookFile } from "./lib/bookBytes";
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNode, type SetStateAction } from "react";
 import { flushSync } from "react-dom";
 import "./styles/layers.css"; // v49.0 / D170：层序预注册，必须先于 theme.css
@@ -40,7 +41,6 @@ import ToastStack from "./components/ToastStack";
 import { useChangelog } from "./components/ChangelogHost";
 import { readingWorkflow, parseContextRef, type ExtractSpan } from "./lib/readingWorkflow";
 // D237：合成 EPUB 管线（markdown-it + JSZip + KaTeX 渲染）只在打开粘贴/Word/TXT/MD 书时按需装载（见 loadReaderBook）
-import type { SynthImage } from "./lib/epub";
 // v49.0 / D170：皮肤引擎 v2——清单注册表 + SkinHost（body 类/CSS 注入/层渲染归宿主管）
 import { DEFAULT_SKIN_ID, loadSkin } from "./skins";
 import { SkinHost } from "./skins/SkinHost";
@@ -66,6 +66,8 @@ import {
   type WorkbenchState
 } from "./lib/workbenchLayout";
 
+import { installQuickDictSource } from "./lib/quickDict";
+
 declare global {
   interface Window {
     windowAPI?: {
@@ -78,6 +80,9 @@ declare global {
       /** v49.95（D261）：图片挖空编辑器进入（wide）/ 退出（restore）时展开 / 收回窗口宽度 */
       workbenchResize?(mode: "wide" | "restore", animate?: boolean): Promise<boolean>;
       /** D123：独立窗口建卡后通知主窗口刷新；主窗口订阅 */
+      /** D456：查词小窗转交过来、待解释的文字（取走即清） */
+      takeWorkbenchExplain?(): Promise<string | null>;
+      onWorkbenchExplain?(cb: () => void): () => void;
       notifyCardsChanged?(): void;
       onCardsChanged?(cb: () => void): () => void;
       onWorkbenchShown?(cb: () => void): () => void;
@@ -92,7 +97,7 @@ type View =
       itemId: string;
       doc: DocPayload;
       /** 原书文件字节（存在即走阅读内核；engine=pdf 时走 pdf.js 内核直读） */
-      book?: { bytes: Uint8Array; name: string; engine?: "foliate" | "pdf" };
+      book?: { bytes?: Uint8Array; file?: BookFile; name: string; engine?: "foliate" | "pdf" };
       jumpAnchor?: { anchorText: string; anchorRatio?: number; cfi?: string; chapterIndex?: number; pageIndex?: number; imageAnchor?: { alt?: string; contextText?: string }; occlusion?: { rects: { x: number; y: number; w: number; h: number; ord: number }[]; shapes?: unknown; regionScope?: string; cardOrd?: number; assetPath?: string } };
       /** v48.80（D124）：学习者模型「下一步」面板的 jump 动作返回来源页；v48.81（D125）面板页签化后返回「推荐」页 */
       returnTo?: "review" | "queue" | "browse" | "stats" | "next" | "graph";
@@ -284,6 +289,7 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+  useEffect(() => installQuickDictSource(), []); // D456
   // 世代号：快速连点时新过渡会跳过旧过渡（旧 finished 仍会结算）——旧清理不得误删新过渡刚写入的标记
   const vtGenRef = useRef(0);
   // v48.41（D81）：摘录/复习会话的顶栏标题＝**当前卡材料名**（两页经 onMaterialName 上报；
@@ -533,10 +539,11 @@ export default function App() {
   // 阅读内核分流（v20 一切皆书）：文件书读原书字节；粘贴书惰性确定性合成 EPUB（同 generatorVersion 结构恒同，CFI 稳定）
   // M6-1（v26）：Word/TXT/Markdown 走同一 synth 分支；Word 内嵌图从 assets 取回字节随包内嵌（syn-2 图片能力）
   // M6-2 修订（v28 PDF 原生阅读）：PDF 走 pdf.js 内核直读原文件（engine:"pdf"），不再合成
-  const loadReaderBook = useCallback(async (itemId: string, doc: DocPayload): Promise<{ bytes: Uint8Array; name: string; engine?: "foliate" | "pdf" } | undefined> => {
+  const loadReaderBook = useCallback(async (itemId: string, doc: DocPayload): Promise<{ bytes?: Uint8Array; file?: BookFile; name: string; engine?: "foliate" | "pdf" } | undefined> => {
+    // D457：原书按需读取——打开耗时与内存不随整本体积增长
     if (doc.sourceType === "epub") {
-      const bytes = await libraryApi.readBookFile(itemId);
-      return bytes ? { bytes, name: "original.epub" } : undefined;
+      const file = await libraryApi.openBookFile({ itemId });
+      return file ? { file, name: "original.epub" } : undefined;
     }
     if (doc.sourceType === "pdf") {
       const bytes = await libraryApi.readPdfFile(itemId);
@@ -544,22 +551,11 @@ export default function App() {
     }
     // M6-3（v30）：被动兼容电子书（MOBI/AZW3/FB2/CBZ）——原文件 + 原文件名（foliate 按魔数/扩展名分发）
     if (doc.sourceType === "ebook") {
-      const file = await libraryApi.readEbookFile(itemId);
-      return file && file.bytes.length ? { bytes: file.bytes, name: file.name } : undefined;
+      const file = await libraryApi.openBookFile({ itemId });
+      return file?.size ? { file, name: file.name } : undefined;
     }
-    const { buildSyntheticEpub, mediaTypeForFilename } = await import("./lib/epub");
-    let images: SynthImage[] | undefined;
-    if (doc.sourceType === "word") {
-      const contentImages = await libraryApi.readContentImages(itemId);
-      if (contentImages.length) {
-        images = contentImages.map((im) => ({
-          filename: im.filename,
-          bytes: im.bytes,
-          mediaType: mediaTypeForFilename(im.filename)
-        }));
-      }
-    }
-    const syn = await buildSyntheticEpub(doc.title, doc.markdown, { images });
+    const { buildSyntheticEpub } = await import("./lib/epub");
+    const syn = await buildSyntheticEpub(doc.title, doc.markdown, { mediaBase: `bookasset://${itemId}/` });
     return { bytes: syn.bytes, name: "synthetic.epub" };
   }, []);
 

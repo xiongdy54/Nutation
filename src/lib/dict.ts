@@ -5,6 +5,7 @@
 // Manager 通过注入的 provider 对象工作（lookup(rawText, ctx)），因此 node 单测无需网络。
 // i18n：仅用户可见的报错前缀走 t()（查询词/词典数据仍按原文入库；L420 的「超时」子串匹配
 // 依赖 zh 报错原文，保持不译以免控制流分叉）。
+import { segments } from "./segmenter";
 import { deinflect, isKana, speechText, toHiragana } from "./jaInflect";
 import { cueOf } from "./vocabFace";
 import { BLANK, wrapAnswer, type AnswerSpec } from "./typedAnswer";
@@ -192,31 +193,60 @@ export function isVocabSelection(text: string): boolean {
   return true;
 }
 
-/** 从上下文中抽取含选中词的句子（中日英句末标点切分）；找不到返回选中文本本身 */
-export function extractSentence(contextText: string, selectedText: string): string {
+const ABBREVIATION = /(?:^|[\s(“"])(?:Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|Mt|Gen|Col|Lt|Sgt|Capt|Rev|vs|cf|al|No|Vol|Fig|Eq|Ch|pp?|e\.g|i\.e|approx|[A-Z])\.\s*$/;
+const CJK = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/;
+
+/** 换行是排版折行（PDF、文字识别）而不是分段 */
+function softBreak(prev: string, next: string): boolean {
+  const a = prev.trimEnd(), b = next.trimStart();
+  if (!a || !b || /[.。！？!?…:：]["”’」』）)]*$/.test(a)) return false;
+  if (/[a-z,;\-]$/.test(a) && /^[a-z(]/.test(b)) return true;
+  if (a.length >= 40 && !CJK.test(a[a.length - 1])) return true;
+  return a.length >= 15 && CJK.test(a[a.length - 1]) && CJK.test(b[0]);
+}
+
+/** D456：text 中 offset 处所在的句子。按位置取，不受同一个词多次出现影响。 */
+export function sentenceAt(text: string, offset: number, lang?: string): string {
+  const src = text.replace(/\r\n?|[\u2028\u2029\v]/g, (m) => (m.length === 2 ? " \n" : "\n")); // 等长替换，位置不变
+  const at = Math.max(0, Math.min(offset, src.length - 1));
+  let from = src.lastIndexOf("\n", at - 1) + 1;
+  let to = src.indexOf("\n", at);
+  if (to < 0) to = src.length;
+  while (from > 0) {
+    const p = src.lastIndexOf("\n", from - 2) + 1;
+    if (!softBreak(src.slice(p, from - 1), src.slice(from, to))) break;
+    from = p;
+  }
+  while (to < src.length) {
+    const n = src.indexOf("\n", to + 1);
+    const end = n < 0 ? src.length : n;
+    if (!softBreak(src.slice(from, to), src.slice(to + 1, end))) break;
+    to = end;
+  }
+  const block = src.slice(from, to);
+  let out = "";
+  let start = 0;
+  for (const { segment, index } of segments(block, "sentence", lang)) {
+    // 折行处与缩写点后不是句末
+    if (out && !ABBREVIATION.test(out) && !/[^\n]\n$/.test(out)) { if (from + index > at) break; out = ""; }
+    if (!out) start = index;
+    out += segment;
+  }
+  if (out.length > 600) out = out.slice(Math.max(0, at - from - start - 200), at - from - start + 300); // 没有标点的长文本
+  return out
+    .replace(/([A-Za-z])-\s*\n\s*(?=[a-z])/g, "$1")
+    .replace(/\s*\n\s*/g, (_m, i: number, s: string) => (CJK.test(s[i - 1] ?? "") ? "" : " "))
+    .trim();
+}
+
+/** 从上下文中抽取含选中词的句子；at＝选中词在上下文中的位置（缺省取第一次出现）；找不到返回选中文本本身 */
+export function extractSentence(contextText: string, selectedText: string, at?: number | null): string {
   const ctx = String(contextText ?? "");
   const sel = String(selectedText ?? "").trim();
-  if (!ctx || !sel) return sel;
-  const idx = ctx.indexOf(sel);
-  const hay = idx >= 0 ? ctx : `${ctx} ${sel}`;
-  const at = idx >= 0 ? idx : ctx.length + 1;
-  const bounds = /[。！？!?；;\n]/;
-  let start = 0;
-  for (let i = at - 1; i >= 0; i--) {
-    if (bounds.test(hay[i])) {
-      start = i + 1;
-      break;
-    }
-  }
-  let end = hay.length;
-  for (let i = at + sel.length; i < hay.length; i++) {
-    if (bounds.test(hay[i])) {
-      end = i + 1;
-      break;
-    }
-  }
-  const s = hay.slice(start, end).trim();
-  return s || sel;
+  const idx = at != null && at >= 0 && at < ctx.length ? at : ctx.indexOf(sel);
+  if (!sel || idx < 0) return sel;
+  const s = sentenceAt(ctx, idx);
+  return s.includes(sel) ? s : sel;
 }
 
 export interface VocabDraft {

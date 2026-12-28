@@ -11,8 +11,11 @@ import { EditorView } from "@milkdown/kit/prose/view";
 import { splitClozeSource } from "../../lib/editor/clozeSource";
 import { clipboardMediaToMarkdown, extractDataImages, isMediaFile } from "../../lib/media/insert";
 import { buildAudioMarkdown } from "../../lib/media/audioToken";
+import type { AudioTokenParts } from "../../lib/media/copyAudio";
 import AudioChipPopover from "../media/AudioChipPopover";
 import { audioChipMenuPlugin, type AudioChipMenu } from "./audioChipMenu";
+import { addSpeech } from "./speakSelection";
+import { slashPlugin, type SlashBridge } from "./SlashMenu";
 import { createAudioChipDom } from "./MarkdownEditor";
 
 const schema = new Schema({
@@ -41,13 +44,14 @@ function mediaDom(raw: string): HTMLElement {
   return box;
 }
 
-/** 改按钮文字：仅单个令牌可改（nui 围栏的文字即朗读内容） */
-function relabel(node: ProseNode, text: string): { raw: string } | null {
+/** 修改按钮：仅单个令牌可改（nui 围栏的文字即朗读内容） */
+function updateChip(node: ProseNode, next: AudioTokenParts): { raw: string } | null {
   const seg = splitClozeSource(rawOf(node))[0];
   if (seg?.kind !== "audio" || seg.raw.startsWith("```")) return null;
-  const { href, title } = seg.items[0];
-  return { raw: buildAudioMarkdown(text, href, title) };
+  return { raw: buildAudioMarkdown(next.label, next.href, next.title) };
 }
+
+const speechNode = (token: AudioTokenParts) => schema.nodes.media.create({ raw: buildAudioMarkdown(token.label, token.href, token.title) });
 
 const normalize = (text: string) => text.replace(/\r\n?/g, "\n");
 const rawOf = (node: ProseNode) => String(node.attrs.raw ?? "");
@@ -113,6 +117,10 @@ export interface ClozeSourceEditorApi {
   apply: (text: string, start: number, end: number) => void;
   /** 在选区处插入源文本（替换选区） */
   insert: (text: string) => void;
+  /** 为选中文字添加发音按钮 */
+  speak: () => void;
+  /** 编辑面根元素（选区锚点用） */
+  root: () => HTMLElement | null;
 }
 
 interface Props {
@@ -124,6 +132,8 @@ interface Props {
   ariaLabel: string;
   placeholder: string;
   assetOwnerKey: string;
+  /** 按需出现形态的「/」插入菜单 */
+  slash?: SlashBridge;
 }
 
 export const ClozeSourceEditor = forwardRef<ClozeSourceEditorApi, Props>(function ClozeSourceEditor(props, ref) {
@@ -151,7 +161,9 @@ export const ClozeSourceEditor = forwardRef<ClozeSourceEditorApi, Props>(functio
   useImperativeHandle(ref, () => ({
     getSelection: () => (viewRef.current ? selectionOf(viewRef.current.state) : null),
     apply,
-    insert: (text) => { if (viewRef.current) insertSource(viewRef.current, text); }
+    insert: (text) => { if (viewRef.current) insertSource(viewRef.current, text); },
+    speak: () => { if (viewRef.current) addSpeech(viewRef.current, speechNode); },
+    root: () => viewRef.current?.dom ?? null
   }), []);
 
   useLayoutEffect(() => {
@@ -162,7 +174,8 @@ export const ClozeSourceEditor = forwardRef<ClozeSourceEditorApi, Props>(functio
         doc: schema.node("doc", null, [schema.node("source", null, toFragment(normalize(propsRef.current.value)))]),
         plugins: [
           history(),
-          audioChipMenuPlugin(setChipMenu, relabel),
+          audioChipMenuPlugin(setChipMenu, updateChip),
+          slashPlugin(propsRef.current.slash ?? { enabled: false }),
           keymap({
             "Mod-z": undo,
             "Mod-y": redo,
@@ -236,7 +249,7 @@ export const ClozeSourceEditor = forwardRef<ClozeSourceEditorApi, Props>(functio
         <AudioChipPopover
           anchor={chipMenu.anchor}
           token={chipMenu.token}
-          onRename={chipMenu.rename}
+          onEdit={chipMenu.edit}
           onClose={(refocus) => {
             setChipMenu(null);
             if (refocus) chipMenu.focus();

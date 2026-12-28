@@ -18,8 +18,10 @@ import ReadMarkdown from "../editor/ReadMarkdown";
 import { IconEllipsis } from "../icons";
 import { useT } from "../../lib/i18n";
 // v49.237 / D409：批注列表就地编辑（Tier 2）媒体插入 / 粘贴 / 实时预览
-import { buildAudioMarkdown, buildNuispeakHref, hasAudioToken } from "../../lib/media/audioToken";
-import { clipboardMediaToMarkdown, isAudioMedia, isImageMedia, isMediaFile, mediaLangTag, saveMediaFile } from "../../lib/media/insert";
+import { hasAudioToken } from "../../lib/media/audioToken";
+import { clipboardMediaToMarkdown, isAudioMedia, isImageMedia, isMediaFile, saveMediaFile } from "../../lib/media/insert";
+import { isPickingMedia, openMediaPicker } from "../../lib/media/picker";
+import AnnotToolbar from "../editor/AnnotToolbar";
 
 export interface AnnotItem {
   id: string;
@@ -121,9 +123,10 @@ export default function AnnotationPanel({
     editCaretRef.current = null;
     try { el.focus({ preventScroll: true }); el.setSelectionRange(s, e); } catch { /* 忽略 */ }
   }, [draft, editingId]);
-  const insertEditAtCaret = (md: string) => {
+  /** keep＝插在选区之后，不替换选中文字 */
+  const insertEditAtCaret = (md: string, keep = false) => {
     const el = editTaRef.current;
-    const start = el ? el.selectionStart : draft.length;
+    const start = el ? (keep ? el.selectionEnd : el.selectionStart) : draft.length;
     const end = el ? el.selectionEnd : draft.length;
     editCaretRef.current = [start + md.length, start + md.length];
     setDraft(draft.slice(0, start) + md + draft.slice(end));
@@ -138,15 +141,6 @@ export default function AnnotationPanel({
       if (md) parts.push(md);
     }
     if (parts.length) insertEditAtCaret(parts.join(" "));
-  };
-  const insertEditPronounce = () => {
-    const el = editTaRef.current;
-    if (!el) return;
-    const selected = draft.slice(el.selectionStart, el.selectionEnd).trim();
-    if (!selected) return;
-    const href = buildNuispeakHref(mediaLangTag(selected), selected);
-    if (!href) return;
-    insertEditAtCaret(buildAudioMarkdown(selected, href));
   };
   const onEditPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const cd = e.clipboardData;
@@ -307,7 +301,7 @@ export default function AnnotationPanel({
                       autoFocus
                       onClick={(e) => e.stopPropagation()}
                       onChange={(e) => setDraft(e.target.value)}
-                      onBlur={() => commitEdit(it)}
+                      onBlur={() => { if (!isPickingMedia()) commitEdit(it); }}
                       onPaste={onEditPaste}
                       onKeyDown={(e) => {
                         if (isImeComposing(e)) return; // 组字中的 Esc / Ctrl+Enter 属于输入法，不提交/不取消编辑
@@ -320,35 +314,7 @@ export default function AnnotationPanel({
                       }}
                     />
                     {/* v49.237 / D409：就地编辑媒体插入（图片 / 音频文件 / 朗读选中文字）+ 实时预览 */}
-                    <div className="annot-media-bar">
-                      <button
-                        type="button"
-                        className="annot-media-btn"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={(e) => { e.stopPropagation(); editImgRef.current?.click(); }}
-                        title={T("插入图片")}
-                      >
-                        {T("插入图片")}
-                      </button>
-                      <button
-                        type="button"
-                        className="annot-media-btn"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={(e) => { e.stopPropagation(); editAudioRef.current?.click(); }}
-                        title={T("插入音频")}
-                      >
-                        {T("插入音频")}
-                      </button>
-                      <button
-                        type="button"
-                        className="annot-media-btn"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={(e) => { e.stopPropagation(); insertEditPronounce(); }}
-                        title={T("朗读选中文字生成发音令牌")}
-                      >
-                        {T("朗读选中")}
-                      </button>
-                    </div>
+                    <AnnotToolbar textarea={editTaRef} onImage={() => openMediaPicker(editImgRef.current)} onAudio={() => openMediaPicker(editAudioRef.current)} onSpeech={(md) => insertEditAtCaret(md, true)} />
                     <input
                       ref={editImgRef}
                       type="file"

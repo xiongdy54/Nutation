@@ -115,7 +115,8 @@ function segmentMarkdown(md) {
     const li = headingLines[h];
     const { level, title } = headingIdx.get(li);
     const path = [];
-    for (let p = h - 1; p >= 0; p--) {
+    // 一级标题没有上级，不必回扫（D457：上万章的书逐章回扫是二次方）
+    for (let p = level > 1 ? h - 1 : -1; p >= 0; p--) {
       const prev = headingIdx.get(headingLines[p]);
       if (prev.level < level) {
         path.unshift(prev.title);

@@ -7,6 +7,7 @@ import { sanitizeDomain } from "../../lib/udc";
 import { IconAlert, IconCheck } from "../icons";
 import { useT } from "../../lib/i18n";
 import { MdField } from "../editor/CardFields";
+import { EditorToolbarGroup } from "../editor/EditorToolbar";
 import { PlainAnswerField } from "../editor/PlainAnswerField";
 import { typedOf, wrapAnswer } from "../../lib/typedAnswer";
 import { mediaPreviewText } from "../../lib/media/mediaSegments";
@@ -147,6 +148,7 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
           <div key={i} className="ai-draft card-outlined">
             {isEditing ? (
               <div className="ai-draft-foot">
+                <EditorToolbarGroup>
                 {/* v49.237 / D409：草稿内联编辑改用统一 Markdown 编辑器（MdField），读态走 ReadMarkdown */}
                 <MdField
                   value={shownFront}
@@ -176,6 +178,7 @@ export default function CardSuggestions({ panel, showLint = true, onAccept, onAc
                   }
                 />
                 )}
+                </EditorToolbarGroup>
                 <div className="ai-actions">
                   <button
                     className="btn btn-primary btn-sm"

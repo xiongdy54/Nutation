@@ -1,4 +1,5 @@
 // LibrarySourceProvider 的本地实现（Phase 1：粘贴成书）
+import { createBookFile, type BookFile } from "./bookBytes";
 import type {
   CoverCandidateQuery, CoverCandidates, CoverMark, CoverMarkResult, PdfCoverSourceResult,
   PdfSourceFingerprint, WriteCoverResult,
@@ -42,7 +43,6 @@ declare global {
       createFromTxt?: (payload: { name: string; path: string }) => Promise<{ id: string; title: string } | null>;
       createFromMarkdown?: (payload: { name: string; path: string }) => Promise<{ id: string; title: string } | null>;
       createFromPdf?: (payload: { name: string; path: string }) => Promise<{ id: string; title: string; pages?: number; emptyPages?: number } | null>;
-      readContentImages?: (id: string) => Promise<{ filename: string; bytes: Uint8Array }[]>;
       // M6-2 修订（v28 PDF 原生阅读）：读 PDF 原文件字节给 pdf.js 内核打开
       readPdfFile?: (id: string) => Promise<Uint8Array | null>;
       pdfCoverCandidates?: (input: CoverCandidateQuery) => Promise<CoverCandidates>;
@@ -50,9 +50,11 @@ declare global {
       setItemCover?: (id: string, bytes: Uint8Array, source: PdfSourceFingerprint) => Promise<WriteCoverResult>;
       pdfCoverBackfillMark?: (input: CoverMark) => Promise<CoverMarkResult>;
       // M6-3（v30，D27）统一导入入口
+      statBookFile?: (ref: BookRef) => Promise<{ name: string; size: number } | null>;
+      readBookRange?: (ref: BookRef, start: number, end: number) => Promise<Uint8Array | null>;
       pickImportFiles?: () => Promise<{ name: string; path: string }[] | null>;
       readFileBytes?: (filePath: string) => Promise<Uint8Array | null>;
-      createFromHtml?: (payload: { path?: string; name?: string; title?: string; markdown: string }) => Promise<{ id: string; title: string } | null>;
+      createFromHtml?: (payload: HtmlImportPayload) => Promise<ImportedBook | null>;
       createFromBookFile?: (payload: { path: string; name?: string; ext?: string }) => Promise<{ id: string; title: string } | null>;
       readEbookFile?: (id: string) => Promise<{ bytes: Uint8Array; name: string } | null>;
       // v38（D35）：书籍语言属性（查词语言路由的书籍级信号）
@@ -67,6 +69,26 @@ declare global {
   }
 }
 
+/** 建册结果；missingMedia＝没能取到的图片 / 音视频处数（D458） */
+export interface ImportedBook {
+  id: string;
+  title: string;
+  emptyPages?: number;
+  missingMedia?: number;
+}
+export interface HtmlImportPayload {
+  path?: string;
+  name?: string;
+  title?: string;
+  markdown: string;
+  /** 媒体占位的候选地址与网页原地址（见 htmlImport.ts，D458） */
+  sources?: string[][];
+  pageUrl?: string;
+}
+
+/** D457：按需读取的目标——path＝本会话选中 / 拖入的导入源；itemId＝已入库原书 */
+export type BookRef = { path: string } | { itemId: string };
+
 export interface LibraryItem {
   id: string;
   title: string;
@@ -75,7 +97,8 @@ export interface LibraryItem {
   progressJson: string | null;
   createdAt: number;
   updatedAt: number;
-  markdown?: string | null;
+  /** 正文开头一段（D457）：书架摘要用；列表不带全文 */
+  head?: string | null;
   /** 书籍语言（v38 D35）：BCP 主码（zh/en/ja…），空=未知；查词语言路由的书籍级信号 */
   lang?: string;
   /** 书级默认优先级（v48.22 D58 §6.8-2）：新建摘录继承；0-100，缺省 50 */
@@ -109,7 +132,7 @@ export function lastReadDisplay(item: LibraryItem): string {
       /* fallthrough */
     }
   }
-  return excerpt(item.markdown ?? "", 160);
+  return excerpt(item.head ?? "", 160);
 }
 
 export interface DocPayload {
@@ -146,9 +169,12 @@ export const libraryApi = {
   async getItemIdByDocumentId(docId: string): Promise<string | null> {
     return (await window.libraryAPI?.getItemIdByDocumentId(docId)) ?? null;
   },
-  /** 读取原书文件字节（EPUB 等文件书）；无原书返回 null（阅读内核据此分流） */
-  async readBookFile(itemId: string): Promise<Uint8Array | null> {
-    return (await window.libraryAPI?.readBookFile(itemId)) ?? null;
+  /** D457：按需读取的书籍文件（导入源或已入库原书）；读不到返回 null */
+  async openBookFile(ref: BookRef): Promise<BookFile | null> {
+    const api = window.libraryAPI;
+    const info = (await api?.statBookFile?.(ref)) ?? null;
+    if (!info) return null;
+    return createBookFile({ ...info, read: (start, end) => api!.readBookRange!(ref, start, end) });
   },
   /** M6-2 修订（v28 PDF 原生阅读）：读取 PDF 原文件字节；无原文件返回 null */
   async readPdfFile(itemId: string): Promise<Uint8Array | null> {
@@ -161,15 +187,11 @@ export const libraryApi = {
   async readFileBytes(filePath: string): Promise<Uint8Array | null> {
     return (await window.libraryAPI?.readFileBytes?.(filePath)) ?? null;
   },
-  async createFromHtml(payload: { path?: string; name?: string; title?: string; markdown: string }): Promise<{ id: string; title: string } | null> {
+  async createFromHtml(payload: HtmlImportPayload): Promise<ImportedBook | null> {
     return (await window.libraryAPI?.createFromHtml?.(payload)) ?? null;
   },
   async createFromBookFile(payload: { path: string; name?: string; ext?: string }): Promise<{ id: string; title: string } | null> {
     return (await window.libraryAPI?.createFromBookFile?.(payload)) ?? null;
-  },
-  /** M6-3（v30）：被动兼容电子书（MOBI/AZW3/FB2/CBZ）原文件字节 + 文件名（扩展名保真供 foliate 分发） */
-  async readEbookFile(itemId: string): Promise<{ bytes: Uint8Array; name: string } | null> {
-    return (await window.libraryAPI?.readEbookFile?.(itemId)) ?? null;
   },
   async updateProgress(itemId: string, progress: ReadingProgress): Promise<void> {
     await window.libraryAPI?.updateProgress(itemId, progress);
@@ -199,7 +221,7 @@ export const libraryApi = {
     if (kind === "pdf") return (await api.pickPdf?.()) ?? null;
     return (await api.pickMarkdown?.()) ?? null;
   },
-  async createImported(kind: "word" | "txt" | "markdown" | "pdf", picked: { name: string; path: string }): Promise<{ id: string; title: string; emptyPages?: number } | null> {
+  async createImported(kind: "word" | "txt" | "markdown" | "pdf", picked: { name: string; path: string }): Promise<ImportedBook | null> {
     const api = window.libraryAPI;
     if (!api) return null;
     const result =
@@ -211,10 +233,6 @@ export const libraryApi = {
             ? await api.createFromPdf?.(picked)
             : await api.createFromMarkdown?.(picked);
     return result ?? null;
-  },
-  /** M6-1（v26）：读取某本书的内嵌图字节（Word 导入时落 assets kind=image-content），随合成 EPUB 内嵌 */
-  async readContentImages(itemId: string): Promise<{ filename: string; bytes: Uint8Array }[]> {
-    return (await window.libraryAPI?.readContentImages?.(itemId)) ?? [];
   },
   async remove(id: string): Promise<boolean> {
     if (!window.libraryAPI) return false;
@@ -244,6 +262,7 @@ export const libraryApi = {
 
 export function excerpt(markdown: string, max = 90): string {
   const t = markdown
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1") // 图片只留说明
     .replace(/[#>*`~[\]()_-]/g, " ")
     .replace(/\s+/g, " ")
     .trim();

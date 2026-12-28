@@ -10,6 +10,89 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.26",
+    date: "2026-12-28",
+    items: [
+      {
+        kind: "improved",
+        text: {
+          zh: "所有卡片、摘录和笔记的输入框改用同一套工具条，制卡台的插入图片、挖空等文字按钮也换成了图标；放不下时在工具条上滚动滚轮即可横向移动。设置里可选固定在底部、固定在顶部、按需出现（选中文字时显示，输入 / 插入内容）或不显示。",
+          en: "Every card, excerpt and note editor now shares one toolbar, and the workbench's text buttons are now icons. When it doesn't fit, scroll the wheel over it to move sideways. In Settings you can dock it to the bottom or top, show it only when needed (on selection, or type / to insert), or hide it."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "工具条的链接按钮现在可以使用；插入表格、公式块、分隔线等不再删掉选中的文字；列表、引用、代码块再点一次即可取消；编辑卡片时选择图片或音频文件不再退出编辑。",
+          en: "The toolbar's link button now works; inserting tables, formula blocks or dividers no longer deletes the selected text; clicking list, quote or code block again turns it off; and choosing an image or audio file no longer closes the card you are editing."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "制卡、修改候选卡片或复习中改卡时，选中文字后点工具条里的喇叭，就能在文字后面加上发音按钮，原文不变。编辑时点击已有的发音按钮，可以修改按钮文字、朗读文本和语言。",
+          en: "When making cards, editing suggested cards or editing a card during review, select text and click the speaker in the toolbar to add a pronunciation button after it; your text stays as it is. While editing, click an existing pronunciation button to change its text, what it reads aloud and the language."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "导入 MDict 词典时，词典文件会完整存进软件，之后移动或删除原文件都不影响查词、图片和发音。之前导入的词典会在启动后自动补存，请等设置 → 词典与查词里的提示消失后，再移动或删除原文件。词典会占用相应的磁盘空间，备份不包含它们，换电脑后需重新导入。",
+          en: "MDict dictionaries are now saved in full inside the app, so moving or deleting the original files no longer affects lookups, images or audio. Dictionaries imported earlier are saved automatically after startup; wait until the notice in Settings → Dictionary & lookup is gone before moving or deleting the originals. They take up disk space accordingly, and backups don't include them, so import them again on a new computer."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "导入网页、Markdown 和 Word 时，文中的图片、音频和视频会一起保存到本机，阅读时直接显示和播放，离线也能看。网页和 Markdown 引用的网络图片和音频会自动下载，可在设置 → 阅读里关闭；有内容没取到时，导入结果会写明数量，文中保留说明或原链接。之前导入时缺图的书，重新导入一次即可补上。",
+          en: "Importing web pages, Markdown and Word files now saves their images, audio and video on this device, shown and played right in the text, even offline. Online images and audio referenced by web pages and Markdown are downloaded automatically; turn this off in Settings → Reading. If something can't be retrieved, the import result says how many, and the text keeps the caption or original link. To get images back in books imported earlier, import them again."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "新增查词小窗：按 Ctrl+Alt+D，在 Windows 的其他软件里选中一个词，或把鼠标停在词上，就会弹出小窗直接查词，并自动带上它所在的原句，方便顺手做成卡片；在阅读器或摘录页里选中词时，仍打开原来的侧边词典。读不到选区时，会在本机识别鼠标附近的文字来补出原句，不联网、不保存截图。小窗可点图钉固定、按住顶栏按钮拖动，按 Esc 或点击别处收起，正在编辑候选卡文字时不会收起。密码框不会取词；软件以管理员身份运行时取不到词，会说明原因。macOS 和 Linux 上按快捷键打开小窗手动输入，暂不支持在其他软件里取词。",
+          en: "New dictionary window: press Ctrl+Alt+D with a word selected in another Windows app, or with the pointer resting on a word, and a small window opens with the definition and the sentence the word came from, ready to make into a card; selecting a word in the reader or extract view still opens the sidebar dictionary as before. If the selection can't be read, text near the pointer is recognized on this device to recover the sentence — no network, no saved screenshots. Pin the window to keep it open when clicking elsewhere, drag it by holding a button in its top bar, and press Esc or click elsewhere to close it; it stays open while you edit a candidate card. Text is never read from password fields; if an app runs as administrator, the window says its text can't be read. On macOS and Linux the shortcut opens the window for typing a word; reading text from other apps isn't supported yet."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "设置 → 全局快捷键新增「查词」：快捷键可修改或关闭；Windows 上还可关闭「读不到选中文字时，用复制的方式取词」——该方式会在取词后还原剪贴板，但所选文字可能留在 Win+V 历史里。这里也有「试一下查词小窗」按钮。",
+          en: "New in Settings → Global shortcuts: Look up — change or turn off the shortcut, and on Windows turn off If the selection can't be read, get it by copying (the clipboard is restored afterwards, but the selected text may stay in Win+V history). There is also a Try the dictionary window button."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "查词小窗取到的文字太长、不适合查词典时，会提示「交给制卡台解释」：点一下打开制卡台并立即开始解释；如果制卡台正在生成或已有内容，只把文字放进输入框，由你发送，不覆盖已有内容。",
+          en: "When the text taken by the dictionary window is too long for a lookup, it offers Explain in the workbench: one click opens the workbench and starts explaining right away; if the workbench is already generating or has content, the text is only placed in the input box for you to send, without overwriting anything."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "导入书籍不再限制大小：上万章、上百 MB 的 EPUB 也能导入，打开很快；Word 文档内嵌图片超过 10MB 也可以导入。书架不再随着书变多、变大而越来越慢。",
+          en: "Books of any size can now be imported: EPUBs with thousands of chapters or hundreds of megabytes import and open quickly, and Word documents with more than 10 MB of images are accepted too. The shelf no longer slows down as you add more or larger books."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "查词带出的原句更准确了：英文句子不再被句号连成一大段，同一个词出现多次时取的是你选中的那一句；在 EPUB 和 PDF 里选词会取所在段落，原句不再被截短。",
+          en: "The sentence shown with a lookup is now more accurate: English sentences no longer run together across periods, and when a word appears more than once the sentence you selected is used; selecting a word in EPUB and PDF takes its paragraph, and the sentence is no longer cut short."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "复习图片挖空卡或内容较长的卡片时，底部评分栏不再被挤矮，高度和上下边距始终一致。",
+          en: "The rating bar at the bottom no longer gets squeezed when reviewing image occlusion cards or long cards; its height and spacing now stay the same."
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.25",
     date: "2026-12-27",
     items: [

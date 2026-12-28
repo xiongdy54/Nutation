@@ -1,7 +1,7 @@
 // M7 单词弹窗 DictPanel（v32，D31；v49.266 / D439 重排）——阅读辅助优先，非完整词典页。
 // 自上而下：标题栏 → 工具栏（词典页签 + 语言）→ 词条 → 候选卡 → 反查。
 // 显示哪些字段、出哪些卡都在设置里配好。在线查询绝不阻塞阅读器与本机词典。
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DictionaryEntry, ReadingContext } from "../lib/dict";
 import { guessLanguage, wordCandidates } from "../lib/dict";
 import type { MdictHit, MdictReverseGroup } from "../lib/dictClient";
@@ -48,6 +48,9 @@ export function DictPanel({
   onSelectLanguage,
   onAcceptCard,
   onEditImage,
+  tools,
+  lead,
+  bodyHidden = false,
 }: {
   panel: DictPanelState;
   reading: ReadingContext | null;
@@ -63,6 +66,10 @@ export function DictPanel({
   onAcceptCard: AcceptVocab;
   /** D440：词典配图 → 裁剪 / 图片挖空 */
   onEditImage?: EditDictImage;
+  /** D456（查词小窗）：关闭钮前的按钮、查词框与词条之间的内容、没有词时只留查词框 */
+  tools?: ReactNode;
+  lead?: ReactNode;
+  bodyHidden?: boolean;
 }) {
   const T = useT();
   const config = useDictConfig();
@@ -160,9 +167,11 @@ export function DictPanel({
             }}
           />
         </div>
+        {tools}
         <button className="icon-btn" title={T("关闭")} aria-label={T("关闭")} onClick={onClose}><IconClose size={16} /></button>
       </div>
-      <div className="ai-panel-body dict-view" ref={bodyRef}>
+      {lead}
+      <div className="ai-panel-body dict-view" ref={bodyRef} hidden={bodyHidden}>
         {config && (
           <DictBrowse
             key={`${word}\u0000${opened ? `${opened.sourceId}:${opened.entries[0]?.id}` : ""}`}

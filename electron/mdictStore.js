@@ -1,5 +1,6 @@
 // v49.265 / D438：MDict 词典查询——词头 / 假名 / 汉字查词、联想、反查、词条页与资源读取。
-// 原 .mdx / .mdd 原地只读引用；索引库 userData/mdict/<sourceId>.db 可随时重建，不进备份。
+// v49.286 / D459：词典文件在导入时完整复制到 userData/mdict/<sourceId>@<批次>/，此后只读这份副本，与原文件无关；
+// 索引库 userData/mdict/<sourceId>.db 可随时由副本重建。两者都不进备份（体积可达数 GB）。
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -41,9 +42,42 @@ function closeSource(id) {
 }
 function closeAll() { for (const id of [...open.keys()]) closeSource(id); }
 
-/** ready＝可查；missing＝原文件不在；stale＝索引缺失或与文件不符，需要重建 */
+// ---------- 软件内的副本（D459） ----------
+/** 词典文件、散放资源与索引全部完成后才写入；没有它的目录一律是半成品，不算「已存好」，只在原文件已不在时才凑合读 */
+const DONE = ".complete";
+const mdxIn = (d, complete = true) => {
+  if (complete && !fs.existsSync(path.join(d, DONE))) return null;
+  try { const f = fs.readdirSync(d).find((x) => /\.mdx$/i.test(x)); return f ? path.join(d, f) : null; } catch { return null; }
+};
+/** 某部词典的副本目录，新的在前；重新导入中断时可能暂有两份 */
+function copyDirs(id) {
+  if (!dir || !ID_RE.test(id)) return [];
+  try {
+    return fs.readdirSync(dir).filter((f) => f.startsWith(`${id}@`)).sort().reverse().map((f) => path.join(dir, f));
+  } catch { return []; }
+}
+/** 软件内副本的 .mdx；还没有副本返回 null */
+function copyOf(id) {
+  for (const d of copyDirs(id)) { const f = mdxIn(d); if (f) return f; }
+  return null;
+}
+/** 实际读取的 .mdx：只认副本；D459 之前导入、尚未补存的才暂读原文件 */
+const mdxOf = (src) => copyOf(src.id) || (originalExists(src) ? src.path : null) || partialOf(src.id);
+const originalExists = (src) => !!src.path && fs.existsSync(src.path);
+/** 半成品里最全的一份（.mdx 最大，同样大取新的） */
+function partialOf(id) {
+  const size = (f) => { try { return fs.statSync(f).size; } catch { return 0; } };
+  return copyDirs(id).map((d) => mdxIn(d, false)).filter(Boolean).reduce((a, b) => (a && size(a) >= size(b) ? a : b), null);
+}
+/** 只剩没存完整的副本：能查词，但图片和发音可能不全 */
+const isPartial = (src) => !copyOf(src.id) && !originalExists(src) && !!partialOf(src.id);
+/** 既没有完整副本、原文件也不在：再次导入时可按文件名接回 */
+const needsSource = (src) => !copyOf(src.id) && !originalExists(src);
+const isSaving = (id) => building.has(id);
+
+/** ready＝可查；missing＝没有副本且原文件不在；stale＝索引缺失或与文件不符，需要重建 */
 function sourceState(src) {
-  if (!src.path || !fs.existsSync(src.path)) return "missing";
+  if (!mdxOf(src)) return "missing";
   return handle(src) ? "ready" : "stale";
 }
 
@@ -54,13 +88,15 @@ function handle(src) {
   let mdx = null;
   try {
     const file = indexFile(src.id);
-    if (!fs.existsSync(file) || !fs.existsSync(src.path)) return null;
+    const mdxPath = mdxOf(src);
+    if (!fs.existsSync(file) || !mdxPath) return null;
     db = new Database(file, { readonly: true, fileMustExist: true });
     const meta = Object.fromEntries(db.prepare("SELECT k, v FROM meta").all().map((r) => [r.k, r.v]));
-    if (Number(meta.version) !== INDEX_VERSION || Number(meta.size) !== fs.statSync(src.path).size) throw new Error("索引过期");
-    mdx = new MdictFile(src.path);
+    if (Number(meta.version) !== INDEX_VERSION || Number(meta.size) !== fs.statSync(mdxPath).size
+      || (meta.dir && meta.dir !== path.basename(path.dirname(mdxPath)))) throw new Error("索引过期");
+    mdx = new MdictFile(mdxPath);
     const s = {
-      db, mdx, mdds: new Map(), dir: path.dirname(src.path),
+      db, mdx, mdds: new Map(), dir: path.dirname(mdxPath), size: Number(meta.size),
       files: new Map(db.prepare("SELECT no, name FROM files").all().map((r) => [r.no, r.name])),
       byNorm: db.prepare("SELECT id, key, start, end FROM keys WHERE norm = ? UNION SELECT k.id, k.key, k.start, k.end FROM alias a JOIN keys k ON k.id = a.id WHERE a.norm = ? ORDER BY 1 LIMIT 200"),
       byId: db.prepare("SELECT id, key, start, end FROM keys WHERE id = ?"),
@@ -76,27 +112,103 @@ function handle(src) {
   }
 }
 
-// ---------- 建索引 ----------
-function build(id, mdxPath, onProgress = () => {}) {
-  closeSource(id);
+// ---------- 导入与建索引 ----------
+const building = new Map(); // sourceId → 进行中的 build
+const rm = (p) => { try { fs.rmSync(p, { recursive: true, force: true, maxRetries: 3 }); } catch { /* 被占用：下次启动再清 */ } };
+
+let swept = false;
+/**
+ * 上次异常退出的残留，启动后清一次：半成品索引、多余的旧副本、没复制完的副本。
+ * 半成品在原文件还在时全部删掉（随后会重新存）；原文件已不在时留下最全的一份，它可能是唯一的一份。
+ */
+function sweepLeftovers(sources) {
+  if (swept || !dir) return;
+  swept = true;
+  if (!fs.existsSync(dir)) return;
+  const byId = new Map(sources.map((s) => [s.id, s]));
+  for (const f of fs.readdirSync(dir)) {
+    const id = f.split(/@|\.next\.db/)[0];
+    if (building.has(id)) continue;
+    const p = path.join(dir, f);
+    if (/\.next\.db(?:\.tmp)?$/.test(f)) rm(p);
+    else if (f.includes("@")) {
+      const src = byId.get(id);
+      const keep = copyOf(id) || (src && !originalExists(src) ? partialOf(id) : null);
+      if (keep && path.dirname(keep) === p) continue;
+      closeSource(id);
+      rm(p);
+    }
+  }
+}
+
+/**
+ * 导入（mdxPath 在软件外：先复制再建索引）或重建索引（mdxPath 就是软件内的副本）。
+ * 新索引改名生效之前旧副本与旧索引照常可查；失败则一切照旧，不留半成品。
+ */
+async function build(id, mdxPath, onProgress = () => {}) {
+  while (building.has(id)) await building.get(id).catch(() => {});
+  const job = runBuild(id, mdxPath, onProgress).finally(() => building.delete(id));
+  building.set(id, job);
+  return job;
+}
+async function runBuild(id, mdxPath, onProgress) {
+  const outFile = indexFile(id);
+  const next = outFile.replace(/\.db$/, ".next.db");
+  const own = copyDirs(id).includes(path.dirname(path.resolve(mdxPath)));
+  const copyDir = own ? null : path.join(dir, `${id}@${Date.now().toString(36)}`);
+  try {
+    const r = await runWorker({ mdxPath, outFile: next, copyDir }, onProgress);
+    closeSource(id);
+    // 只重建索引时不补写标记：半成品缺的图片和发音并没有补上
+    if (copyDir) fs.writeFileSync(path.join(copyDir, DONE), "", { flush: true });
+    fs.renameSync(next, outFile); // 直接覆盖：改名失败时旧索引仍在
+    // 到这里新副本与新索引都已生效，才能删旧副本
+    if (copyDir) for (const d of copyDirs(id)) if (d !== copyDir) rm(d);
+    return r;
+  } catch (e) {
+    rm(next);
+    if (copyDir) rm(copyDir);
+    throw e;
+  }
+}
+function runWorker(workerData, onProgress) {
   return new Promise((resolve, reject) => {
-    const w = new Worker(path.join(__dirname, "mdictIndexWorker.js"), { workerData: { mdxPath, outFile: indexFile(id) } });
-    let settled = false;
-    const finish = (fn, v) => { if (!settled) { settled = true; fn(v); } };
+    const w = new Worker(path.join(__dirname, "mdictIndexWorker.js"), { workerData });
+    // 等线程真正退出再了结：此前它可能还占着文件
+    let result = null;
+    let error = null;
     w.on("message", (m) => {
       if (m.type === "progress") onProgress(m.count);
-      else if (m.type === "done") finish(resolve, { count: m.count, lang: m.lang, title: m.title });
-      else finish(reject, new Error(m.message));
+      else if (m.type === "done") result = { count: m.count, lang: m.lang, title: m.title };
+      else error = new Error(m.message);
     });
-    w.on("error", (e) => finish(reject, e));
-    w.on("exit", () => finish(reject, new Error("词典索引线程意外退出")));
+    w.on("error", (e) => { error = e; });
+    w.on("exit", () => (result && !error ? resolve(result) : reject(error || new Error("词典索引线程意外退出"))));
   });
 }
 
+/** D459 之前导入的词典：逐部把原文件存进软件。空间不足等原因没存成的，仍读原文件并在设置里提示 */
+async function adoptAll(listSources) {
+  sweepLeftovers(listSources());
+  for (const { id } of listSources()) {
+    const src = listSources().find((s) => s.id === id); // 前几部可能存了几分钟，期间用户也许已删掉这一部
+    if (!src) continue;
+    const own = copyOf(src.id);
+    // 副本已存好而索引没跟上（切换到一半退出、索引丢失）：直接由副本重建
+    if (own ? handle(src) : !originalExists(src)) continue;
+    try { await build(src.id, own || src.path); } catch { /* 设置里仍显示「还没有存进软件」，可手动重试 */ }
+  }
+}
+
 function remove(id) {
-  closeSource(id);
-  fs.rmSync(indexFile(id), { force: true });
-  fs.rmSync(indexFile(id).replace(/\.db$/, ".gaps.json"), { force: true });
+  const wipe = () => {
+    closeSource(id);
+    rm(indexFile(id));
+    rm(indexFile(id).replace(/\.db$/, ".gaps.json"));
+    for (const d of copyDirs(id)) rm(d);
+  };
+  wipe();
+  building.get(id)?.then(wipe, wipe); // 正在存入时删除：完成后再清一次
 }
 
 /** 文件 → 自身；文件夹 → 递归找出全部 .mdx */
@@ -125,7 +237,7 @@ const hasGap = (t) => t.includes("█") && t.search(GAP) >= 0;
 async function gapChars(src, s) {
   if (s.gaps) return s.gaps;
   const file = indexFile(src.id).replace(/\.db$/, ".gaps.json");
-  const size = fs.statSync(src.path).size;
+  const size = s.size;
   try {
     const saved = JSON.parse(fs.readFileSync(file, "utf8"));
     if (saved.size === size) return (s.gaps = new Map(saved.map));
@@ -418,4 +530,18 @@ function readMedia(sources, rawUrl) {
   }
 }
 
-module.exports = { FORMAT, SCHEME, configure, build, remove, findMdx, displayName, sourceState, search, lookupHits, entry, reverse, serve, readMedia, readResource, closeAll };
+/** 原位置上换成了另一部词典？都没有标题时，文件大小也相同才算同一部；读不出来的按同一部处理 */
+function sameTitle(src, file) {
+  const titleOf = (f) => {
+    const m = new MdictFile(f);
+    try { return String(m.attrs.Title || "").replace(/^Title \(No HTML.*$/is, "").trim(); } finally { m.close(); }
+  };
+  try {
+    const own = copyOf(src.id);
+    if (!own) return true;
+    const title = titleOf(file);
+    return title === titleOf(own) && (!!title || fs.statSync(own).size === fs.statSync(file).size);
+  } catch { return true; }
+}
+
+module.exports = { FORMAT, sameTitle, isPartial, needsSource, SCHEME, configure, build, remove, adoptAll, copyOf, mdxOf, isSaving, findMdx, displayName, sourceState, search, lookupHits, entry, reverse, serve, readMedia, readResource, closeAll };

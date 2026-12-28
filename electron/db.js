@@ -1188,9 +1188,10 @@ function listItems() {
   // D137：步进游标 → .all()（同 queryAll 映射）
   // v49.125（D291 §4.3）：隐藏父锚「粘贴摘录」不进书架——`library:list` 是本函数的唯一出口，
   // 一处过滤即让书架与其他 `library:list` 消费方自然看不到锚（书架 UI / shelf.ts 零改动）。
+  // v49.284 / D457：只取正文开头一段（来自索引），不读正文——耗时与书的体积无关。
   return db.prepare(`
     SELECT li.id, li.title, li.source_type AS sourceType, li.cover, li.progress_json AS progressJson,
-           li.lang, li.priority, li.author, li.created_at AS createdAt, li.updated_at AS updatedAt, d.markdown
+           li.lang, li.priority, li.author, li.created_at AS createdAt, li.updated_at AS updatedAt, substr(d.markdown, 1, 600) AS head
     FROM library_items li
     LEFT JOIN documents d ON d.library_item_id = li.id AND d.is_deleted = 0
     WHERE li.is_deleted = 0 AND li.source_type <> 'paste-anchor'
@@ -1619,7 +1620,8 @@ function cleanImportAuthor(author) {
   return a || null;
 }
 
-function createFromEpub(title, markdown, toc, coverDataUrl, epubData, sourceName, author) {
+/** staged（D457）：{ file, name, hash }，原书已流式复制到暂存目录；此处改名移入并登记，不经手字节。 */
+function createFromEpub(title, markdown, toc, coverDataUrl, epubData, sourceName, author, staged = null) {
   const cleanTitle = String(title || "").trim() || "未命名书籍";
   const itemId = crypto.randomUUID();
   const docId = crypto.randomUUID();
@@ -1648,6 +1650,9 @@ function createFromEpub(title, markdown, toc, coverDataUrl, epubData, sourceName
         const buf = Buffer.from(epubData);
         fs.writeFileSync(path.join(dir, "original.epub"), buf);
         addAssetRow(itemId, "epub-original", "original.epub", sha256(buf), now);
+      } else if (staged) {
+        fs.renameSync(staged.file, path.join(dir, "original.epub"));
+        addAssetRow(itemId, "epub-original", "original.epub", staged.hash, now);
       }
 
       db.run(
@@ -1681,8 +1686,8 @@ function firstLine(markdown) {
 }
 
 // M6-1（v26）：导入格式扩展 —— Word/TXT/Markdown 统一建册（照抄 createFromEpub 形状）。
-// source_type ∈ word|txt|markdown；原文件落 assets kind=<sourceType>-original；内嵌图落 kind=image-content
-// （文件名 img-N.ext 确定性命名，读侧 readContentImages 取回字节随合成 EPUB 内嵌，M2 备份自动覆盖）。
+// source_type ∈ word|txt|markdown；原文件落 assets kind=<sourceType>-original；内嵌图落 kind=image-content、音视频落 media-content
+// （文件名 img-N / aud-N / vid-N.ext，阅读时经 bookasset:// 直接取，M2 备份自动覆盖）。
 // 批次 C（D-TEST-17）：落盘文件名净化收在 **sink** 侧，不指望调用方传对。
 // 用 split(/[\\/]/) 而不是 path.basename（Windows 反斜杠会穿透 basename）；
 // 纯点名字必须拒（`..` 过了 basename 仍是 `..`，path.join(dir,"..") 就出目录了）。
@@ -1691,7 +1696,7 @@ function safeAssetFileName(name, fallback) {
   return base && !/^\.+$/.test(base) ? base : fallback;
 }
 
-function createImportedDoc({ title, markdown, sourceType, sourceName, originalName, originalBuf, images, author }) {
+function createImportedDoc({ title, markdown, sourceType, sourceName, originalName, originalBuf, images, author, staged = null }) {
   const cleanTitle = String(title || "").trim() || firstLine(markdown) || "未命名书籍";
   const itemId = crypto.randomUUID();
   const docId = crypto.randomUUID();
@@ -1708,17 +1713,22 @@ function createImportedDoc({ title, markdown, sourceType, sourceName, originalNa
         const safeName = safeAssetFileName(originalName, "original.bin");
         fs.writeFileSync(path.join(dir, safeName), originalBuf);
         addAssetRow(itemId, `${sourceType}-original`, safeName, sha256(originalBuf), now);
+      } else if (staged) {
+        fs.renameSync(staged.file, path.join(dir, staged.name)); // D457：同 createFromEpub
+        addAssetRow(itemId, `${sourceType}-original`, staged.name, staged.hash, now);
       }
       for (const im of images || []) {
-        const buf = Buffer.isBuffer(im.bytes) ? im.bytes : Buffer.from(im.bytes);
-        if (!buf.length) continue;
+        const buf = im.file ? null : Buffer.isBuffer(im.bytes) ? im.bytes : Buffer.from(im.bytes);
+        if (buf && !buf.length) continue;
         if (!/^[\w.-]+$/.test(String(im.filename))) continue; // 文件名防穿越（导入器产出的 img-N.ext 恒命中）
         // 批次 C（D-TEST-17）：这道护栏漏了「合法却危险」的名字——`..` 过 [\w.-]+ 后
         // writeFileSync(dir/..) 抛 EISDIR，整本导入失败。同一套净化在这里再过一遍，纯点名字直接跳过。
         const safeImg = safeAssetFileName(im.filename, "");
         if (!safeImg) continue;
-        fs.writeFileSync(path.join(dir, safeImg), buf);
-        addAssetRow(itemId, "image-content", safeImg, sha256(buf), now);
+        // D458：本机媒体已流式暂存（im.file），改名移入；内嵌 / 下载的直接写字节
+        if (im.file) fs.renameSync(im.file, path.join(dir, safeImg));
+        else fs.writeFileSync(path.join(dir, safeImg), buf);
+        addAssetRow(itemId, im.kind === "audio" || im.kind === "video" ? "media-content" : "image-content", safeImg, im.hash || sha256(buf), now);
       }
 
       db.run(
@@ -1742,7 +1752,7 @@ function createImportedDoc({ title, markdown, sourceType, sourceName, originalNa
   return { id: itemId, title: cleanTitle };
 }
 
-// M6-1（v26）：读侧取回内嵌图字节（合成 EPUB 时由 buildSyntheticEpub 落进 OEBPS/images/）
+// M6-1（v26）：取回内嵌图字节（D458 起阅读走 bookasset://，本函数只供核对入库结果）
 function readContentImages(itemId) {
   const rows = queryAll(
     "SELECT path FROM assets WHERE library_item_id = ? AND kind = 'image-content' AND is_deleted = 0 ORDER BY path",
@@ -1763,6 +1773,18 @@ function readContentImages(itemId) {
 
 // 阅读内核（v20）：读取书架条目的原书文件（assets 表 kind='epub-original' → assets/<itemId>/<path>）。
 // 返回 Uint8Array 供 foliate 内核打开；无原书（如粘贴书）返回 null。
+/** D457：文件书原件的磁盘位置（epub / 被动兼容电子书），供按区间读取。 */
+function bookFileLocation(itemId) {
+  const row = queryAll(
+    "SELECT path FROM assets WHERE library_item_id = ? AND kind IN ('epub-original', 'ebook-original') AND is_deleted = 0 LIMIT 1",
+    [String(itemId)]
+  )[0];
+  if (!row || !row.path) return null;
+  const dir = path.join(dataDir(), "assets", String(itemId));
+  const file = path.join(dir, String(row.path));
+  return path.dirname(file) === dir ? { file, name: String(row.path) } : null;
+}
+
 function readBookFile(itemId) {
   const row = queryAll(
     "SELECT path FROM assets WHERE library_item_id = ? AND kind = 'epub-original' AND is_deleted = 0 LIMIT 1",
@@ -9001,7 +9023,7 @@ function learnerFacts(opts) {
     // 违反「锚无任何 UI 实体」。
     materials: queryAll("SELECT id, title, lang, priority, source_type AS sourceType, progress_json AS progressJson FROM library_items WHERE is_deleted = 0 AND source_type <> 'paste-anchor' ORDER BY created_at ASC, id ASC"),
     documents: queryAll(
-      "SELECT id, library_item_id AS libraryItemId, updated_at AS updatedAt, (markdown IS NOT NULL AND markdown != '') AS hasMarkdown, LENGTH(COALESCE(markdown,'')) AS markdownLen FROM documents WHERE is_deleted = 0 ORDER BY id ASC"
+      "SELECT id, library_item_id AS libraryItemId, updated_at AS updatedAt, length(markdown) > 0 AS hasMarkdown, length(markdown) AS markdownLen FROM documents WHERE is_deleted = 0 ORDER BY id ASC"
     ),
     cards: queryAll(
       "SELECT id, card_type AS cardType, knowledge_point_id AS knowledgePointId, gen_batch_id AS genBatchId, context_ref_json AS contextRefJson, dict_json AS dictJson, domain, generated_by AS generatedBy, created_at AS createdAt, updated_at AS updatedAt, fsrs_json AS fsrsJson, fsrs_config_id AS fsrsConfigId, facet FROM cards WHERE is_deleted = 0"
@@ -10855,6 +10877,7 @@ module.exports = {
   getCardsWindow,
   listCardsBySibling,
   listDeferredToday,
+  bookFileLocation,
   readBookFile,
   readPdfFile,
   pdfCoverCandidates: pdfCover.candidates,

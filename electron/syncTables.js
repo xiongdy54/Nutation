@@ -24,7 +24,7 @@ const LOCAL = [
   "users",                                    // 单行 local-user；账户体系上线时再定
   "extract_ops", "op_counter", "op_journal",  // 撤销栈：只撤销本机操作
   "rec_runs",                                 // 推荐展示快照（保留 300 行）
-  "dictionary_cache", "dict_sources",         // 词典文件只在本机（dict_sources.path 是本机绝对路径）
+  "dictionary_cache", "dict_sources",         // 词典文件只在本机（dict_sources.path 是导入时的本机位置，D459 起只用于识别同一部词典）
   "material_map_shards",                      // AI 分片缓存 ⚠D-07（同步可省另一台设备的 AI 费用）
   "material_map_calls",                       // AI 调用账本
   "prompt_templates",                         // 每台设备启动时按代码播种（随机 id），同步会重复

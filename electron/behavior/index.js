@@ -142,7 +142,7 @@ function defaultIdentifyWindow(win) {
   try {
     const url = String(win.webContents.getURL() || "");
     if (url.includes("lens.html")) return "lens";
-    if (url.includes("workbench.html")) return "workbench";
+    if (url.includes("workbench.html") || url.includes("dict.html")) return "workbench";
     if (url.includes("capture.html")) return "capture";
   } catch { /* 已销毁 */ }
   return "main";
