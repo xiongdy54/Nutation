@@ -23,10 +23,9 @@ const SOURCE_KEYS = Object.freeze(["github", "cnb"]);
 const CNB_MIN_VERSION = "0.0.17";
 const CHECK_DELAY_MS = 30000;
 const CHECK_DEADLINE_MS = 6000;
-const PROBE_DEADLINE_MS = 4000;
-const STALL_DEADLINE_MS = 30000;
 const MAX_REDIRECTS = 5;
 const MAX_MANIFEST_BYTES = 256 * 1024;
+// 发布核对脚本（scripts/verify-update-release.mjs）的首段取样大小；应用内测速见 downloader.js
 const PROBE_BYTES = 32 * 1024;
 
 const MANIFESTS = Object.freeze({
@@ -64,6 +63,11 @@ function assetUrl(sourceKey, version, fileName) {
   const source = RELEASE_ROOTS[sourceKey];
   if (!source) throw new Error("invalid update source");
   return `${source.root}download/v${version}/${fileName}`;
+}
+
+/** 某一已发布版本的清单（差分前用来核对本机旧安装包） */
+function versionedManifestUrl(sourceKey, version, target) {
+  return assetUrl(sourceKey, version, target.manifest);
 }
 
 function releasePageUrl(sourceKey, version) {
@@ -129,21 +133,19 @@ function validateUpdateUrl(raw, allowedSources) {
 }
 
 module.exports = {
-  ASSET_RANGE_HEADER: `bytes=0-${PROBE_BYTES - 1}`,
   CHECK_DELAY_MS,
   CHECK_DEADLINE_MS,
   CNB_MIN_VERSION,
   MAX_MANIFEST_BYTES,
   MAX_REDIRECTS,
   PROBE_BYTES,
-  PROBE_DEADLINE_MS,
   RELEASE_ROOTS,
   SOURCE_KEYS,
-  STALL_DEADLINE_MS,
   assetUrl,
   manifestUrl,
   normalizeTarget,
   releasePageUrl,
   targetFileName,
-  validateUpdateUrl
+  validateUpdateUrl,
+  versionedManifestUrl
 };

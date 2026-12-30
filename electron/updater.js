@@ -1,7 +1,7 @@
 // 软件更新（v49.6 / D180；v49.225 / D397 GitHub + CNB 双源）
 //
-// 单一更新器仍是 electron-updater：本模块只负责双源清单、线路选择、出站边界与两次确认；
-// 版本/平台/分批资格、差分、哈希、平台验签和安装继续由库裁决。渠道分流与惰性加载保持不变：
+// 版本/平台/分批资格、最终哈希与安装由 electron-updater 裁决；双源清单、出站边界、两次确认，
+// 以及安装包的选路、续传与差分（D469，update/downloader.js）由本仓负责。渠道分流与惰性加载保持不变：
 // dev / Store / unconfigured / unsupported / M7_TEST_USERDATA 的自动与 IPC 联网路径一律零请求。
 const { app, ipcMain, session, shell } = require("electron");
 const fs = require("fs");
@@ -12,6 +12,8 @@ const { OutboundGuard } = require("./update/outboundGuard");
 const { UpdateNetwork } = require("./update/network");
 const { UpdateController } = require("./update/controller");
 const { DualSourceProvider } = require("./update/provider");
+const { UpdateDownloader } = require("./update/downloader");
+const { UpdateCache } = require("./update/cache");
 
 const PLACEHOLDER_OWNER = "YOUR_GITHUB_USERNAME";
 let sendToMain = null;
@@ -159,6 +161,8 @@ function createController(src, enabled) {
   controller.network = new UpdateNetwork({
     fetchImpl: (url, init) => updaterSession.fetch(url, init)
   });
+  controller.cache = new UpdateCache({ autoUpdater });
+  controller.downloader = new UpdateDownloader({ network: controller.network, log: controller.logTransfer });
   return controller;
 }
 

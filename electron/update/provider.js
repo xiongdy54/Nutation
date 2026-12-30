@@ -1,7 +1,7 @@
 "use strict";
 
 const { Provider } = require("electron-updater/out/providers/Provider");
-const { assetUrl, targetFileName, validateUpdateUrl } = require("./config");
+const { SOURCE_KEYS, assetUrl, targetFileName, validateUpdateUrl } = require("./config");
 
 function freshInfo(info) {
   return {
@@ -37,7 +37,8 @@ class DualSourceProvider extends Provider {
   activeRoute() {
     const candidate = this.state && this.state.candidate;
     const route = this.state && this.state.route;
-    if (!candidate || !candidate.eligibleSources.includes(route)) throw new Error("update-route-missing");
+    // D469：清单检查没通过的一站也可能提供了安装包（内容由 SHA-512 把关），故不看 eligibleSources
+    if (!candidate || !SOURCE_KEYS.includes(route)) throw new Error("update-route-missing");
     return route;
   }
 

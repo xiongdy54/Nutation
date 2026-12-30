@@ -10,6 +10,33 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.28",
+    date: "2026-12-30",
+    items: [
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复软件更新下载到 100% 又从 0% 开始、始终装不上的问题。现在下载会按实际速度在 CNB 和 GitHub 之间选择，太慢时自动换到更快的一边；断网、换线路或重启软件后，都从已下载的位置继续。",
+          en: "Fixed updates that reached 100%, started over from 0% and never finished. Downloads now pick CNB or GitHub by measured speed, move to the faster one when it gets slow, and continue where they left off after a dropped connection, a source change or a restart."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "「设置 → 软件更新」新增手动下载入口：自动更新不成功时，可直接打开 CNB 或 GitHub 仓库下载最新安装包。下载时还会显示速度和进度条。",
+          en: "Settings → Software updates now links to the CNB and GitHub repositories, so you can download the latest installer yourself if an automatic update fails. Downloads also show their speed and a progress bar."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复卡片里插入大图后图片超出页面、向右滚动时顶栏和按钮错位的问题。过宽的表格、代码、公式和网址也不再撑破页面。",
+          en: "Fixed large images in cards spilling past the page and shifting the header and buttons when scrolled sideways. Wide tables, code, formulas and links no longer break the layout either."
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.27",
     date: "2026-12-29",
     items: [

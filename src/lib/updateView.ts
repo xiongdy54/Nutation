@@ -86,6 +86,9 @@ export function updateReasonMessage(reason: string | null | undefined): string {
     case "http-429":
     case "http-5xx":
     case "stalled":
+    case "bad-range":
+    case "bad-length":
+    case "bad-content-type":
       return "网络连接失败或更新服务暂不可用，请稍后重新检查。";
     case "source-conflict":
       return "两个来源的更新信息不一致，请稍后重新检查。";
@@ -97,6 +100,7 @@ export function updateReasonMessage(reason: string | null | undefined): string {
     case "disk-full":
       return "磁盘空间不足，无法下载更新。";
     case "permission":
+    case "local-io":
       return "没有权限写入更新文件。";
     case "network-disabled":
       return "更新联网已关闭。";
@@ -113,6 +117,14 @@ export function updateReasonMessage(reason: string | null | undefined): string {
     default:
       return "未知错误";
   }
+}
+
+/** D469：下载速度的紧凑写法；没有可信读数时返回空串 */
+export function formatUpdateSpeed(bytesPerSecond: number | null | undefined): string {
+  const value = Number(bytesPerSecond);
+  if (!Number.isFinite(value) || value < 1024) return "";
+  if (value < 1024 * 1024) return `${Math.round(value / 1024)} KB/s`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB/s`;
 }
 
 export function updateSourceProgress(snap: UpdateSnapshot): UpdateText | null {

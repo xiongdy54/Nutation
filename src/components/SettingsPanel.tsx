@@ -47,8 +47,10 @@ import { useDialogA11y } from "../lib/dialogA11y";
 import { useDismiss } from "../lib/useDismiss";
 import { useOverlayBackdrop } from "../lib/overlayDismiss";
 import {
+  IconArrowUpRight,
   IconCheck,
   IconClose,
+  IconCloud,
   IconGithub,
   IconRegenerate,
   IconSettingsNav,
@@ -74,7 +76,7 @@ import { rerankExtractsNow, readMultiSelectKey, MULTI_SELECT_KEYS, DEFAULT_MULTI
 // v49.8（D182）：界面语言——语言切换区块（sec-language，唯一切换入口）
 import { LANGUAGES, getLocale, setLocale, normalizeLocale, useT, type Locale } from "../lib/i18n";
 import { computeSettingsNotices, latestSaneBackupAt, noticeUpdateFields, type SettingsNotice, type SettingsNoticeKind, type SettingsNoticesInput } from "../lib/settingsNotices";
-import { acceptUpdateSnapshot, snapshotFromEvent, updateReasonMessage, updateSourceProgress } from "../lib/updateView";
+import { acceptUpdateSnapshot, formatUpdateSpeed, snapshotFromEvent, updateReasonMessage, updateSourceProgress } from "../lib/updateView";
 // 审计 #12：平滑滚动必须同时尊重系统 prefers-reduced-motion 与应用内动效等级（body.motion-off）——
 // 显式 behavior:"smooth" 会压过 theme.css 的 scroll-behavior:auto !important，只判 matchMedia 不够。
 import { motionPreference } from "../lib/mindmap/v2/animate";
@@ -2756,14 +2758,16 @@ function UpdateSection() {
       }
     } else if (st === "downloading") {
       if (snap.phase === "probing") statusLine = T("正在选择下载线路…");
-      else if (snap.phase === "switching") statusLine = T("已切换到 {route}，正在重新下载", { route: routeName || "GitHub" });
+      else if (snap.phase === "switching") statusLine = T("已切换到 {route}，正在继续下载", { route: routeName || "GitHub" });
+      else if (snap.phase === "restarting") statusLine = T("安装包校验未通过，正在重新下载…");
       else if (snap.phase === "verifying") statusLine = T("正在校验更新包…");
       else if (routeName) {
         const pct = snap.progress?.percent;
-        statusLine =
-          pct !== undefined && pct !== null
-            ? T("正在通过 {route} 下载 · {pct}%", { route: routeName, pct: Math.round(pct) })
-            : T("正在通过 {route} 下载…", { route: routeName });
+        const speed = formatUpdateSpeed(snap.progress?.bytesPerSecond);
+        // 向下取整：没下完之前不显示 100%
+        if (pct === undefined || pct === null) statusLine = T("正在通过 {route} 下载…", { route: routeName });
+        else if (speed) statusLine = T("正在通过 {route} 下载 · {pct}% · {speed}", { route: routeName, pct: Math.floor(pct), speed });
+        else statusLine = T("正在通过 {route} 下载 · {pct}%", { route: routeName, pct: Math.floor(pct) });
       } else statusLine = T("正在下载更新…");
     } else if (st === "downloaded") {
       if (!snap.canInstall) {
@@ -2773,7 +2777,10 @@ function UpdateSection() {
         statusLine = T("更新包已就绪（v{version}），请确认重启并安装。", { version: snap.info?.version ?? "?" });
       }
     } else if (st === "error") {
-      statusLine = updateReasonText(snap.reason ?? snap.error, T);
+      const reason = snap.reason ?? snap.error;
+      statusLine = snap.info && snap.canInstall && updateReasonMessage(reason) === updateReasonMessage("network")
+        ? T("下载没有完成，已下载的部分会保留。可以重试，或使用下方的手动下载。")
+        : updateReasonText(reason, T);
     } else if (!autoOn) {
       statusLine = T("更新联网已关闭。");
     }
@@ -2781,6 +2788,9 @@ function UpdateSection() {
 
   // 非检查/下载阶段：单站失败或另一来源尚未同步只作静默说明，不产生红条
   const siteNote = isGithub && !busy && st !== "error" ? sourceProgressText(snap, T) : "";
+  const percent = downloading ? snap.progress?.percent : undefined;
+  // D469：下载失败后候选仍在，直接重试并从已下载处继续；检查失败时没有版本信息，只能重新检查
+  const canRetry = st === "error" && Boolean(snap.info) && snap.canInstall;
 
   return (
     <SettingsSection id="sec-updates" title={T("软件更新")}>
@@ -2830,6 +2840,18 @@ function UpdateSection() {
                   {siteNote}
                 </span>
               )}
+              {percent !== undefined && percent !== null && (
+                <span
+                  className="update-progress"
+                  role="progressbar"
+                  aria-label={T("下载更新")}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.floor(percent)}
+                >
+                  <b style={{ transform: `scaleX(${percent / 100})` }} />
+                </span>
+              )}
             </span></div>
 <div className="settings-cell-controls">
             {st === "available" && snap.canInstall ? (
@@ -2863,6 +2885,17 @@ function UpdateSection() {
               >
                 {T("打开发布页下载")}
               </button>
+            ) : canRetry ? (
+              <button
+                className="btn btn-secondary btn-sm"
+                data-action="retry-update"
+                disabled={!autoOn}
+                onClick={() => {
+                  void updateAPI().download();
+                }}
+              >
+                {T("重试下载")}
+              </button>
             ) : st === "error" ? (
               <button
                 className="btn btn-outline btn-sm"
@@ -2888,7 +2921,43 @@ function UpdateSection() {
         </>
       )}
 </SettingsGroup>
+{snap.source !== "store" && <ManualDownloadGroup />}
 </SettingsSection>
+  );
+}
+
+// v49.296 / D469：自动更新不成功时的出路。地址是公开仓库主页，target=_blank 由主进程交系统浏览器（D293 同款）。
+const CNB_REPO_URL = "https://cnb.cool/nutation-releases/Nutation";
+
+function ManualDownloadGroup() {
+  const T = useT();
+  const repos = [
+    { id: "cnb", name: "CNB", tag: T("国内推荐"), url: CNB_REPO_URL, icon: <IconCloud size={20} /> },
+    { id: "github", name: "GitHub", tag: T("海外推荐"), url: REPO_URL, icon: <IconGithub size={20} /> }
+  ];
+  return (
+    <SettingsGroup title={T("手动下载")}>
+      <p className="form-hint">
+        {T("自动更新不成功时，可在浏览器打开任一仓库，从「Releases」下载最新安装包，直接覆盖安装。两处内容相同，学习数据不受影响。")}
+      </p>
+      <ul className="update-repos">
+        {repos.map((repo) => (
+          <li key={repo.id}>
+            <a className="update-repo" data-update-repo={repo.id} href={repo.url} target="_blank" rel="noreferrer">
+              <span className="update-repo-icon" aria-hidden="true">{repo.icon}</span>
+              <span className="update-repo-text">
+                <span className="update-repo-name">
+                  {repo.name}
+                  <span className="update-repo-tag">{repo.tag}</span>
+                </span>
+                <span className="update-repo-url">{repo.url.replace(/^https?:\/\//, "")}</span>
+              </span>
+              <span className="update-repo-go" aria-hidden="true"><IconArrowUpRight size={16} /></span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </SettingsGroup>
   );
 }
 

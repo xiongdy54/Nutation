@@ -440,7 +440,17 @@ export const en: Record<string, string | { one: string; other: string }> = {
   "发现新版本 v{version}，请前往发布页手动下载。": "New version v{version} is available — download it manually from the release page.",
   "另一来源的更高版本尚未就绪。": "A newer version on the other source isn't ready yet.",
   "正在选择下载线路…": "Choosing a download route…",
-  "已切换到 {route}，正在重新下载": "Switched to {route}; restarting the download",
+  "已切换到 {route}，正在继续下载": "Switched to {route}; continuing the download",
+  "安装包校验未通过，正在重新下载…": "The package failed verification; downloading it again…",
+  "正在通过 {route} 下载 · {pct}% · {speed}": "Downloading via {route} · {pct}% · {speed}",
+  "下载没有完成，已下载的部分会保留。可以重试，或使用下方的手动下载。":
+    "The download didn't finish. What you have so far is kept — retry, or use Manual download below.",
+  "重试下载": "Retry download",
+  "手动下载": "Manual download",
+  "国内推荐": "Best in mainland China",
+  "海外推荐": "Best elsewhere",
+  "自动更新不成功时，可在浏览器打开任一仓库，从「Releases」下载最新安装包，直接覆盖安装。两处内容相同，学习数据不受影响。":
+    "If automatic updates don't work, open either repository in your browser, download the latest installer from Releases, and install it over the current version. Both have the same files, and your study data is kept.",
   "正在校验更新包…": "Verifying the update package…",
   "正在通过 {route} 下载 · {pct}%": "Downloading via {route} · {pct}%",
   "正在通过 {route} 下载…": "Downloading via {route}…",

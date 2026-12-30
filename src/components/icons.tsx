@@ -206,6 +206,21 @@ export const IconGithub = (p: IconProps) => (
   </Svg>
 );
 
+/** 云端仓库（v49.296 / D469：更新页 CNB 入口；Lucide cloud 路径） */
+export const IconCloud = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+  </Svg>
+);
+
+/** 在浏览器中打开（v49.296 / D469；Lucide arrow-up-right 路径） */
+export const IconArrowUpRight = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M7 7h10v10" />
+    <path d="M7 17 17 7" />
+  </Svg>
+);
+
 /** 警告（三角 + 感叹号） */
 export const IconAlert = (p: IconProps) => (
   <Svg {...p}>

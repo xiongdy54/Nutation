@@ -4,18 +4,14 @@ const semver = require("semver");
 const { CancellationToken } = require("builder-util-runtime");
 const {
   CHECK_DEADLINE_MS,
-  CNB_MIN_VERSION,
-  PROBE_DEADLINE_MS,
   SOURCE_KEYS,
-  STALL_DEADLINE_MS,
-  assetUrl,
   manifestUrl,
   normalizeTarget,
   releasePageUrl
 } = require("./config");
 const { mergeManifests, parseManifest } = require("./manifest");
 const { UpdateManifestError } = require("./manifest");
-const { UpdateNetworkError, isRetryableCode } = require("./network");
+const { UpdateNetworkError } = require("./network");
 
 function emptySources() {
   return { github: "pending", cnb: "pending" };
@@ -54,6 +50,7 @@ function safeLog(log, level, fields) {
 }
 
 function classifyDownloadError(error) {
+  if (error instanceof UpdateNetworkError) return error.code;
   const code = String((error && (error.code || error.name)) || "");
   const message = String((error && error.message) || error || "");
   const status = Number(error && (error.statusCode || error.status));
@@ -62,17 +59,13 @@ function classifyDownloadError(error) {
   if (/INVALID_SIGNATURE/i.test(code + message)) return "invalid-signature";
   if (/checksum|sha512|sha-512/i.test(code + message)) return "checksum";
   if (/Cancellation|cancel/i.test(code)) return "cancelled";
-  if (status === 404 || /404/.test(code + message)) return "http-404";
-  if (status === 429 || /429/.test(code + message)) return "http-429";
+  if (status === 404 || /status 404|HTTP_ERROR_404/.test(code + message)) return "http-404";
+  if (status === 429 || /status 429|HTTP_ERROR_429/.test(code + message)) return "http-429";
   if ((status >= 500 && status <= 599) || /ERR_FAILED|ENOTFOUND|ECONN|ETIMEDOUT|ERR_CONNECTION|ERR_NAME_NOT_RESOLVED|net::ERR/i.test(code + message)) {
     return "network";
   }
   if (/ERR_UPDATER_WEB_INSTALLER_DISABLED/i.test(code + message)) return "web-installer";
   return code && code !== "Error" ? code : "download-failed";
-}
-
-function probeRetryableCode(code) {
-  return ["timeout", "network", "stalled", "cancelled", "http-429", "http-5xx"].includes(code);
 }
 
 class UpdateController {
@@ -86,34 +79,13 @@ class UpdateController {
     this.installCapable = Boolean(options.installCapable);
     this.emit = options.emit || (() => {});
     this.log = options.log || (() => {});
+    this.logTransfer = (level, fields) => safeLog(this.log, level, fields);
     this.now = options.now || Date.now;
     this.setTimeout = options.setTimeout || setTimeout;
     this.clearTimeout = options.clearTimeout || clearTimeout;
-    this.setInterval = options.setInterval || setInterval;
-    this.clearInterval = options.clearInterval || clearInterval;
-    this.stallDeadlineMs = options.stallDeadlineMs || STALL_DEADLINE_MS;
     this.checkDeadlineMs = options.checkDeadlineMs || CHECK_DEADLINE_MS;
-    this.probeDeadlineMs = options.probeDeadlineMs || PROBE_DEADLINE_MS;
-    this.measureDownloadActivity = options.measureDownloadActivity || (() => {
-      try {
-        const helper = this.autoUpdater.downloadedUpdateHelper;
-        const dir = helper && helper.cacheDirForPendingUpdate;
-        if (!dir) return 0;
-        const fs = require("fs");
-        const path = require("path");
-        let total = 0;
-        for (const name of fs.readdirSync(dir)) {
-          try {
-            total += fs.statSync(path.join(dir, name)).size;
-          } catch {
-            /* 文件正在轮换 */
-          }
-        }
-        return total;
-      } catch {
-        return 0;
-      }
-    });
+    this.downloader = options.downloader || null;
+    this.cache = options.cache || null;
     this.providerState = { candidate: null, route: null };
     this.enabled = options.enabled !== false;
     this.epoch = 0;
@@ -236,7 +208,6 @@ class UpdateController {
       this.controllers.clear();
       const attempt = this.currentAttempt;
       if (attempt) {
-        attempt.failureCode = "network-disabled";
         try {
           attempt.token.cancel();
         } catch {
@@ -438,7 +409,9 @@ class UpdateController {
 
   download() {
     if (!this.enabled || this.releaseSource !== "github" || !this.target || !this.candidate) return Promise.resolve(this.snapshot());
-    if (this.state.state !== "available") return Promise.resolve(this.snapshot());
+    // 下载或安装失败后候选仍在（info 保留），可直接重试并从已下载处继续；检查失败时 info 为空
+    const retry = this.state.state === "error" && Boolean(this.state.info);
+    if (this.state.state !== "available" && !retry) return Promise.resolve(this.snapshot());
     if (this.downloadPromise) return this.downloadPromise;
     const epoch = this.epoch;
     let promise;
@@ -451,127 +424,113 @@ class UpdateController {
 
   async performDownload(epoch) {
     const candidate = this.candidate;
-    const eligible = candidate.eligibleSources.slice();
-    if (this.guard) this.guard.setSources(eligible);
+    const file = candidate.info.files[0];
+    const stale = () => epoch !== this.epoch || !this.enabled;
+    const controller = new AbortController();
+    this.controllers.add(controller);
+    this.providerState.route = null;
     this.update({
       state: "downloading",
       progress: null,
       error: null,
       route: null,
-      phase: eligible.length > 1 ? "probing" : "transferring",
+      phase: "probing",
       reason: null,
       canInstall: this.canInstall()
     }, "downloading");
-    const outcomes = await this.resolveRoutes(candidate, eligible, epoch);
-    if (epoch !== this.epoch || !this.enabled) return this.snapshot();
-    const plan = this.buildRoutePlan(eligible, outcomes, candidate.timing);
-    if (!plan.length) {
-      this.update({
-        state: "error",
-        progress: null,
-        error: "no-route",
-        route: null,
-        phase: "ready",
-        reason: "no-route",
-        canInstall: this.canInstall()
-      }, "error");
-      return this.snapshot();
-    }
-    for (let index = 0; index < plan.length; index += 1) {
-      const choice = plan[index];
-      if (epoch !== this.epoch || !this.enabled) return this.snapshot();
-      const idle = await this.waitForLibraryIdle(epoch);
-      if (epoch !== this.epoch || !this.enabled) return this.snapshot();
-      if (!idle) {
-        this.providerState.route = null;
-        this.update({
-          state: "error",
-          progress: null,
-          error: "download-busy",
-          route: null,
-          phase: "ready",
-          reason: "download-busy",
-          canInstall: this.canInstall()
-        }, "error");
-        return this.snapshot();
-      }
-      if (index > 0) {
-        this.providerState.route = choice.route;
-        if (this.guard) this.guard.setSources([choice.route]);
-        this.update({
-          state: "downloading",
-          progress: null,
-          route: choice.route,
-          phase: "switching",
-          reason: "switching-route",
-          canInstall: this.canInstall()
-        }, "downloading");
-      }
-      this.providerState.route = choice.route;
-      if (this.guard) this.guard.setSources([choice.route]);
-      this.autoUpdater.disableDifferentialDownload = this.shouldDisableDifferential(choice, index);
-      const attempt = this.beginAttempt(choice.route);
-      let success = false;
-      let failureCode = null;
-      try {
-        await this.autoUpdater.downloadUpdate(attempt.token);
-        if (!attempt.downloadedEvent || attempt.eventMismatch) {
-          failureCode = attempt.eventMismatch ? "download-event-mismatch" : "download-event-missing";
-        } else {
-          success = true;
-        }
-      } catch (error) {
-        failureCode = attempt.failureCode || classifyDownloadError(error);
-      } finally {
-        this.endAttempt(attempt);
-      }
-      if (epoch !== this.epoch || !this.enabled) return this.snapshot();
-      if (success) {
-        this.update({
-          state: "downloaded",
-          progress: null,
-          error: null,
-          route: choice.route,
-          phase: "ready",
-          reason: "ready",
-          canInstall: this.canInstall()
-        }, "downloaded");
-        safeLog(this.log, "INFO", {
-          stage: "download",
-          source: this.releaseSource,
-          route: choice.route,
-          version: candidate.info.version,
-          code: "ok"
+    try {
+      if (!(await this.waitForLibraryIdle(epoch))) throw new UpdateNetworkError("download-busy");
+      if (stale()) return this.snapshot();
+      // D469：版本与 SHA-512 已由清单锁定，两站都可提供同名文件
+      if (this.guard) this.guard.setSources(SOURCE_KEYS);
+      let route = candidate.eligibleSources[0];
+      if (!(await this.cache.hasReady(file, controller.signal))) {
+        const { cacheDir, oldFile } = await this.cache.locate();
+        const result = await this.downloader.run({
+          candidate,
+          currentVersion: this.state.currentVersion,
+          cacheDir,
+          oldFile,
+          signal: controller.signal,
+          onState: (next) => {
+            if (!stale()) this.applyTransferState(next);
+          }
         });
-        return this.snapshot();
+        if (stale()) return this.snapshot();
+        route = result.route || route;
+        await this.cache.adopt(result.file, file);
       }
-      const retryable = failureCode === "stalled" || failureCode === "download-event-missing" || isRetryableCode(failureCode) ||
-        ["network", "http-404", "http-429", "http-5xx", "bad-range", "bad-length", "bad-content-type"].includes(failureCode);
-      safeLog(this.log, "WARN", {
-        stage: index > 0 ? "download-fallback" : "download",
+      if (stale()) return this.snapshot();
+      await this.handOff(route);
+      if (stale()) return this.snapshot();
+      this.update({
+        state: "downloaded",
+        progress: null,
+        error: null,
+        route,
+        phase: "ready",
+        reason: "ready",
+        canInstall: this.canInstall()
+      }, "downloaded");
+      safeLog(this.log, "INFO", {
+        stage: "download",
         source: this.releaseSource,
-        route: choice.route,
+        route,
         version: candidate.info.version,
-        code: failureCode
+        code: "ok"
       });
-      if (retryable && index + 1 < plan.length) {
-        this.providerState.route = null;
-        if (this.guard && this.guard.closeConnections) await this.guard.closeConnections();
-        continue;
-      }
+    } catch (error) {
+      if (stale()) return this.snapshot();
+      const code = classifyDownloadError(error);
+      safeLog(this.log, "WARN", {
+        stage: "download",
+        source: this.releaseSource,
+        route: this.state.route,
+        version: candidate.info.version,
+        code
+      });
       this.providerState.route = null;
       this.update({
         state: "error",
         progress: null,
-        error: failureCode,
+        error: code,
         route: null,
         phase: "ready",
-        reason: failureCode,
+        reason: code,
         canInstall: this.canInstall()
       }, "error");
-      return this.snapshot();
+    } finally {
+      this.controllers.delete(controller);
     }
     return this.snapshot();
+  }
+
+  applyTransferState(next) {
+    const progress = next.total > 0
+      ? pickProgress({
+        percent: (next.transferred / next.total) * 100,
+        transferred: next.transferred,
+        total: next.total,
+        bytesPerSecond: next.bytesPerSecond
+      })
+      : null;
+    this.update({ state: "downloading", phase: next.phase, route: next.route || null, progress }, "downloading");
+  }
+
+  /** 安装包已在库的缓存目录：让库核对并登记，全程不放行任何联网请求。 */
+  async handOff(route) {
+    if (this.guard) this.guard.setSources([]);
+    this.providerState.route = route;
+    this.cache.forgetPrevious();
+    this.autoUpdater.disableDifferentialDownload = true;
+    const attempt = this.beginAttempt();
+    try {
+      await this.autoUpdater.downloadUpdate(attempt.token);
+    } finally {
+      this.endAttempt(attempt);
+    }
+    if (attempt.eventMismatch) throw new UpdateNetworkError("download-event-mismatch");
+    if (!attempt.downloadedEvent) throw new UpdateNetworkError("download-event-missing");
   }
 
   async waitForLibraryIdle(epoch) {
@@ -609,25 +568,14 @@ class UpdateController {
     });
   }
 
-  shouldDisableDifferential(choice, attemptIndex) {
-    if (attemptIndex > 0 || choice.supportsRange === false) return true;
-    if (choice.route === "cnb" && semver.lt(this.state.currentVersion, CNB_MIN_VERSION)) return true;
-    return false;
-  }
-
-  beginAttempt(route) {
+  beginAttempt() {
     const attempt = {
       seq: this.attemptSeq + 1,
       epoch: this.epoch,
-      route,
       token: new CancellationToken(),
       downloadedEvent: false,
       eventMismatch: false,
-      failureCode: null,
-      done: false,
-      lastActivityAt: this.now(),
-      measuredBytes: 0,
-      lastPercent: 0
+      done: false
     };
     this.attemptSeq = attempt.seq;
     this.tagAttemptInfo(attempt);
@@ -640,60 +588,8 @@ class UpdateController {
       }
       attempt.downloadedEvent = true;
     };
-    attempt.onCancelled = (info) => {
-      if (!this.isActiveAttempt(attempt)) return;
-      if (!info || info.__attempt !== attempt.seq) return;
-      attempt.cancelledEvent = true;
-    };
     this.autoUpdater.on("update-downloaded", attempt.onDownloaded);
-    this.autoUpdater.on("update-cancelled", attempt.onCancelled);
     this.currentAttempt = attempt;
-    this.currentToken = attempt.token;
-    this.update({
-      state: "downloading",
-      progress: { percent: 0, transferred: 0, total: this.candidate.info.files[0].size, bytesPerSecond: 0 },
-      route,
-      phase: "transferring",
-      reason: null,
-      error: null,
-      canInstall: this.canInstall()
-    }, "downloading");
-    attempt.monitor = this.setInterval(() => {
-      if (attempt.done || this.currentAttempt !== attempt || !this.enabled) return;
-      const networkActive =
-        !this.guard || typeof this.guard.hasActiveRequests !== "function" || this.guard.hasActiveRequests();
-      if (!networkActive) {
-        attempt.lastActivityAt = this.now();
-        return;
-      }
-      let measured = 0;
-      try {
-        measured = Number(this.measureDownloadActivity()) || 0;
-      } catch {
-        measured = 0;
-      }
-      if (measured > attempt.measuredBytes) {
-        attempt.measuredBytes = measured;
-        attempt.lastActivityAt = this.now();
-        const total = Number(this.candidate && this.candidate.info.files[0].size) || 0;
-        if (total > 0) {
-          const percent = Math.min(99, Math.round((measured / total) * 1000) / 10);
-          if (percent !== attempt.lastPercent) {
-            attempt.lastPercent = percent;
-            this.update({ progress: pickProgress({ percent, transferred: measured, total, bytesPerSecond: 0 }) }, "downloading");
-          }
-        }
-      }
-      if (this.now() - attempt.lastActivityAt >= this.stallDeadlineMs) {
-        attempt.failureCode = "stalled";
-        try {
-          attempt.token.cancel();
-        } catch {
-          /* 已取消 */
-        }
-        if (this.guard && this.guard.closeConnections) void this.guard.closeConnections();
-      }
-    }, Math.min(1000, Math.max(10, Math.floor(this.stallDeadlineMs / 3))));
     return attempt;
   }
 
@@ -714,8 +610,7 @@ class UpdateController {
       !attempt.done &&
       attempt === this.currentAttempt &&
       attempt.epoch === this.epoch &&
-      this.enabled &&
-      attempt.token === this.currentToken
+      this.enabled
     );
   }
 
@@ -723,92 +618,8 @@ class UpdateController {
     attempt.done = true;
     if (this.autoUpdater && typeof this.autoUpdater.removeListener === "function") {
       this.autoUpdater.removeListener("update-downloaded", attempt.onDownloaded);
-      this.autoUpdater.removeListener("update-cancelled", attempt.onCancelled);
     }
-    if (attempt.monitor) this.clearInterval(attempt.monitor);
     if (this.currentAttempt === attempt) this.currentAttempt = null;
-  }
-
-  async resolveRoutes(candidate, eligible, epoch) {
-    if (eligible.length === 1) return {};
-    const results = {};
-    let firstRange = null;
-    let remaining = eligible.length;
-    const controllers = {};
-    await new Promise((resolve) => {
-      const finish = () => {
-        remaining -= 1;
-        if (remaining === 0) resolve();
-      };
-      for (const route of eligible) {
-        const controller = new AbortController();
-        controllers[route] = controller;
-        this.controllers.add(controller);
-        const url = assetUrl(route, candidate.info.version, candidate.info.files[0].url);
-        this.network.probeAsset(route, url, candidate.info.files[0].size, {
-          timeoutMs: this.probeDeadlineMs,
-          signal: controller.signal
-        }).then((result) => {
-          results[route] = { ok: true, ...result };
-          if (result.kind === "range" && !firstRange) {
-            firstRange = route;
-            for (const other of eligible) {
-              if (other !== route) controllers[other].abort();
-            }
-          }
-        }).catch((error) => {
-          const code = error && error.code ? error.code : "probe-failed";
-          results[route] = { ok: false, code, retryable: probeRetryableCode(code) };
-        }).finally(() => {
-          this.controllers.delete(controller);
-          finish();
-        });
-      }
-    });
-    if (firstRange) results.__firstRange = firstRange;
-    if (epoch !== this.epoch) return results;
-    return results;
-  }
-
-  buildRoutePlan(eligible, outcomes, timing) {
-    const usable = eligible.length === 1
-      ? eligible.slice()
-      : eligible.filter((route) => {
-        const outcome = outcomes[route];
-        return Boolean(outcome && (outcome.ok || outcome.retryable));
-      });
-    if (usable.length === 0) return [];
-    let primary = null;
-    if (outcomes.__firstRange && usable.includes(outcomes.__firstRange)) primary = outcomes.__firstRange;
-    if (!primary) {
-      const ranges = usable.filter((route) => outcomes[route] && outcomes[route].ok && outcomes[route].kind === "range")
-        .sort((a, b) => outcomes[a].elapsed - outcomes[b].elapsed);
-      if (ranges.length) primary = ranges[0];
-    }
-    if (!primary) {
-      const fulls = usable.filter((route) => outcomes[route] && outcomes[route].ok && outcomes[route].kind === "full")
-        .sort((a, b) => outcomes[a].elapsed - outcomes[b].elapsed);
-      if (fulls.length) primary = fulls[0];
-    }
-    if (!primary) {
-      const timed = usable.slice().sort((a, b) => (Number(timing[a]) || 0) - (Number(timing[b]) || 0));
-      primary = timed[0];
-    }
-    if (!primary) return [];
-    const primaryOutcome = outcomes[primary];
-    const plan = [{
-      route: primary,
-      supportsRange: primaryOutcome ? (primaryOutcome.ok ? Boolean(primaryOutcome.supportsRange) : false) : undefined
-    }];
-    const backup = usable.find((route) => route !== primary);
-    if (backup) {
-      const backupOutcome = outcomes[backup];
-      plan.push({
-        route: backup,
-        supportsRange: backupOutcome && backupOutcome.ok ? Boolean(backupOutcome.supportsRange) : false
-      });
-    }
-    return plan;
   }
 
   install() {

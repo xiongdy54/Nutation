@@ -1,11 +1,6 @@
 "use strict";
 
-const {
-  ASSET_RANGE_HEADER,
-  MAX_MANIFEST_BYTES,
-  PROBE_BYTES,
-  validateUpdateUrl
-} = require("./config");
+const { MAX_MANIFEST_BYTES, validateUpdateUrl } = require("./config");
 const { decodeUtf8 } = require("./manifest");
 
 class UpdateNetworkError extends Error {
@@ -224,59 +219,59 @@ class UpdateNetwork {
     );
   }
 
-  async probeAsset(source, url, expectedSize, options) {
+  /** 小文件整体读入（旧版本清单、blockmap）；上限与超时由调用方给出。 */
+  async fetchBuffer(source, url, options) {
     return this.follow(
       source,
       url,
-      {
-        timeoutMs: options.timeoutMs,
-        signal: options.signal,
-        headers: { accept: "*/*", range: ASSET_RANGE_HEADER }
-      },
+      { timeoutMs: options.timeoutMs, signal: options.signal, headers: { accept: "*/*" } },
       async (response, deadline) => {
-        if (response.status === 200) {
-          const total = Number(header(response, "content-length"));
-          if (!Number.isFinite(total) || total !== expectedSize) {
-            await cancelBody(response);
-            throw new UpdateNetworkError("bad-length");
-          }
-          if (!plausibleAssetType(response)) {
-            await cancelBody(response);
-            throw new UpdateNetworkError("bad-content-type");
-          }
+        if (response.status !== 200) {
           await cancelBody(response);
-          return { kind: "full", elapsed: deadline.elapsed(), supportsRange: false };
+          throw new UpdateNetworkError(statusCodeFor(null, response.status), response.status);
         }
-        if (response.status !== 206) {
-          await cancelBody(response);
-          throw new UpdateNetworkError(statusCodeFor("http-status", response.status), response.status);
-        }
-        const range = String(header(response, "content-range") || "");
-        const expectedRange = `bytes 0-${PROBE_BYTES - 1}/${expectedSize}`;
-        if (range !== expectedRange) {
-          await cancelBody(response);
-          throw new UpdateNetworkError("bad-range");
-        }
-        if (!plausibleAssetType(response)) {
-          await cancelBody(response);
-          throw new UpdateNetworkError("bad-content-type");
-        }
-        const declared = header(response, "content-length");
-        if (declared !== null && Number(declared) !== PROBE_BYTES) {
-          await cancelBody(response);
-          throw new UpdateNetworkError("bad-length");
-        }
-        const bytes = await readLimited(response, PROBE_BYTES, deadline);
-        if (bytes.length !== PROBE_BYTES) throw new UpdateNetworkError("bad-range");
-        if (looksLikeHtml(bytes)) throw new UpdateNetworkError("bad-content-type");
-        return { kind: "range", elapsed: deadline.elapsed(), supportsRange: true };
+        return readLimited(response, options.maxBytes, deadline);
       }
     );
+  }
+
+  /**
+   * D469：打开安装包的 [start, end) 区间并返回流读取器。超时与停滞由调用方经 signal 控制。
+   * 服务器忽略 Range 而返回 200 时，只有从 0 开始才可用（调用方读够 end 即停）。
+   */
+  async openRange(source, url, options) {
+    const { start, end, total, signal } = options;
+    if (!validateUpdateUrl(String(url), [source])) throw new UpdateNetworkError("redirect-blocked");
+    const response = await this.fetchImpl(String(url), {
+      method: "GET",
+      redirect: "follow",
+      credentials: "omit",
+      cache: "no-store",
+      headers: { accept: "*/*", range: `bytes=${start}-${end - 1}` },
+      signal
+    });
+    let code = null;
+    if (response.status === 206) {
+      if (String(header(response, "content-range") || "") !== `bytes ${start}-${end - 1}/${total}`) code = "bad-range";
+    } else if (response.status === 200) {
+      if (start !== 0) code = "bad-range";
+      else if (Number(header(response, "content-length")) !== total) code = "bad-length";
+    } else {
+      code = statusCodeFor(null, response.status);
+    }
+    if (!code && !plausibleAssetType(response)) code = "bad-content-type";
+    if (!code && !(response.body && typeof response.body.getReader === "function")) code = "invalid-response";
+    if (code) {
+      await cancelBody(response);
+      throw new UpdateNetworkError(code, response.status);
+    }
+    return response.body.getReader();
   }
 }
 
 module.exports = {
   UpdateNetwork,
   UpdateNetworkError,
-  isRetryableCode
+  isRetryableCode,
+  looksLikeHtml
 };

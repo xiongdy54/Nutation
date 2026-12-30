@@ -91,7 +91,14 @@ const MD_COMPONENTS: Components = {
     if (isValidElement(only) && (isMermaidLang(onlyCls) || isNuiLang(onlyCls))) {
       return <>{only as ReactNode}</>;
     }
-    return <pre>{children}</pre>;
+    return <pre className="md-pre">{children}</pre>;
+  },
+  /** v49.295 / D468：图片、表格、代码块带统一类名，宽度上限由 theme.css 的 .md-* 一处给出 */
+  img({ node: _node, ...props }) {
+    return <img {...props} className="md-img" />;
+  },
+  table({ node: _node, ...props }) {
+    return <table {...props} className="md-table" />;
   }
 };
 

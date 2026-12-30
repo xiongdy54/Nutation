@@ -2400,6 +2400,7 @@ html[data-wb-open="1"][data-wb-place="right"] .topbar { --tb-split: var(--wb-w);
 }
 body.theme-dark .settings-notice { background: color-mix(in srgb, var(--success) 18%, transparent); }
 body.theme-dark .settings-notice[data-level="warn"] { background: color-mix(in srgb, var(--warning) 22%, transparent); }
+body.theme-dark .settings-notice[data-level="error"] { background: color-mix(in srgb, var(--error) 22%, transparent); }
 
 /* D206 入场动效与「处理」高亮引导（全部收在 no-preference 闸内） */
 @media (prefers-reduced-motion: no-preference) {
@@ -4946,6 +4947,7 @@ body.motion-off .review-progress > b { transition: none; }
 .review-wrap {
   flex: 1;
   min-height: 0;
+  overflow-x: hidden; /* D468：只写 overflow-y 时横向会被算成 auto，超宽内容能把头带与底栏一起带偏 */
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -10479,6 +10481,23 @@ body.motion-off .extract-face-toolbar-btn { transition: none; }
 .extract-face-annot-text blockquote { margin: 0 0 var(--sp-1); }
 
 /* ==========================================================================
+   v49.295 / D468：正文内容不得超出所在容器（ReadMarkdown 全部显示面通用）。
+   :where() 零优先级——只作默认值，各页面自己的规则照常覆盖。
+   图片等比缩小；表格 / 代码 / 独立公式在自身范围内横向滚动；长网址与长单词换行。 */
+:where(.md-img) { max-width: 100%; height: auto; }
+:where(.md-table, .markdown-editor .ProseMirror table) {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-wrap: break-word; /* 覆盖外层的 anywhere：否则列会被压成单字宽，而不是滚动 */
+}
+:where(.md-pre) { max-width: 100%; overflow-x: auto; }
+:where(.katex-display) { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+:where(.review-face, .review-mnemonic, .extract-face-body, .reader-markdown, .judge-front, .judge-explanation) { overflow-wrap: anywhere; }
+/* 复习卡面：竖长图限高，一屏可看全 */
+.review-face .md-img { max-height: 60vh; object-fit: contain; object-position: left center; }
+
+/* ==========================================================================
    D223：Mermaid 图表块（读态，全 markdown 显示面通用——摘录卡/复习卡面/卡片浏览器/AI 面板/
    日记/粘贴书/批注/EditableField）。SVG 由 pele 按 --pele-* 令牌取色（见 body 令牌区）；
    容器只管排版：块级间距 + 超宽横向滚动（图按内容自然尺寸，不拉伸变形）。 */
@@ -12711,6 +12730,41 @@ body.theme-dark .settings-panel { --set-field-bg: color-mix(in srgb, var(--ink) 
 .settings-panel .settings-card :is(.ai-test-fail, .ai-test-err, .kgv-err, .plugin-item-reason) { color: var(--error); }
 .settings-panel .settings-card .settings-meta-warn { color: var(--warning); }
 .settings-panel .settings-card a { color: var(--accent); text-underline-offset: 3px; }
+
+/* 软件更新（v49.296 / D469）：下载进度轨与仓库入口。整行即链接，单一 Tab 停靠点；
+   行向卡片内边距外扩，悬停底色铺满、文字仍与其它行左缘对齐。 */
+.settings-panel .update-progress {
+  flex-basis: 100%;
+  height: calc(var(--sp-1) / 2);
+  margin-top: var(--sp-1);
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+.settings-panel .update-progress > b { display: block; width: 100%; height: 100%; background: var(--accent); transform-origin: left center; }
+@media (prefers-reduced-motion: no-preference) {
+  .settings-panel .update-progress > b { transition: transform var(--dur-chart) var(--ease); }
+}
+body.motion-off .settings-panel .update-progress > b { transition: none; }
+.settings-panel .update-repos { margin: 0 calc(var(--sp-3) * -1); padding: 0; list-style: none; }
+.settings-panel .settings-card .update-repo {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-3);
+  border-radius: var(--radius);
+  color: var(--text-primary);
+  text-decoration: none;
+  transition: background-color var(--dur-hover) var(--ease-out-soft);
+}
+.settings-panel .update-repo:hover { background: var(--accent-soft); }
+.settings-panel .update-repo-icon,
+.settings-panel .update-repo-go { display: inline-flex; color: var(--text-secondary); transition: color var(--dur-hover) var(--ease-out-soft); }
+.settings-panel .update-repo:hover :is(.update-repo-icon, .update-repo-go) { color: var(--accent); }
+.settings-panel .update-repo-text { display: grid; gap: calc(var(--sp-1) / 2); min-width: 0; }
+.settings-panel .update-repo-name { display: flex; align-items: baseline; gap: var(--sp-2); font-size: var(--fs-body); font-weight: 500; line-height: 1.5; }
+.settings-panel .update-repo-tag { font-size: var(--fs-meta); font-weight: 400; color: var(--accent); }
+.settings-panel .update-repo-url { font-size: var(--fs-meta); line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
 
 /* ---------- 控件族 ---------- */
 .settings-panel :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), select, .dd-btn, .kb-key) {
