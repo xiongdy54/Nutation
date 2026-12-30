@@ -1,4 +1,4 @@
-// v49.279 / D452：词条、搭配与辨析、原文注释、论证结构。按内容类型才用得到，按需加载，不进首屏。
+// v49.279 / D452：词条、搭配与辨析、原文注释、论证结构。按需加载，不进首屏。
 import { useEffect, useMemo, useState } from "react";
 import { useT } from "../../lib/i18n";
 import { dictReading } from "../../lib/genui/readings";
@@ -20,12 +20,12 @@ function LexemeView({ block }: { block: LexemeBlock }) {
   const reading = dict ?? block.reading;
   return (
     <div className="nui-lex">
-      <div className="nui-lex-head">
-        <span className="nui-lex-word">{head}</span>
-        {href && <AudioChip href={href} sourceLabel={head} />}
-        {reading && <span className="nui-lex-meta">{reading}</span>}
+      {(!block.bare || block.pos) && <div className="nui-lex-head">
+        {!block.bare && <span className="nui-lex-word">{head}</span>}
+        {!block.bare && href && <AudioChip href={href} sourceLabel={head} />}
+        {!block.bare && reading && <span className="nui-lex-meta">{reading}</span>}
         {block.pos && <span className="nui-lex-meta">{block.pos}</span>}
-      </div>
+      </div>}
       {block.form && <div className="nui-note">{T("文中写作 {word}", { word: block.word })}</div>}
       <ol className="nui-lex-senses">
         {block.senses.map((s, i) => (

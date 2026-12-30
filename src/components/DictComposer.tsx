@@ -13,7 +13,8 @@ import { sampleAiDrafts } from "../lib/vocabAi";
 import { ALL_LANGS, CARD_PRESETS, PRESET_SOURCES, kindsFor, ownKinds, presetsFor, toggleKind } from "../lib/vocabPresets";
 import DictBrowse from "./DictBrowse";
 import { groupTitle, localCards } from "./DictCards";
-import { FIELD_LABELS, entryToHit } from "./DictRecord";
+import { entryToHit } from "../lib/dictParts";
+import { FIELD_LABELS } from "./DictRecord";
 import Dropdown from "./Dropdown";
 import DraftFace from "./genui/DraftFace";
 

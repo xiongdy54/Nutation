@@ -207,7 +207,7 @@ body.skin-claude :is([data-ui="dialog"], [data-ui="menu"], .dd-menu, .menu, .sel
 /* D267 批注浮层书写井：只加结构规则（柔色底 + 输入圆角 + 内距）；
    外壳圆角 / 阴影 / 入场全部走 Token（--radius-popover / --shadow-float / --dur-enter）。
    过渡属动效规则，收在下方 motion-full 作用域。 */
-body.skin-claude .annot-editor .annot-ta {
+body.skin-claude .annot-editor .annot-ta .ProseMirror {
   min-height: 47px;
   padding: 4px 10px;
   border: 0;
@@ -215,12 +215,10 @@ body.skin-claude .annot-editor .annot-ta {
   background: var(--grey-1);
   box-shadow: inset 0 0 0 1px transparent;
 }
-body.skin-claude .annot-editor .annot-ta:focus,
-body.skin-claude .annot-editor .annot-ta:focus-visible,
-body.skin-claude .annot-editor:focus-within .annot-ta {
+body.skin-claude .annot-editor:focus-within .annot-ta .ProseMirror {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
 }
-body.skin-claude.motion-full .annot-editor .annot-ta {
+body.skin-claude.motion-full .annot-editor .annot-ta .ProseMirror {
   transition: box-shadow var(--dur-hover) var(--ease-out-soft), background var(--dur-hover) var(--ease-out-soft);
 }
 

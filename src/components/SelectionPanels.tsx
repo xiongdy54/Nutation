@@ -30,9 +30,12 @@ import OcclusionEditor from "./editor/OcclusionEditor";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { growTextarea } from "../lib/autoGrow";
 import { cardsApi, type CardDraft, type CardRecord } from "../lib/cards";
+import { addCard, chartCards, deckKey, faceCard, type DeckCard } from "../lib/genui/deck";
+import { parseUIBlock, UI_KIND_LABEL, type UIBlock } from "../lib/genui/spec";
+import type { DeckState } from "./genui/CardDeck";
 import DisambiguateModal from "./DisambiguateModal";
 import type { TagVocabEntry } from "../lib/tags";
-import type { DictionaryEntry, ReadingContext, VocabDraft } from "../lib/dict";
+import { isVocabSelection, type DictionaryEntry, type ReadingContext, type VocabDraft } from "../lib/dict";
 import { panelRunKey, type SelectionActions } from "../lib/useSelectionActions";
 import {
   WB_TOGGLE_EVENT,
@@ -42,7 +45,11 @@ import {
 } from "../lib/workbenchLayout";
 
 const DictPanel = lazy(() => import("./DictPanel").then((m) => ({ default: m.DictPanel })));
+const CardDeck = lazy(() => import("./genui/CardDeck"));
 const SelectionSpeech = lazy(() => import("./genui/SelectionSpeech"));
+
+/** 本次运行内保留的制卡浮窗内容数 */
+const DECKS_MAX = 40;
 
 /** 无选区/无面板时的自由材料输入：粘贴或输入一段文字 → AI 解释 / AI 制卡（自由模式与独立窗口的主入口）。
  *  v48.100（D144 #4）：文本受控上提到 SelectionPanels（§6）；
@@ -134,7 +141,7 @@ export default function SelectionPanels({
   const [cardsTab, setCardsTab] = useState<CardsTab>("manual");
   // D144 #3：解释板块「当前方式」（四值 §4.3；三解读方式的会话内记忆＝hook explainMode）与
   // composer 受控值（「引用」头部插入的数据面，#5 选单落点）
-  const [composerMode, setComposerMode] = useState<ExplainComposerMode>("auto");
+  const [composerMode, setComposerMode] = useState<ExplainComposerMode>("general");
   const [composerText, setComposerText] = useState("");
   const composerRef = useRef<ChatComposerHandle | null>(null);
   // 内容派生桥接（D144 §2.1）：AI 制卡内容到达（kind 变化或同 kind 重跑，与 hook 派生同口径）→
@@ -270,9 +277,6 @@ export default function SelectionPanels({
       onSearchBackground={() => sel.searchAndRetry(panel.text)}
       onFollowUpCards={(item, kpTitle, hint) => sel.runFollowUpCards(item, kpTitle, hint)}
       onExploration={(item, kpTitle, srcKey) => sel.runExploration(item, kpTitle, srcKey)}
-      explainMode={sel.explainMode}
-      onExplainModeChange={(m) => sel.changeExplainMode(m)}
-      onExplainTypeChange={(t) => sel.changeExplainType(t)}
       // v48.74（D118 §3④）：生成中「停止」→ ai:abort 取消当前请求
       onStop={() => sel.stopAIRun(panel.kind === "explain" ? "explain" : "cards")}
     />
@@ -542,10 +546,54 @@ export default function SelectionPanels({
     await openManualForm();
     manualFormRef.current?.appendToFront(markdown);
   };
+  // v49.293 / D466：制卡浮窗。换组件即换内容；同一组件再打开时恢复编辑与已接受标记（本次运行内）
+  const [decks, setDecks] = useState<Record<string, DeckState>>({});
+  const [deckAt, setDeckAt] = useState<string | null>(null);
+  const [deckOpen, setDeckOpen] = useState(false);
+  const patchDeck = (key: string, f: (d: DeckState) => DeckState) => setDecks((all) => (all[key] ? { ...all, [key]: f(all[key]) } : all));
+  const openDeck = (key: string, title: string, load: () => Promise<CardDraft[]>, block?: UIBlock, ready: DeckCard[] = []) => {
+    if (deckOpen && deckAt === key) { setDeckOpen(false); return; } // 再点一次同一图标即关闭
+    setDeckAt(key);
+    setDeckOpen(true);
+    const had = decks[key];
+    if (had && !had.error) {
+      // 上次打开时图片或读音还没查到：现在补上缺的卡，已有的不动
+      if (block?.frozen && Object.keys(block.frozen).length > Object.keys(had.block?.frozen ?? {}).length) {
+        void load().then((drafts) => patchDeck(key, (d) => ({ ...d, block, cards: drafts.map((x) => faceCard(x)).reduce((list, c) => addCard(list, c), d.cards) })), () => undefined);
+      }
+      return;
+    }
+    setDecks((all) => {
+      const kept = Object.entries(all).filter(([k]) => k !== key).slice(-(DECKS_MAX - 1));
+      return { ...Object.fromEntries(kept), [key]: { key, title, block, cards: ready, accepted: {}, loading: !ready.length } };
+    });
+    load().then(
+      (drafts) => patchDeck(key, (d) => ({ ...d, loading: false, cards: drafts.map((x) => faceCard(x)).reduce((list, c) => addCard(list, c), d.cards) })),
+      (e) => patchDeck(key, (d) => ({ ...d, loading: false, error: T("生成失败：{msg}", { msg: e instanceof Error ? e.message : String(e) }) }))
+    );
+  };
+  /** 本次解释里语句拆解给出的整句译文 */
+  const glossOf = (sentence: string): string | null => {
+    for (const m of (explainPanel?.answer ?? "").matchAll(/```nui[^\n]*\n([\s\S]*?)\n```/g)) {
+      const r = m[1].includes('"parse"') ? parseUIBlock(m[1]) : null;
+      if (r?.ok && r.block.type === "parse" && r.block.gloss && r.block.sentence.trim() === sentence) return r.block.gloss;
+    }
+    return null;
+  };
+  const blockTitle = (block: UIBlock) => [T(UI_KIND_LABEL[block.type]), block.title].filter(Boolean).join(" · ");
+  const presetDrafts = async (block: UIBlock, cloze?: { sentence: string; text: string }): Promise<CardDraft[]> => {
+    if (block.type === "parse") return sel.parseDrafts(block, block.items, true);
+    if (block.type === "speech") return sel.presetDrafts(block, { cloze, meaning: glossOf });
+    if (block.type === "person" || block.type === "entity" || block.type === "image") return sel.presetDrafts(block, { sourceText: explainPanel?.groundSource ?? explainPanel?.text });
+    if (block.type === "dict") return (await Promise.all(block.items.map((i) => sel.vocabDrafts(i.word, { language: i.lang })))).flat();
+    return [];
+  };
+  // 制卡台收起时浮窗一并关闭
+  useEffect(() => { if (!dockOpen) setDeckOpen(false); }, [dockOpen]);
+  const deck = deckAt ? decks[deckAt] : undefined;
   // D299：生成式 UI 组件动作（AI 解释/追问里的 ```nui 组件「就此制卡」「插入制卡面板」）
   const genuiActions: GenUIActions = {
     makeCards: (md) => void sel.runAICards(md, undefined, "auto"),
-    insertToCard: (md) => sel.startManualWith(md),
     saveSpeech: (src) => sel.saveSpeechClip(src),
     // v49.242 / D415：面板立即打开，音频合成完成后再追加（表单期间被关闭则丢弃）
     insertSpeechToCard: async (markdown) => {
@@ -560,25 +608,18 @@ export default function SelectionPanels({
       const attachmentPending = markdown.then((md) => (md ? { markdown: md, placement: "back" as const, kind: "audio" as const } : null));
       void sel.runAICards(text, undefined, "auto", { attachmentPending });
     },
-    // v49.241 / D414：朗读台「词典四卡」——成功生成候选后再收起解释面板并切到「AI 制卡」页签（失败保留以显示错误）
+    // v49.293 / D466：组件、词典与语句拆解的本地制卡都在浮窗里进行，制卡台不切页签
+    deckKey,
+    openCards: (block, cloze) => openDeck(deckKey(block) + (cloze ? `:${cloze.sentence}` : ""), blockTitle(block), () => presetDrafts(block, cloze), block, chartCards(block, sel.sourceTitle())),
     makeVocabCards: async (text, opts) => {
-      await sel.makeVocabCards(text, opts);
-      if (explainPanel) sel.archiveExplainToThread();
-      setCardsTab("aicards");
+      const word = text.normalize("NFKC").trim();
+      if (!isVocabSelection(word)) throw new Error(T("仅支持单个单词或短语（最多 3 个词、30 字以内）"));
+      openDeck(`word:${opts?.language ?? ""}:${word}|${opts?.contextText ?? ""}`, word, () => sel.vocabDrafts(word, opts));
     },
-    // v49.250 / D423：语句拆解——本地候选卡与词典四卡走同一候选列表
-    makeParseCards: async (block, items) => {
-      await sel.makeParseCards(block, items);
-      if (explainPanel) sel.archiveExplainToThread();
-      setCardsTab("aicards");
-    },
+    makeParseCards: async (block, items) => openDeck(`${deckKey(block)}:${items.map((i) => i.form ?? i.text).join("|")}`, items.map((i) => i.form ?? i.text).join("、"), () => sel.parseDrafts(block, items)),
     explainPart: (block, item) => sel.explainPart(block, item),
     explainPick: (req, onStop) => sel.explainPick(req, onStop),
-    makeContrastCards: async (block, item, detail) => {
-      await sel.makeContrastCards(block, item, detail);
-      if (explainPanel) sel.archiveExplainToThread();
-      setCardsTab("aicards");
-    },
+    makeContrastCards: async (block, item, detail) => openDeck(`${deckKey(block)}:contrast:${item.form ?? item.text}`, item.form ?? item.text, () => sel.contrastDrafts(block, item, detail)),
     askAbout: (text) => composerRef.current?.insertQuote(text),
     insertImageToCard: async (block, resolved) => appendToManualFront(await sel.genuiImageMarkdown(block, resolved)),
     occludeImage: (block, resolved, viewer) => sel.startGenuiOcclusion(block, resolved, viewer),
@@ -715,7 +756,7 @@ export default function SelectionPanels({
               </>
             }
             explainModeBar={
-              /* D144 §4.3：四 ghost 钮（自动｜通用解读｜简明解读｜自由提问），语义矩阵在 selectExplainMode */
+              /* D144 §4.3：ghost 钮（通用解读｜简明解读｜自由提问），语义矩阵在 selectExplainMode */
               <ExplainModeBar
                 mode={composerMode}
                 hasText={!!composerText.trim()}
@@ -742,6 +783,13 @@ export default function SelectionPanels({
           text={trio.text}
           lead={<Suspense fallback={null}><SelectionSpeech range={trio.range} text={trio.text} source={explainPanel?.text} /></Suspense>}
           onAiCards={trioAICards} onCopy={trioCopy} onQuote={trioQuote} />
+      )}
+      {deck && (
+        <Suspense fallback={null}>
+          <CardDeck deck={deck} open={deckOpen} cover={placement === "window"} sourceTitle={sel.sourceTitle()} onChange={patchDeck}
+            onAccept={sel.acceptDeckDraft} onUndo={sel.undoDeckDraft} onAskAI={sel.pickDeckCards}
+            onClose={() => setDeckOpen(false)} onClosed={() => setDeckAt(null)} />
+        </Suspense>
       )}
       {disamb && (
         <DisambiguateModal card={disamb.card} presetOther={disamb.other} origin="manual" onClose={() => setDisamb(null)} />

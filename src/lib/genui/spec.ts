@@ -5,6 +5,8 @@
 // 纯函数模块：禁 window/IPC/React 依赖（node 单测直跑）。
 // v49.237 / D409：speech 的 Markdown 等价物保留内联音频令牌（[🔊 word](nuispeak:…)），不再丢音频；v49.240 / D413 退役 pronounce。
 import { buildAudioMarkdown, buildNuispeakHref } from "../media/audioToken";
+import { diagramToMarkdown, parseDiagram, type DiagramBlock } from "./diagram";
+import { parseMask, type Mask } from "./mask";
 
 /** 组件内语言码 → BCP-47（en/ja/zh/ko 补默认地区；其余合法标签原样；缺省按文字猜） */
 function audioLangTag(lang: string | undefined, text: string): string {
@@ -25,7 +27,9 @@ function pronounceNuispeak(text: string, lang?: string, accent?: string): string
 }
 
 export const NUI_FENCE_LANG = "nui";
-/** D451：编排器拼装的回答以此开头——组件位置已固定，渲染时不再挪动人物与配图 */
+/** 组件 → 可存进任意内容字段的围栏（JSON 单行，不会与围栏结束行冲突） */
+export const componentFence = (block: UIBlock): string => "```nui\n" + JSON.stringify(block) + "\n```";
+/** D464：主笔流程拼出的回答以此开头——组件位置已固定，渲染时不再挪动人物与配图 */
 export const FIXED_LAYOUT_MARK = "<!--nui:fixed-->";
 
 export interface FormulaBlock {
@@ -73,7 +77,7 @@ export interface HtmlBlock {
   height?: number;
 }
 
-const IMAGE_KINDS = ["person", "taxon", "anatomy", "structure", "work", "artifact", "building", "place", "chemical", "astronomy", "flag", "document", "object", "event"] as const;
+const IMAGE_KINDS = ["person", "taxon", "anatomy", "structure", "work", "artifact", "building", "place", "chemical", "astronomy", "flag", "document", "object", "event", "book", "product", "mineral"] as const;
 const IMAGE_VIEWS = ["schematic", "section", "plan", "portrait", "structure", "map", "interior"] as const;
 export type ImageKind = typeof IMAGE_KINDS[number];
 export type ImageViewKind = typeof IMAGE_VIEWS[number];
@@ -85,15 +89,6 @@ export interface ImageBlock {
   alias?: string;
   view?: ImageViewKind;
   caption?: string;
-}
-
-export interface ImageCandidate {
-  qid: string;
-  name: string;
-  kind: ImageKind;
-  alias?: string;
-  has: { atlas: boolean; wp: boolean; ext: boolean };
-  hint: string;
 }
 
 export interface TreeNode {
@@ -229,7 +224,12 @@ export interface PersonBlock {
   type: "person";
   title?: string;
   items: PersonItem[];
+  /** 看图卡的背面：图片已在正面，只显示文字与图片出处 */
+  noPic?: boolean;
 }
+
+/** 固化内容里这个人的键（person:…） */
+export const personKey = (i: PersonItem): string => JSON.stringify([i.said, i.name, i.alias, i.native, i.lang]);
 
 /** v49.279 / D452：词条——字、词、成语、外语单词 */
 export interface LexemeBlock {
@@ -246,6 +246,59 @@ export interface LexemeBlock {
   senses: { def: string; pos?: string; here?: boolean }[];
   /** 部件 / 词根 */
   parts?: { text: string; meaning: string }[];
+  /** D464：紧挨着的实物卡已显示词头与发音（mergeEntities 写入，仅渲染用） */
+  bare?: boolean;
+}
+/** v49.291 / D464：实物卡——有确定所指的东西。图片由主进程的 Agent 查找，组件只写它是什么 */
+export const ENTITY_KINDS = ["taxon", "object", "product", "book", "work", "artifact", "mineral", "chemical", "astronomy", "place", "building", "event", "document", "flag", "anatomy", "structure"] as const satisfies readonly ImageKind[];
+export type EntityKind = typeof ENTITY_KINDS[number];
+export interface EntityItem {
+  /** 材料里的原名 */
+  name: string;
+  lang?: string;
+  reading?: string;
+  /** 译名 */
+  label?: string;
+  kind: EntityKind;
+  /** 物种：中文学名、拉丁学名 */
+  formal?: string;
+  latin?: string;
+  formula?: string;
+  /** 作者 / 品牌 */
+  by?: string;
+  /** 年份 / 型号 */
+  detail?: string;
+  about?: string;
+  /** 找图用的完整标准名称 */
+  subject: string;
+  alias?: string;
+}
+export interface EntityBlock {
+  type: "entity";
+  title?: string;
+  items: EntityItem[];
+  /** 看图卡的背面：图片已在正面，只显示文字与图片出处 */
+  noPic?: boolean;
+}
+/** v49.292 / D465：词典组件——只由本地查词产生；显示时按词再取完整词条，gloss 供制卡、复制与词典已删除时使用 */
+export interface DictWord {
+  word: string;
+  lang: string;
+  reading?: string;
+  gloss: string;
+}
+export interface DictBlock {
+  type: "dict";
+  title?: string;
+  items: DictWord[];
+}
+/** v49.291 / D464：查资料——只由主进程的查资料任务产生，答案里的 [n] 对应 sources */
+export interface ResearchBlock {
+  type: "research";
+  title?: string;
+  query: string;
+  answer: string;
+  sources: { title: string; url: string; date?: string }[];
 }
 /** v49.279 / D452：搭配与辨析 */
 export interface UsageBlock {
@@ -273,10 +326,11 @@ export interface ArgumentBlock {
   reasons: { text: string; evidence?: string }[];
 }
 
-export type UIBlock =
+export type UIBlock = (
   | FormulaBlock
   | CompareBlock
   | ChartBlock
+  | DiagramBlock
   | StepsBlock
   | TimelineBlock
   | TreeBlock
@@ -293,16 +347,24 @@ export type UIBlock =
   | ArgumentBlock
   | HtmlBlock
   | PersonBlock
+  | EntityBlock
+  | DictBlock
+  | ResearchBlock
   | ImageBlock
-  | SpeechBlock;
+  | SpeechBlock
+) & { frozen?: Frozen; mask?: Mask };
 export type UIKind = UIBlock["type"];
-export const UI_KINDS: readonly UIKind[] = ["formula", "compare", "chart", "steps", "timeline", "tree", "quiz", "glossary", "analogy", "scale", "examples", "breakdown", "parse", "lexeme", "usage", "classical", "argument", "html", "speech", "person", "image"];
+export const UI_KINDS: readonly UIKind[] = ["formula", "compare", "chart", "diagram", "steps", "timeline", "tree", "quiz", "glossary", "analogy", "scale", "examples", "breakdown", "parse", "lexeme", "usage", "classical", "argument", "html", "speech", "person", "entity", "dict", "research", "image"];
 /** 组件类型的展示名（中文为键，四语经 T） */
 export const UI_KIND_LABEL: Record<UIKind | "flow", string> = {
-  formula: "公式", compare: "对比", chart: "图表", steps: "步骤", timeline: "时间线", tree: "层级", quiz: "自测", speech: "朗读",
+  formula: "公式", compare: "对比", chart: "图表", diagram: "图表", steps: "步骤", timeline: "时间线", tree: "层级", quiz: "自测", speech: "朗读",
   glossary: "术语", analogy: "类比", scale: "量级", examples: "例子", breakdown: "句子拆解", parse: "语句拆解", lexeme: "词条",
-  usage: "搭配与辨析", classical: "原文注释", argument: "论证结构", html: "交互演示", person: "人物", image: "配图", flow: "流程图"
+  usage: "搭配与辨析", classical: "原文注释", argument: "论证结构", html: "交互演示", person: "人物", entity: "实物", dict: "词典", research: "查资料", image: "配图", flow: "流程图"
 };
+
+/** v49.293 / D466：随组件保存的查询结果（图片、人名、读音、词条），键由各视图决定 */
+export type Frozen = Record<string, unknown>;
+const FROZEN_MAX = 400_000;
 
 export type ParseResult = { ok: true; block: UIBlock } | { ok: false; error: string };
 
@@ -513,6 +575,17 @@ export function parseItemOf(sentence: string, x: Record<string, unknown>, near?:
 
 /** 解析 + 校验 + 轻度纠偏（字符串数字转数字、截断超长）。失败给出可读原因 */
 export function parseUIBlock(source: string): ParseResult {
+  const r = parseBlockCore(source);
+  if (!r.ok || source.length > FROZEN_MAX || !/"(?:frozen|mask)"/.test(source)) return r;
+  try {
+    const { frozen: f, mask: m } = JSON.parse(source) as { frozen?: unknown; mask?: unknown };
+    const mask = parseMask(m);
+    return { ok: true, block: { ...r.block, ...(f && typeof f === "object" && !Array.isArray(f) ? { frozen: f as Frozen } : {}), ...(mask ? { mask } : {}) } };
+  } catch { /* 数据不完整：不带固化内容 */ }
+  return r;
+}
+
+function parseBlockCore(source: string): ParseResult {
   let raw: unknown;
   try {
     raw = JSON.parse(String(source ?? "").trim());
@@ -578,6 +651,8 @@ export function parseUIBlock(source: string): ParseResult {
       if (series.length === 0) return { ok: false, error: "chart.series 无有效系列（values 须为数字且与 labels 等长）" };
       return { ok: true, block: { type: "chart", kind, title, unit: optStr(o.unit, 20), labels, series, note: optStr(o.note, 200) } };
     }
+    case "diagram":
+      return parseDiagram(o);
     case "steps": {
       const steps = Array.isArray(o.steps)
         ? o.steps
@@ -746,7 +821,7 @@ export function parseUIBlock(source: string): ParseResult {
       const parts = list(o.parts, (x) => { const text = str(x.text, 40), meaning = str(x.meaning, 120); return text && meaning ? { text, meaning } : null; }, 6);
       const form = optStr(o.form, 80);
       const lang = (str(o.lang, 12) ?? "").replace(/[^A-Za-z-]/g, "") || undefined;
-      return { ok: true, block: { type: "lexeme", title, lang, word, form: form !== word ? form : undefined, reading: optStr(o.reading, 120), pos: optStr(o.pos, 40), senses, parts: parts.length ? parts : undefined } };
+      return { ok: true, block: { type: "lexeme", title, lang, word, form: form !== word ? form : undefined, reading: optStr(o.reading, 120), pos: optStr(o.pos, 40), senses, parts: parts.length ? parts : undefined, ...(o.bare === true ? { bare: true } : {}) } };
     }
     case "usage": {
       const collocations = list<UsageBlock["collocations"][number]>(o.collocations, (x, raw) => { const text = str(typeof raw === "string" ? raw : x.text, 120); return text ? { text, meaning: optStr(x.meaning, 160), example: optStr(x.example, 300) } : null; }, 5);
@@ -802,7 +877,54 @@ export function parseUIBlock(source: string): ParseResult {
         },
         PERSON_MAX
       );
-      return items.length ? { ok: true, block: { type: "person", title, items } } : { ok: false, error: "person.items 没有可用的人物" };
+      return items.length ? { ok: true, block: { type: "person", title, items, ...(o.noPic === true ? { noPic: true } : {}) } } : { ok: false, error: "person.items 没有可用的人物" };
+    }
+    case "entity": {
+      const plain = (v: unknown, max: number): string | undefined => {
+        const x = typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "";
+        return x && [...x].length <= max && !/[〈〉<>]|:\/\/|www\.|^data:/i.test(x) ? x : undefined;
+      };
+      const items = list<EntityItem>(
+        o.items,
+        (x) => {
+          const name = plain(x.name, 80);
+          const kind = ENTITY_KINDS.find((k) => k === x.kind);
+          if (!name || !kind) return null;
+          const same = (v: string | undefined, ...others: (string | undefined)[]) => (v && !others.some((w) => w && foldForMatch(w) === foldForMatch(v)) ? v : undefined);
+          const kana = (v: string) => v.normalize("NFKC").replace(/[\u30a1-\u30f6]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60)); // 片假名名称不必再注同音的平假名
+          const label = same(plain(x.label, 80), name);
+          const latin = kind === "taxon" ? plain(x.latin, 80) : undefined; // D465：学名只属于物种本身，加工品不列原料的学名
+          const formula = plain(x.formula, 60);
+          return {
+            name, kind, label,
+            lang: typeof x.lang === "string" && /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(x.lang.trim()) ? x.lang.trim() : undefined,
+            reading: kana(plain(x.reading, 80) ?? "") === kana(name) ? undefined : same(plain(x.reading, 80), name),
+            formal: kind === "taxon" ? same(plain(x.formal, 60), name, label) : undefined,
+            latin: latin && /^[A-Z][a-zë-]+(?: [×A-Za-zë.()-]+){0,5}$/.test(latin) ? same(latin, name) : undefined,
+            formula: formula && /^[A-Z(\[][A-Za-z0-9₀-₉()[\]·.+\-−⁺⁻⁰-⁹,\s]*$/.test(formula) ? same(formula, name) : undefined,
+            by: plain(x.by, 60), detail: plain(x.detail, 40), about: plain(x.about, 120),
+            subject: plain(x.subject, 60) ?? label ?? name, alias: plain(x.alias, 80)
+          };
+        },
+        ENTITY_MAX
+      );
+      return items.length ? { ok: true, block: { type: "entity", title, items, ...(o.noPic === true ? { noPic: true } : {}) } } : { ok: false, error: "entity.items 没有可用的对象" };
+    }
+    case "dict": {
+      const items = list<DictWord>(o.items, (x) => {
+        const word = str(x.word, 60), lang = str(x.lang, 12), gloss = str(x.gloss, 240);
+        return word && lang && /^[a-z]{2,3}$/.test(lang) && gloss ? { word, lang, reading: optStr(x.reading, 120), gloss } : null;
+      }, 8);
+      return items.length ? { ok: true, block: { type: "dict", title, items } } : { ok: false, error: "dict.items 没有词" };
+    }
+    case "research": {
+      const answer = str(o.answer, 1200);
+      const sources = list<ResearchBlock["sources"][number]>(
+        o.sources,
+        (x) => { const url = str(x.url, 2000); return url && /^https?:\/\//i.test(url) ? { url, title: str(x.title, 120) ?? url, date: optStr(x.date, 40) } : null; },
+        8
+      );
+      return answer && sources.length ? { ok: true, block: { type: "research", title, query: str(o.query, 160) ?? "", answer, sources } } : { ok: false, error: "research 缺少答案或来源" };
     }
     case "image": {
       if ("url" in o || "src" in o) return { ok: false, error: "image 不接受 URL 字段" };
@@ -821,6 +943,8 @@ export function parseUIBlock(source: string): ParseResult {
 
 /** 一张名牌组件至多几人 */
 export const PERSON_MAX = 4;
+/** 一排实物卡至多几个；再多另起一排 */
+export const ENTITY_MAX = 6;
 
 const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n+/g, " ");
 const imageMarkdownText = (s: string) => s.replace(/[\r\n]+/g, " ").replace(/[\\`*_\[\]<>~&]/g, "\\$&");
@@ -847,6 +971,8 @@ export function blockToMarkdown(b: UIBlock): string {
       const note = b.note ? `\n\n${b.note}` : "";
       return `${head}${[h, sep, ...rows].join("\n")}${note}`;
     }
+    case "diagram":
+      return head + diagramToMarkdown(b);
     case "steps":
       return `${head}${b.steps.map((s, i) => `${i + 1}. ${s.title}${s.detail ? `：${s.detail}` : ""}`).join("\n")}`;
     case "timeline":
@@ -910,6 +1036,15 @@ export function blockToMarkdown(b: UIBlock): string {
     case "person":
       // 展平给制卡模型：译名后括注本名，不含链接
       return b.items.map((i) => { const own = i.native ?? i.alias; return own && own !== i.said ? `${i.said}（${own}）` : i.said; }).join("、");
+    case "entity":
+      return b.items.map((i) => {
+        const extra = [i.reading, i.label, i.formal, i.latin && `*${i.latin}*`, i.formula, i.by, i.detail].filter(Boolean).join("，");
+        return `**${i.name}**${extra ? `（${extra}）` : ""}${i.about ? `：${i.about}` : ""}`;
+      }).join("\n\n");
+    case "dict":
+      return b.items.map((i) => `- **${i.word}**${i.reading ? `（${i.reading}）` : ""}：${i.gloss}`).join("\n");
+    case "research":
+      return `${b.answer}\n\n${b.sources.map((x, i) => `[${i + 1}] [${x.title.replace(/[[\]]/g, "")}](${x.url})${x.date ? `（${x.date}）` : ""}`).join("\n")}`;
     case "image":
       return `［配图：${imageMarkdownText(b.subject)}］`;
   }
@@ -1134,6 +1269,43 @@ export function parseImageGallery(source: string): ImageBlock[] | null {
   }
 }
 
+// ---------- v49.291 / D464：实物卡合排 ----------
+/** 相邻的实物卡合成一排；紧挨着同一个词的词条时，词条不再重复词头与发音。只用于渲染，回答原文不变 */
+export function mergeEntities(markdown: string): string {
+  const src = String(markdown ?? "");
+  if (!src.includes('"entity"')) return src;
+  type Part = { raw: string; block?: UIBlock };
+  const parts: Part[] = [];
+  let at = 0;
+  for (const m of src.matchAll(/^```nui[^\n]*\n([\s\S]*?)\n```[ \t]*$/gm)) {
+    parts.push({ raw: src.slice(at, m.index) });
+    const r = parseUIBlock(m[1]);
+    parts.push({ raw: m[0], block: r.ok ? r.block : undefined });
+    at = m.index + m[0].length;
+  }
+  parts.push({ raw: src.slice(at) });
+  const solid = parts.filter((p) => p.block || p.raw.trim());
+  const out: Part[] = [];
+  for (const p of solid) {
+    const prev = out[out.length - 1]?.block;
+    if (p.block?.type === "entity" && prev?.type === "entity" && prev.items.length + p.block.items.length <= ENTITY_MAX) {
+      prev.items.push(...p.block.items.filter((i) => !prev.items.some((x) => foldForMatch(x.name) === foldForMatch(i.name))));
+    } else out.push(p);
+  }
+  out.forEach((p, i) => {
+    const b = p.block;
+    if (b?.type !== "lexeme") return;
+    const words = [b.word, b.form].filter(Boolean).map((w) => foldForMatch(w!));
+    b.bare = [out[i - 1]?.block, out[i + 1]?.block].some((x) => x?.type === "entity" && x.items.some((e) => words.includes(foldForMatch(e.name)))) || undefined;
+  });
+  return out.map((p) => (p.block?.type === "entity" || (p.block?.type === "lexeme" && p.block.bare) ? "```nui\n" + JSON.stringify(p.block) + "\n```" : p.raw.trim())).join("\n\n");
+}
+/** 实物卡的朗读语言与地址 */
+export function entitySpeech(item: EntityItem): { lang: string; href: string | null } {
+  const lang = audioLangTag(item.lang, item.name);
+  return { lang, href: buildNuispeakHref(lang, item.name) };
+}
+
 // ---------- v49.251 / D424：人物名牌落位 ----------
 
 const bareText = (s: string) => foldForMatch(s).replace(/[\s\p{P}\p{S}]/gu, "");
@@ -1286,16 +1458,15 @@ export function groundingText(...parts: (string | null | undefined)[]): string {
 
 export interface ImageGrounding {
   groundSource?: string;
-  imageCandidates?: readonly ImageCandidate[];
 }
 
-/** 图片只认选区与当前问题；已知候选清单时，名称和类别都必须匹配。 */
-export function groundBlock(block: UIBlock, ground?: string, { groundSource, imageCandidates }: ImageGrounding = {}): UIBlock | null {
+/** 组件内容核对；不合格 → null（整块不展示） */
+export function groundBlock(block: UIBlock, ground?: string, { groundSource }: ImageGrounding = {}): UIBlock | null {
   if (block.type === "image") {
     if (/[〈〉]/.test(JSON.stringify(block))) return null;
-    if (groundSource === undefined) return ground === undefined && imageCandidates === undefined ? block : null;
+    if (groundSource === undefined) return ground === undefined ? block : null;
     // 所指对象由 AI 结合上下文判定（可用全名指代原文里的简称 / 片段），不再要求名称字面出现或命中本地候选；
-    // 真实性由主进程按 Atlas 唯一解析兜底（解析不到唯一对象就不出图）。
+    // 真实性由主进程的配图 Agent 核对（核对不过就不出图）。
     return block.subject.trim() ? block : null;
   }
   if (block.type === "person") {
@@ -1312,6 +1483,12 @@ export function groundBlock(block: UIBlock, ground?: string, { groundSource, ima
   }
   // 照抄了提示词示范的占位（〈…〉）——整块不展示
   if (/〈[^〉\n]{1,40}〉/.test(JSON.stringify(block))) return null;
+  // D465：词典里的词同样必须来自选区或追问
+  if (block.type === "dict") {
+    const src = bareText(groundSource ?? ground);
+    const items = block.items.filter((i) => bareText(i.word) && src.includes(bareText(i.word)));
+    return items.length ? { ...block, items } : null;
+  }
   // D452：词条的词、注释的原文必须来自选区本身
   if (block.type === "classical" || block.type === "lexeme") {
     const bare = (s: string) => foldForMatch(s).replace(/[\s\p{P}\p{S}]/gu, "");

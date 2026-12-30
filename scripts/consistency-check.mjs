@@ -59,6 +59,8 @@ const COLOR_ALLOW = [
   // 知识图谱 canvas 渲染器：读主题 Token（--kg-*）后必须转成数值 RGB 才能在 canvas 上混色绘制；
   // 这里的字面量只是解析探针的复位值 "#000" 与把数值拼回 rgb() 字符串，不含任何业务配色
   /^src\/components\/kg\/graphRenderer\.ts$/,
+  // 图表复制成图片：贴进 Word、飞书等白底文档，要脱离当前主题固定用浅色，不能取 Token
+  /^src\/components\/diagram\/picture\.ts$/,
 ];
 const isColorAllowed = (rel) => COLOR_ALLOW.some((re) => re.test(rel));
 
@@ -126,7 +128,7 @@ const isRevealAllowed = (selector) =>
     .every((part) => REVEAL_ALLOW.some((e) => part === e.sel));
 
 // —— 规则 5 白名单：docs/EDIT-CONTRACT.md「保留的裸 <textarea> 白名单」（C-34d 登记，
-//     含批注两处补登）——清单之外出现新 <textarea> 即违规。
+//     批注两处已随 v49.293 / D466 改用统一编辑器移除）——清单之外出现新 <textarea> 即违规。
 const TEXTAREA_WHITELIST = [
   "src/components/SelectionPanels.tsx",
   "src/components/SelectionMenu.tsx",
@@ -134,8 +136,6 @@ const TEXTAREA_WHITELIST = [
   "src/components/editor/OcclusionEditor.tsx",
   "src/components/AIPanel.tsx",
   "src/components/AnswerJudgeModal.tsx",
-  "src/components/AnnotationEditor.tsx",
-  "src/components/reader/AnnotationPanel.tsx",
   "src/components/editor/PlainAnswerField.tsx",
 ];
 const REACTMARKDOWN_ALLOW = "src/components/editor/ReadMarkdown.tsx";

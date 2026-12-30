@@ -1,7 +1,9 @@
 // D299：组件复制——同时写入 text/plain（Markdown，任意编辑器/Anki/制卡面板可用）与 text/html（富文本，
 // Word/飞书/Notion 等粘贴保留表格与公式），HTML 根元素携带 data-nui（base64 JSON），
 // 将来制卡面板粘贴可据此无损还原为原生组件（任务卡 T-G5）。
-import { blockToMarkdown, fmtSci, PARSE_KIND_LABEL, PARSE_KINDS, parseUIBlock, type TreeNode, type UIBlock } from "./spec";
+import { blockToMarkdown, fmtSci, PARSE_KIND_LABEL, PARSE_KINDS, type TreeNode, type UIBlock } from "./spec";
+export { copyText, decodeNuiHtml } from "./copyLazy";
+import { diagramOf } from "./diagramFrom";
 import type { ImageResolveResult } from "./imageAPI";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
@@ -15,9 +17,11 @@ export function b64json(v: unknown): string {
 }
 
 /** 组件 → 富文本 HTML（不依赖 React；公式 HTML 由调用方传入 KaTeX 渲染结果） */
-export function blockToHtml(b: UIBlock, formulaHtml?: string, image?: { src: string; credit?: ImageResolveResult["credit"] }): string {
+export function blockToHtml(b: UIBlock, formulaHtml?: string, image?: { src: string; credit?: ImageResolveResult["credit"]; width?: number }): string {
   const title = b.title ? `<p><strong>${esc(b.title)}</strong></p>` : "";
   let body = "";
+  // 图表贴成图片（图片里已有标题）
+  if (image && b.type !== "image") return `<div data-nui="${b64json(b)}"><p><img src="${esc(image.src)}" width="${image.width ?? 560}" alt="${esc(b.title ?? "")}"></p></div>`;
   switch (b.type) {
     case "formula":
       body = (formulaHtml ?? `<pre>${esc(b.latex)}</pre>`) + (b.vars?.length ? `<ul>${b.vars.map((v) => `<li><code>${esc(v.symbol)}</code>：${esc(v.meaning)}</li>`).join("")}</ul>` : "");
@@ -31,6 +35,9 @@ export function blockToHtml(b: UIBlock, formulaHtml?: string, image?: { src: str
       body = `<table border="1" cellpadding="4" style="border-collapse:collapse"><thead><tr><th></th>${b.series.map((s) => `<th>${esc(s.name)}${b.unit ? `（${esc(b.unit)}）` : ""}</th>`).join("")}</tr></thead><tbody>${b.labels
         .map((l, i) => `<tr><th>${esc(l)}</th>${b.series.map((s) => `<td>${s.values[i]}</td>`).join("")}</tr>`)
         .join("")}</tbody></table>${b.note ? `<p>${esc(b.note)}</p>` : ""}`;
+      break;
+    case "diagram":
+      body = blockToMarkdown({ ...b, title: undefined }).split("\n").filter((l) => l.trim() && !/^\|(?: --- \|)+$/.test(l)).map((l) => `<p>${esc(l.replace(/\*\*/g, "").replace(/^\| | \|$/g, "").replace(/(?<!\\) \| /g, "\u3000"))}</p>`).join("");
       break;
     case "steps":
       body = `<ol>${b.steps.map((s) => `<li><strong>${esc(s.title)}</strong>${s.detail ? `：${esc(s.detail)}` : ""}</li>`).join("")}</ol>`;
@@ -95,6 +102,18 @@ export function blockToHtml(b: UIBlock, formulaHtml?: string, image?: { src: str
     case "html":
       body = `<pre>${esc(b.html)}</pre>`;
       break;
+    case "entity":
+      body = b.items.map((i) => {
+        const meta = [i.reading, i.label, i.formal].filter(Boolean).map((x) => esc(x!)).concat(i.latin ? [`<em>${esc(i.latin)}</em>`] : [], [i.formula, i.by, i.detail].filter(Boolean).map((x) => esc(x!)));
+        return `<p><strong>${esc(i.name)}</strong>${meta.length ? `（${meta.join("，")}）` : ""}${i.about ? `：${esc(i.about)}` : ""}</p>`;
+      }).join("");
+      break;
+    case "dict":
+      body = `<ul>${b.items.map((i) => `<li><strong>${esc(i.word)}</strong>${i.reading ? `（${esc(i.reading)}）` : ""}：${esc(i.gloss)}</li>`).join("")}</ul>`;
+      break;
+    case "research":
+      body = `<p>${esc(b.answer)}</p><ol>${b.sources.map((x) => `<li><a href="${esc(x.url)}">${esc(x.title)}</a>${x.date ? `（${esc(x.date)}）` : ""}</li>`).join("")}</ol>`;
+      break;
     case "person":
       body = `<p>${esc(blockToMarkdown(b))}</p>`;
       break;
@@ -111,25 +130,24 @@ export function blockToHtml(b: UIBlock, formulaHtml?: string, image?: { src: str
   return `<div data-nui="${b64json(b)}">${title}${body}</div>`;
 }
 
-/** 从剪贴板 HTML 取回组件（制卡面板无损粘贴 T-G5）：找 data-nui → base64 → UTF-8 JSON → 重新校验。无 / 坏 → null */
-export function decodeNuiHtml(html: string): UIBlock | null {
-  const m = /data-nui="([A-Za-z0-9+/=]+)"/.exec(String(html ?? ""));
-  if (!m) return null;
-  try {
-    const bin = atob(m[1]);
-    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-    const r = parseUIBlock(new TextDecoder().decode(bytes));
-    return r.ok ? r.block : null;
-  } catch {
-    return null;
-  }
+/** 实物卡与人物名牌里已查到的图片，粘贴到其他软件时一并带上 */
+async function frozenImages(b: UIBlock): Promise<string> {
+  const srcs = Object.entries(b.frozen ?? {}).flatMap(([k, v]) => (k.startsWith("image:") && typeof (v as ImageResolveResult)?.src === "string" ? [(v as ImageResolveResult).src!] : []));
+  const urls = await Promise.all(srcs.slice(0, 6).map((s) => window.genuiImageAPI?.dataUrl(s).catch(() => null) ?? null));
+  return urls.flatMap((u) => (u ? [`<p><img src="${esc(u)}" width="240"></p>`] : [])).join("");
 }
 
 export async function copyBlock(b: UIBlock, formulaHtml?: string, resolved?: ImageResolveResult): Promise<boolean> {
   const md = blockToMarkdown(b);
+  resolved ??= b.type === "image" ? (Object.values(b.frozen ?? {})[0] as ImageResolveResult | undefined) : undefined;
   try {
     if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
       const html = async () => {
+        const chart = diagramOf(b);
+        if (chart) {
+          const pic = await import("../../components/diagram/picture").then((m) => m.diagramPicture(chart)).catch(() => null);
+          return new Blob([blockToHtml(b, undefined, pic ?? undefined)], { type: "text/html" });
+        }
         const src = b.type === "image" ? resolved?.src : undefined;
         let dataUrl: string | null = null;
         if (src) {
@@ -137,7 +155,7 @@ export async function copyBlock(b: UIBlock, formulaHtml?: string, resolved?: Ima
             dataUrl = await window.genuiImageAPI?.dataUrl(src) ?? null;
           } catch { /* Use the local cache URL if embedding fails. */ }
         }
-        return new Blob([blockToHtml(b, formulaHtml, src ? { src: dataUrl ?? src, credit: resolved?.credit } : undefined)], { type: "text/html" });
+        return new Blob([blockToHtml(b, formulaHtml, src ? { src: dataUrl ?? src, credit: resolved?.credit } : undefined) + (b.type === "image" ? "" : await frozenImages(b))], { type: "text/html" });
       };
       await navigator.clipboard.write([
         new ClipboardItem({
@@ -152,15 +170,6 @@ export async function copyBlock(b: UIBlock, formulaHtml?: string, resolved?: Ima
   }
   try {
     await navigator.clipboard.writeText(md);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function copyText(s: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(s);
     return true;
   } catch {
     return false;

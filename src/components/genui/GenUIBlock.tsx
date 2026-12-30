@@ -1,16 +1,21 @@
-// D299：```nui 围栏的渲染入口——解析 → 白名单组件 → 统一工具条（复制 / 复制 Markdown / 插入制卡面板 / 就此制卡）。
+// D299：```nui 围栏的渲染入口——解析 → 白名单组件 → 右上角两个图标（复制 / 制卡，v49.293 / D466）。
 // 解析失败（含流式生成中途 JSON 未闭合）→ 显示源码 + 提示，绝不抛错打断整段回答渲染。
 // 展示面：AI 面板（surface="panel"）出完整工具条；卡面等其余展示面紧凑渲染、无工具条（T-G4）。
-import { lazy, Suspense, useMemo, useRef, useState, type ReactNode } from "react";
+import { copyBlock } from "../../lib/genui/copyLazy";
+import { lazy, Suspense, useMemo, type ReactNode } from "react";
 import katex from "katex";
 import { useT } from "../../lib/i18n";
 import { blockToMarkdown, groundBlock, parseImageGallery, parseUIBlock, UI_KIND_LABEL, type ImageBlock, type UIBlock } from "../../lib/genui/spec";
-import { copyBlock, copyText } from "../../lib/genui/clipboard";
+import { diagramOf } from "../../lib/genui/diagramFrom";
+import { DIAGRAMS } from "../../lib/genui/diagram";
+import { maskBlock } from "../../lib/genui/mask";
+import MaskLayer from "./MaskLayer";
+import BlockTools from "./BlockTools";
+import { FrozenProvider, useFrozenStore } from "./frozen";
 import { useGenUIActions } from "./GenUIContext";
 import {
   AnalogyView,
   BreakdownView,
-  ChartView,
   CompareView,
   ExamplesView,
   FormulaView,
@@ -20,10 +25,7 @@ import {
   ImageView,
   QuizView,
   ScaleView,
-  SpeechView,
-  StepsView,
-  TimelineView,
-  TreeView
+  SpeechView
 } from "./views";
 import "./genui.css";
 
@@ -31,6 +33,13 @@ import "./genui.css";
 const ParseView = lazy(() => import("./ParseView"));
 /** v49.251 / D424：人物名牌，同样按需加载 */
 const PersonView = lazy(() => import("./PersonView"));
+/** v49.291 / D464：实物卡与查资料 */
+const EntityView = lazy(() => import("./EntityView"));
+/** v49.292 / D465：本地词典 */
+const DictView = lazy(() => import("./DictView"));
+const ResearchView = lazy(() => import("./ResearchView"));
+/** v49.293 / D466：图表；旧的图表、步骤、时间线、层级也用它画 */
+const DiagramView = lazy(() => import("../diagram/DiagramView"));
 /** v49.279 / D452：词条、搭配与辨析、原文注释、论证结构 */
 const WordView = lazy(() => import("./WordViews"));
 
@@ -45,20 +54,18 @@ function renderFormulaHtml(b: UIBlock): string | undefined {
   }
 }
 
-function BlockView({ block }: { block: Exclude<UIBlock, { type: "image" | "parse" | "person" }> }): ReactNode {
+function BlockView({ block }: { block: Exclude<UIBlock, { type: "image" | "parse" | "person" | "entity" }> }): ReactNode {
   switch (block.type) {
     case "formula":
       return <FormulaView block={block} />;
     case "compare":
       return <CompareView block={block} />;
+    case "diagram":
     case "chart":
-      return <ChartView block={block} />;
     case "steps":
-      return <StepsView block={block} />;
     case "timeline":
-      return <TimelineView block={block} />;
     case "tree":
-      return <TreeView block={block} />;
+      return <Suspense fallback={null}><DiagramView block={diagramOf(block)!} zoom /></Suspense>;
     case "quiz":
       return <QuizView block={block} />;
     case "glossary":
@@ -76,6 +83,10 @@ function BlockView({ block }: { block: Exclude<UIBlock, { type: "image" | "parse
     case "classical":
     case "argument":
       return <Suspense fallback={null}><WordView block={block} /></Suspense>;
+    case "dict":
+      return <Suspense fallback={null}><DictView block={block} /></Suspense>;
+    case "research":
+      return <Suspense fallback={null}><ResearchView block={block} /></Suspense>;
     case "html":
       return <HtmlSandboxView block={block} />;
     case "speech":
@@ -83,28 +94,52 @@ function BlockView({ block }: { block: Exclude<UIBlock, { type: "image" | "parse
   }
 }
 
+function pendingOf(source: string): { kind: string; label: string } | null {
+  if (!source.trimStart().startsWith('{"type":"pending"')) return null;
+  try {
+    const o = JSON.parse(source) as { kind?: unknown; label?: unknown };
+    return { kind: String(o.kind ?? ""), label: typeof o.label === "string" ? o.label : "" };
+  } catch {
+    return null;
+  }
+}
+
 export default function GenUIBlock({ source }: { source: string }) {
+  const mask = useMemo(() => { const p = source.includes('"mask"') ? parseUIBlock(source) : null; return p?.ok ? p.block.mask : undefined; }, [source]);
+  return mask ? <MaskLayer show={!!mask.show}><Block source={source} /></MaskLayer> : <Block source={source} />;
+}
+
+function Block({ source }: { source: string }) {
   const T = useT();
   const actions = useGenUIActions();
   const gallery = useMemo(() => parseImageGallery(source), [source]);
   const parsed = useMemo(() => parseUIBlock(source), [source]);
-  const [copied, setCopied] = useState<"" | "rich" | "md">("");
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const store = useFrozenStore(parsed.ok ? parsed.block.frozen : undefined);
   const full = actions.surface === "panel";
 
   if (gallery) {
     const blocks = gallery.map((b) => groundBlock(b, actions.ground, actions)).filter((b): b is ImageBlock => b?.type === "image");
     if (!blocks.length) return null;
-    return blocks.length === 1 ? <ImageView block={blocks[0]} label={T(KIND_LABEL.image)} /> : <ImageGalleryView blocks={blocks} label={T(KIND_LABEL.image)} />;
+    // 每张图各带自己的复制 / 制卡，只带走这一张的图片
+    const own = (b: ImageBlock): UIBlock => {
+      const slot = `image:${b.kind}:${b.subject}`;
+      return { ...b, frozen: store.data[slot] ? { [slot]: store.data[slot] } : undefined };
+    };
+    const icons = full ? (b: ImageBlock) => <BlockTools onCopy={() => copyBlock(own(b))} onMake={actions.openCards && (() => actions.openCards?.(own(b)))} /> : undefined;
+    return <FrozenProvider store={store}>{blocks.length === 1
+      ? <div className="nui-host nui-host--image"><ImageView block={blocks[0]} label={T(KIND_LABEL.image)} />{icons?.(blocks[0])}</div>
+      : <ImageGalleryView blocks={blocks} tools={icons} />}</FrozenProvider>;
   }
-  // D451 / D452：编排器为正在生成的组件占位（名称 + 细线骨架；进度由回答末尾那一行播报）
-  const waiting = /^\s*\{"type":"pending","kind":"([a-z]+)"\}\s*$/.exec(source)?.[1];
+  // D464：组件一派发就占位，写明正在做什么；做好后原位替换
+  const waiting = pendingOf(source);
   if (waiting) {
     if (!full) return null;
+    const name = T(KIND_LABEL[waiting.kind as keyof typeof KIND_LABEL] ?? "图示");
     return (
-      <div className="nui nui-wait" data-nui-pending={waiting} aria-hidden="true">
-        <div className="nui-head"><span className="nui-kind mono">{T(KIND_LABEL[waiting as keyof typeof KIND_LABEL] ?? "图示")}</span></div>
-        <div className="nui-wait-lines"><i /><i /><i /></div>
+      <div className={`nui-wait nui-wait--${waiting.kind}`} data-nui-pending={waiting.kind} role="status">
+        <span className="nui-wait-mark" aria-hidden="true" />
+        <span className="nui-wait-text">{T("正在生成{name}", { name })}</span>
+        {waiting.label && <span className="nui-wait-what">{waiting.label}</span>}
       </div>
     );
   }
@@ -121,52 +156,35 @@ export default function GenUIBlock({ source }: { source: string }) {
     );
   }
   // D300：术语词条须出现在本次材料里（防弱模型照抄提示词示范；D413 起发音组件已退役）；一条不剩则整块不展示
-  const block = groundBlock(parsed.block, actions.ground, actions);
+  const block = groundBlock(maskBlock(parsed.block), actions.ground, actions);
   if (!block) return null;
-  if (block.type === "image") return <ImageView block={block} label={T(KIND_LABEL.image)} />;
-  if (block.type === "person") return <Suspense fallback={<div className="nui-pn-wait" aria-hidden="true" />}><PersonView block={block} /></Suspense>;
-  if (block.type === "parse") return <Suspense fallback={null}><ParseView block={block} label={T(KIND_LABEL.parse)} /></Suspense>;
-  const md = blockToMarkdown(block);
-  const kindLabel = T(KIND_LABEL[block.type]);
+  // v49.293 / D466：复制 / 制卡带走的是组件本身，连同已查到的图片、人名、读音与词条
+  const whole = (b: UIBlock = block): UIBlock => ({ ...b, frozen: Object.keys(store.data).length ? { ...store.data } : undefined });
+  const copy = (b?: UIBlock) => copyBlock(whole(b), renderFormulaHtml(block));
+  const make = actions.openCards ? (b?: UIBlock) => actions.openCards?.(whole(b)) : actions.makeCards ? (b?: UIBlock) => actions.makeCards?.(blockToMarkdown(b ?? block)) : undefined;
+  const tools = full ? <BlockTools onCopy={() => copy()} onMake={make && (() => make())} /> : null;
+  const bare = (view: ReactNode) => <FrozenProvider store={store}>{tools ? <div className={`nui-host nui-host--${block.type}`}>{view}{tools}</div> : view}</FrozenProvider>;
+  if (block.type === "image") return bare(<ImageView block={block} label={T(KIND_LABEL.image)} />);
+  if (block.type === "person") return bare(<Suspense fallback={<div className="nui-pn-wait" aria-hidden="true" />}><PersonView block={block} /></Suspense>);
+  if (block.type === "entity") return bare(<Suspense fallback={null}><EntityView block={block} /></Suspense>);
+  if (block.type === "parse") return <Suspense fallback={null}><ParseView block={block} label={T(KIND_LABEL.parse)} onCopy={copy} onMake={make} /></Suspense>;
+  const kindLabel = T(block.type === "diagram" ? DIAGRAMS[block.kind][0] : KIND_LABEL[block.type]);
   const title = block.type === "quiz" ? undefined : block.title;
-  const flash = (k: "rich" | "md") => {
-    setCopied(k);
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(""), 1400);
-  };
 
   return (
-    <figure className={`nui nui--${block.type}${full ? "" : " nui-compact"}`} data-nui-type={block.type}>
-      {(full || title || block.type === "quiz") && (
-        <figcaption className="nui-head">
-          {(full || block.type === "quiz") && <span className="nui-kind mono">{kindLabel}</span>}
-          {title && <span className="nui-title">{title}</span>}
-        </figcaption>
-      )}
-      <div className="nui-body">
-        <BlockView block={block} />
-      </div>
-      {full && (
-        <div className="nui-toolbar" role="toolbar" aria-label={kindLabel}>
-          <button type="button" className="nui-tool" onClick={() => void copyBlock(block, renderFormulaHtml(block)).then((ok) => ok && flash("rich"))}>
-            {copied === "rich" ? T("已复制") : T("复制")}
-          </button>
-          <button type="button" className="nui-tool" onClick={() => void copyText(md).then((ok) => ok && flash("md"))}>
-            {copied === "md" ? T("已复制") : T("复制 Markdown")}
-          </button>
-          <span className="nui-toolbar-gap" />
-          {actions.insertToCard && (
-            <button type="button" className="nui-tool" onClick={() => actions.insertToCard?.(md)}>
-              {T("插入制卡面板")}
-            </button>
-          )}
-          {actions.makeCards && (
-            <button type="button" className="nui-tool nui-tool-primary" onClick={() => actions.makeCards?.(md)}>
-              {T("就此制卡")}
-            </button>
-          )}
+    <FrozenProvider store={store}>
+      <figure className={`nui nui--${block.type}${full ? "" : " nui-compact"}`} data-nui-type={block.type} data-deck-source={full && actions.openCards ? actions.deckKey?.(block) : undefined}>
+        {(full || title || block.type === "quiz") && (
+          <figcaption className="nui-head">
+            {(full || block.type === "quiz") && <span className="nui-kind mono">{kindLabel}</span>}
+            {title && <span className="nui-title">{title}</span>}
+            {tools}
+          </figcaption>
+        )}
+        <div className="nui-body">
+          <BlockView block={block} />
         </div>
-      )}
-    </figure>
+      </figure>
+    </FrozenProvider>
   );
 }

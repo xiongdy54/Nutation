@@ -1,0 +1,46 @@
+/* v49.293 / D466：图表组件。颜色角色在这里对应到主题 Token；线条、底色在明暗两套里分别调过浓淡。 */
+.dg, .dg-legend {
+  --dg-ink: var(--text-primary);
+  --dg-muted: var(--text-secondary);
+  --dg-soft: var(--grey-3);
+  --dg-line: color-mix(in srgb, var(--text-primary) 62%, var(--surface-card));
+  --dg-rule: color-mix(in srgb, var(--text-primary) 15%, var(--surface-card));
+  --dg-accent: var(--accent);
+  --dg-tint: color-mix(in srgb, var(--accent) 10%, var(--surface-card));
+  --dg-paper: var(--surface-card);
+  --dg-fill: color-mix(in srgb, var(--text-primary) 6%, var(--surface-card));
+  --dg-fill2: color-mix(in srgb, var(--text-primary) 2.5%, var(--surface-card));
+  --dg-on: var(--accent-on);
+  --dg-c1: var(--chart-3);
+  --dg-c2: var(--chart-2);
+  --dg-c3: var(--chart-5);
+  --dg-c4: var(--chart-4);
+  --dg-c5: var(--chart-6);
+}
+body.theme-dark .dg, body.theme-dark .dg-legend {
+  --dg-line: color-mix(in srgb, var(--text-primary) 52%, var(--surface-card));
+  --dg-rule: color-mix(in srgb, var(--text-primary) 20%, var(--surface-card));
+  --dg-tint: color-mix(in srgb, var(--accent) 17%, var(--surface-card));
+  --dg-fill: color-mix(in srgb, var(--text-primary) 9%, var(--surface-card));
+  --dg-fill2: color-mix(in srgb, var(--text-primary) 4%, var(--surface-card));
+}
+.dg-wrap { position: relative; }
+.dg { position: relative; min-width: 0; overflow: clip; overflow-clip-margin: 2px; }
+.dg-stage { position: relative; margin-inline: auto; }
+.dg-marks { position: absolute; inset: 0; display: block; overflow: visible; }
+.dg-text { position: absolute; box-sizing: border-box; overflow-wrap: anywhere; line-break: strict; font-variant-numeric: tabular-nums; }
+.dg-note { margin: var(--sp-3) 0 0; font-size: var(--fs-meta); line-height: 1.6; color: var(--text-secondary); }
+.dg-legend { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); margin-top: var(--sp-3); padding-top: var(--sp-2); border-top: var(--bw-hairline) solid var(--border-subtle); font-size: var(--fs-meta); color: var(--text-secondary); }
+.dg-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.dg-legend i { width: 12px; height: 9px; box-sizing: border-box; border-width: 1px; border-radius: 2px; }
+.dg-legend i.is-line { height: 2px; width: 16px; border: 0; border-radius: 1px; }
+.dg-zoom { position: absolute; right: -6px; bottom: -6px; background: var(--surface-card); }
+.dg-overlay { position: fixed; inset: 0; z-index: var(--z-modal); display: grid; place-items: center; padding: var(--sp-6); background: color-mix(in srgb, var(--overlay-ink) 40%, transparent); }
+.dg-dialog { display: flex; flex-direction: column; width: min(1080px, 100%); max-height: 100%; border: var(--bw-hairline) solid var(--border-subtle); border-radius: var(--radius-dialog); background: var(--surface-card); color: var(--text-primary); outline: none; }
+.dg-dialog > header { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-bottom: var(--bw-hairline) solid var(--border-subtle); font-weight: 600; }
+.dg-dialog-body { min-height: 0; overflow: auto; padding: var(--sp-6); }
+@keyframes dg-in { from { opacity: 0; } }
+@keyframes dg-rise { from { opacity: 0; transform: translateY(4px); } }
+body:not(.motion-off) .dg-marks { animation: dg-in var(--dur-chart-in) var(--ease-enter) both; }
+body:not(.motion-off) .dg-text { animation: dg-rise var(--dur-chart) var(--ease-enter) both; animation-delay: calc(var(--dg-at, 0) * var(--dur-chart)); }
+@media (prefers-reduced-motion: reduce) { body .dg-marks, body .dg-text { animation: none; } }

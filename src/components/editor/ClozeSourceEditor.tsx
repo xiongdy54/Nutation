@@ -17,6 +17,9 @@ import { audioChipMenuPlugin, type AudioChipMenu } from "./audioChipMenu";
 import { addSpeech } from "./speakSelection";
 import { slashPlugin, type SlashBridge } from "./SlashMenu";
 import { createAudioChipDom } from "./MarkdownEditor";
+import { applyEdit, mountComponent } from "./componentView";
+import { decodeNuiHtml } from "../../lib/genui/copyLazy";
+import { componentFence } from "../../lib/genui/spec";
 
 const schema = new Schema({
   nodes: {
@@ -42,6 +45,26 @@ function mediaDom(raw: string): HTMLElement {
   box.setAttribute("contenteditable", "false");
   for (const i of items) box.appendChild(createAudioChipDom(i.label, i.href, i.title));
   return box;
+}
+
+/** 组件显示成渲染好的样子；其余媒体沿用 mediaDom */
+function mediaView(node: ProseNode, view: EditorView, getPos: () => number | undefined) {
+  const seg = splitClozeSource(rawOf(node))[0];
+  if (seg?.kind !== "component") return { dom: mediaDom(rawOf(node)) };
+  const fence = (value: string) => "```nui\n" + value + "\n```";
+  const c = mountComponent(seg.value, (value, leave) => applyEdit(view, getPos(), "raw", value === null ? null : fence(value), leave), "span");
+  return {
+    dom: c.dom,
+    update: (next: ProseNode) => {
+      const to = next.type === node.type ? splitClozeSource(rawOf(next))[0] : null;
+      if (to?.kind !== "component") return false;
+      c.update(to.value);
+      return true;
+    },
+    stopEvent: c.owns,
+    ignoreMutation: () => true,
+    destroy: c.destroy
+  };
 }
 
 /** 修改按钮：仅单个令牌可改（nui 围栏的文字即朗读内容） */
@@ -201,11 +224,17 @@ export const ClozeSourceEditor = forwardRef<ClozeSourceEditorApi, Props>(functio
         if (tr.docChanged) propsRef.current.onChange(sel.text);
         propsRef.current.onSelection(sel);
       },
+      nodeViews: { media: mediaView },
       handleKeyDown: (_view, e) => propsRef.current.onKeyDown(e),
       clipboardTextSerializer: (slice) => slice.content.textBetween(0, slice.content.size, "", rawOf),
       handlePaste: (v, e) => {
         const cd = e.clipboardData;
         if (!cd) return false;
+        const block = decodeNuiHtml(cd.getData("text/html") || "");
+        if (block && block.type !== "speech") {
+          insertSource(v, `\n\n${componentFence(block)}\n\n`);
+          return true;
+        }
         const hasMedia = Array.from(cd.files || []).some(isMediaFile) || extractDataImages(cd.getData("text/html") || "").length > 0;
         if (hasMedia) {
           void clipboardMediaToMarkdown(cd, propsRef.current.assetOwnerKey).then((parts) => insertSource(v, parts.join(" ")));

@@ -21,7 +21,7 @@ import { useT } from "../../lib/i18n";
 import { hasAudioToken } from "../../lib/media/audioToken";
 import { clipboardMediaToMarkdown, isAudioMedia, isImageMedia, isMediaFile, saveMediaFile } from "../../lib/media/insert";
 import { isPickingMedia, openMediaPicker } from "../../lib/media/picker";
-import AnnotToolbar from "../editor/AnnotToolbar";
+import MarkdownEditor, { type MarkdownEditorApi } from "../editor/MarkdownEditor";
 
 export interface AnnotItem {
   id: string;
@@ -112,49 +112,7 @@ export default function AnnotationPanel({
   const [menuPos, setMenuPos] = useState<{ top: number; right: number; up: boolean } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const boxRef = useRef<HTMLElement | null>(null);
-  const editTaRef = useRef<HTMLTextAreaElement | null>(null);
-  const editImgRef = useRef<HTMLInputElement | null>(null);
-  const editAudioRef = useRef<HTMLInputElement | null>(null);
-  const editCaretRef = useRef<[number, number] | null>(null);
-  useLayoutEffect(() => {
-    const el = editTaRef.current;
-    if (!el || !editCaretRef.current) return;
-    const [s, e] = editCaretRef.current;
-    editCaretRef.current = null;
-    try { el.focus({ preventScroll: true }); el.setSelectionRange(s, e); } catch { /* 忽略 */ }
-  }, [draft, editingId]);
-  /** keep＝插在选区之后，不替换选中文字 */
-  const insertEditAtCaret = (md: string, keep = false) => {
-    const el = editTaRef.current;
-    const start = el ? (keep ? el.selectionEnd : el.selectionStart) : draft.length;
-    const end = el ? el.selectionEnd : draft.length;
-    editCaretRef.current = [start + md.length, start + md.length];
-    setDraft(draft.slice(0, start) + md + draft.slice(end));
-  };
-  const onEditPickFiles = async (files: FileList | null, kind: "image" | "audio") => {
-    if (!files || !files.length) return;
-    const parts: string[] = [];
-    for (const f of Array.from(files)) {
-      if (kind === "image" && !isImageMedia(f)) continue;
-      if (kind === "audio" && !isAudioMedia(f)) continue;
-      const md = await saveMediaFile(f, "workbench-assets");
-      if (md) parts.push(md);
-    }
-    if (parts.length) insertEditAtCaret(parts.join(" "));
-  };
-  const onEditPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const cd = e.clipboardData;
-    if (!cd) return;
-    const hasFiles = Array.from(cd.files || []).some(isMediaFile);
-    const html = cd.getData("text/html") || "";
-    const hasDataImg = !hasFiles && /<img\b[^>]*src\s*=\s*["']data:image\//i.test(html);
-    if (!hasFiles && !hasDataImg) return;
-    e.preventDefault();
-    void (async () => {
-      const parts = await clipboardMediaToMarkdown(cd, "workbench-assets");
-      if (parts.length) insertEditAtCaret(parts.join(" "));
-    })();
-  };
+  const edRef = useRef<MarkdownEditorApi>(null);
 
   // 开单（R4.2）：选单改 **fixed 视口定位**——阅读器侧栏的轨（overflow:hidden 开合动画）与列表
   // 滚动容器（overflow:auto）都会把 absolute 选单裁掉/盖住（条目靠可视区底部时实测）。
@@ -219,8 +177,9 @@ export default function AnnotationPanel({
   const sortedAnchored = sort === "time" ? [...anchored].sort((a, b) => a.time - b.time) : anchored;
   const listed = [...whole, ...sortedAnchored];
 
-  const commitEdit = (it: AnnotItem) => {
-    const next = draft.trim();
+  /** text＝null：没改过 */
+  const commitEdit = (it: AnnotItem, text: string | null) => {
+    const next = (text ?? draft).trim();
     if (next !== (it.comment ?? "")) onEdit(it, next ? next : null);
     setEditingId(null);
   };
@@ -292,59 +251,24 @@ export default function AnnotationPanel({
                 {/* 「没写批注就不显示批注行」（R33）：纯高亮与无批注条目只留引文 */}
                 {editingId === it.id ? (
                   <>
-                    <textarea
-                      ref={editTaRef}
-                      className="annot-edit"
-                      data-annot-edit
-                      rows={3}
-                      value={draft}
-                      autoFocus
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={(e) => setDraft(e.target.value)}
-                      onBlur={() => { if (!isPickingMedia()) commitEdit(it); }}
-                      onPaste={onEditPaste}
-                      onKeyDown={(e) => {
-                        if (isImeComposing(e)) return; // 组字中的 Esc / Ctrl+Enter 属于输入法，不提交/不取消编辑
-                        // C-34c：Esc＝先保存再退出（commitEdit 含收起），与 AnnotationEditor 的「Esc 保存并收起」
-                        // 语义对齐（编辑契约 docs/EDIT-CONTRACT.md）——此前是「放弃」，静默丢改动。
-                        if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
+                    <div className="annot-edit" data-annot-edit onClick={(e) => e.stopPropagation()}>
+                      <MarkdownEditor
+                        ref={edRef}
+                        value={draft}
+                        onCommit={(text) => commitEdit(it, text)}
+                        onReady={() => edRef.current?.focusEnd()}
+                        onKeyDown={(e) => {
+                          if (isImeComposing(e) || e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
                           e.preventDefault();
-                          commitEdit(it);
-                        }
-                      }}
-                    />
-                    {/* v49.237 / D409：就地编辑媒体插入（图片 / 音频文件 / 朗读选中文字）+ 实时预览 */}
-                    <AnnotToolbar textarea={editTaRef} onImage={() => openMediaPicker(editImgRef.current)} onAudio={() => openMediaPicker(editAudioRef.current)} onSpeech={(md) => insertEditAtCaret(md, true)} />
-                    <input
-                      ref={editImgRef}
-                      type="file"
-                      accept="image/png,image/jpeg,image/gif,image/webp"
-                      multiple
-                      hidden
-                      data-noedit
-                      onChange={(e) => {
-                        const files = e.target.files;
-                        e.target.value = "";
-                        void onEditPickFiles(files, "image");
-                      }}
-                    />
-                    <input
-                      ref={editAudioRef}
-                      type="file"
-                      accept="audio/mpeg,audio/wav,audio/ogg,audio/mp4,.mp3,.wav,.ogg,.m4a"
-                      hidden
-                      data-noedit
-                      onChange={(e) => {
-                        const files = e.target.files;
-                        e.target.value = "";
-                        void onEditPickFiles(files, "audio");
-                      }}
-                    />
-                    {(hasAudioToken(draft) || /!\[[^\]]*\]\(/.test(draft)) && (
-                      <div className="annot-editor-preview" data-annot-preview role="group" aria-label={T("预览")}>
-                        <ReadMarkdown text={draft} />
-                      </div>
-                    )}
+                          edRef.current?.commit();
+                        }}
+                        commitOnUnmount
+                        variant="compact"
+                        toolset="card"
+                        minRows={3}
+                        ariaLabel={T("批注文字")}
+                      />
+                    </div>
                   </>
                 ) : it.comment ? (
                   /* D223：批注显示走 ReadMarkdown（批注可写 markdown/mermaid；p→div 承载块级子元素） */

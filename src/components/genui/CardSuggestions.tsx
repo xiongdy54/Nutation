@@ -29,7 +29,7 @@ export function clozePatch(d: CardDraft, next: string): Pick<CardDraft, "cloze" 
 }
 
 /** 已接受的卡收成一行：题头 + 题面（只有发音的题面靠题头辨认） */
-function acceptedText(d: CardDraft): string {
+export function acceptedText(d: CardDraft): string {
   const face = vocabFace(d?.contextPrefix, String(d?.front ?? ""));
   const text = d?.cardType === "cloze" ? parseCloze(d.cloze || face.front).render(null) : face.front;
   return [face.prefix.replace(/[:：]\s*$/, ""), mediaPreviewText(text)].filter(Boolean).join("　");

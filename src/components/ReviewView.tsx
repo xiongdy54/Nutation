@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { fsrsEngine, type Rating } from "../lib/fsrs";
 import { cardsApi, hasSourceAnchor, type CardRecord, type TodayQueue } from "../lib/cards";
 import { playVocabAudio } from "../lib/dictClient";
-import { faceAudio, savedWordAudio } from "../lib/media/cardAudio";
+import { autoSpeakTarget } from "../lib/media/cardAudio";
 import { resolveAudioHref } from "../lib/media/audioRedirects";
 import { playAudioToken } from "../lib/media/player";
 import { settingsStore } from "../lib/settings";
@@ -430,31 +430,22 @@ export default function ReviewView({
 
   // v32（M7）自动发音；v48.58（D99）改判：跟随**发音按钮的出现面**——听音卡（按钮嵌题面）出卡即读，
   // 其余单词卡（按钮嵌答案区）翻面即读；同卡同面只触发一次（翻回再翻到可再触发一次）。
+  // v49.290（D463）：读什么、在哪一面读统一由 autoSpeakTarget 决定，与点击卡面按钮同源。
   // dictAutoSpeak 默认值随 D99 改为开（§7.4 v32 追记六「默认关」作废；显式存过 false 的库不受影响）
   const autoSpokenRef = useRef<string>("");
   useEffect(() => {
     if (!current) return;
+    const face = showBack ? "back" : "front";
+    const target = autoSpeakTarget(current, face);
+    if (!target) return;
     const dj = current.dictJson;
-    // D437：没有词典快照、但卡面正文带发音按钮的卡，同样按「按钮出现在哪一面就在哪一面读」
-    const inline = dj ? null : faceAudio(current, showBack ? "back" : "front");
-    if (!dj && !inline) return;
-    const isListening = !dj ? false : dj.kind ? dj.kind === "listening" || dj.kind === "dictation" : String(current.frontMarkdown ?? "").startsWith("发音：");
-    const face = inline ? (showBack ? "back" : "front") : isListening ? "front" : showBack ? "back" : null;
-    if (!face) return;
     const key = `${current.id}:${face}`;
     if (autoSpokenRef.current === key) return;
     autoSpokenRef.current = key;
     void settingsStore.get<boolean>("app", "dictAutoSpeak", true).then((on) => {
       if (!on) return;
-      if (inline) return void playAudioToken({ id: `autospeak:${key}:${Date.now()}`, href: resolveAudioHref(inline.href), title: inline.title });
-      if (!dj) return;
-      // D420：卡片里已保存的音频优先（不随当前音色变化）；没有保存过或文件缺失才即时合成
-      const { frontMarkdown: front, backMarkdown: back } = current;
-      const saved = savedWordAudio(isListening ? [front, back] : [back, front], dj.word ?? "");
-      if (!saved) return void playVocabAudio(dj);
-      void playAudioToken({ id: `autospeak:${key}:${Date.now()}`, href: resolveAudioHref(saved.href), title: saved.title }).then((r) => {
-        if (r === "missing") void playVocabAudio(dj);
-      });
+      if (target !== "dict") void playAudioToken({ id: `autospeak:${key}:${Date.now()}`, href: resolveAudioHref(target.href), title: target.title });
+      else if (dj) void playVocabAudio(dj);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current?.id, showBack]);

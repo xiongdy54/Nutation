@@ -20,8 +20,9 @@ function scrollBoxOf(el: HTMLElement): HTMLElement | null {
   return null;
 }
 
-/** 滚动到 el，到达后调用 onArrive。已在舒适范围内则不滚动；用户自己滚动时立即让出。返回取消函数 */
-export function glideTo(el: HTMLElement, onArrive: () => void): () => void {
+/** 滚动到 el，到达后调用 onArrive。已在舒适范围内则不滚动；用户自己滚动时立即让出。返回取消函数。
+ *  covered＝容器顶部被别的面板盖住的高度，目标会停在它下面 */
+export function glideTo(el: HTMLElement, onArrive: () => void, covered: (box: HTMLElement) => number = () => 0): () => void {
   const box = scrollBoxOf(el);
   if (!box) {
     onArrive();
@@ -31,13 +32,14 @@ export function glideTo(el: HTMLElement, onArrive: () => void): () => void {
   const goal = () => {
     const b = box.getBoundingClientRect();
     const r = el.getBoundingClientRect();
-    const view = box.clientHeight;
-    const top = r.top - b.top - box.clientTop + box.scrollTop;
+    const skip = Math.min(covered(box), box.clientHeight / 2);
+    const view = box.clientHeight - skip;
+    const top = r.top - b.top - box.clientTop + box.scrollTop - skip;
     const pad = Math.max(0, Math.min(view * COMFORT, (view - r.height) / 2));
     let to = from;
     if (r.height > view || top < from + pad) to = top - pad;
     else if (top + r.height > from + view - pad) to = top + r.height + pad - view;
-    return Math.max(0, Math.min(to, box.scrollHeight - view));
+    return Math.max(0, Math.min(to, box.scrollHeight - box.clientHeight));
   };
   if (motionPreference() !== "full") {
     box.scrollTop = goal();

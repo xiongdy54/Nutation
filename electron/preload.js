@@ -45,12 +45,20 @@ contextBridge.exposeInMainWorld("settingsAPI", {
 });
 
 contextBridge.exposeInMainWorld("genuiImageAPI", {
-  candidates: (text, question) => ipcRenderer.invoke("genui:imageCandidates", text, question),
   resolve: (input) => ipcRenderer.invoke("genui:imageResolve", input),
   toAsset: (input) => ipcRenderer.invoke("genui:imageToAsset", input),
   dataUrl: (src) => ipcRenderer.invoke("genui:imageDataUrl", src),
   clearCache: () => ipcRenderer.invoke("genui:imageClearCache"),
   persons: (items) => ipcRenderer.invoke("person:resolve", items)
+});
+
+// D464：查资料与搜索服务配置（密钥只写不读）
+contextBridge.exposeInMainWorld("lookupAPI", {
+  getConfig: () => ipcRenderer.invoke("lookup:getConfig"),
+  setConfig: (patch) => ipcRenderer.invoke("lookup:setConfig", patch),
+  test: () => ipcRenderer.invoke("lookup:test"),
+  research: (id, input) => ipcRenderer.invoke("lookup:research", id, input),
+  abort: (id) => ipcRenderer.send("lookup:abort", id)
 });
 
 // D392：发音（云端 TTS + 缓存 + 制卡固化）。永不下发 Key；音频以 nuitts:// 地址给出

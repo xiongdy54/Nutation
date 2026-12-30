@@ -16,14 +16,14 @@ import { placePopover, type PopoverRect } from "../lib/popoverPlace";
 import { useDialogA11y } from "../lib/dialogA11y";
 import { ANNOT_COLORS } from "./SelectionMenu";
 import ReadMarkdown from "./editor/ReadMarkdown";
+import MarkdownEditor, { type MarkdownEditorApi } from "./editor/MarkdownEditor";
 import { inAudioPopover } from "./media/AudioChipPopover";
 import { useT } from "../lib/i18n";
 import { IconSelCardCount, IconSelCheck, IconSelTrash } from "./selectionIcons";
-// v49.237 / D409：批注编辑（Tier 2）媒体插入 / 粘贴 / 实时预览
-import { hasAudioToken } from "../lib/media/audioToken";
-import { clipboardMediaToMarkdown, isAudioMedia, isImageMedia, isMediaFile, saveMediaFile } from "../lib/media/insert";
-import { isPickingMedia, openMediaPicker } from "../lib/media/picker";
-import AnnotToolbar from "./editor/AnnotToolbar";
+import { isPickingMedia } from "../lib/media/picker";
+
+/** 编辑器弹到浮层外面的部分：点它们不算离开批注 */
+const inEditorPopup = (t: EventTarget | null) => inAudioPopover(t) || (t instanceof Element && !!t.closest("[data-editor-toolbar]"));
 
 /** 已保存态的迟到窗口：防抖落库后短暂显示「已保存」再隐去 */
 const SAVED_HINT_MS = 1400;
@@ -88,10 +88,7 @@ export default function AnnotationEditor({
   onOpenCards
 }: AnnotationEditorProps) {
   const T = useT();
-  const taRef = useRef<HTMLTextAreaElement>(null);
-  const imgInputRef = useRef<HTMLInputElement | null>(null);
-  const audioInputRef = useRef<HTMLInputElement | null>(null);
-  const pendingCaretRef = useRef<[number, number] | null>(null);
+  const edRef = useRef<MarkdownEditorApi>(null);
   const [pos, setPos] = useState<{ left: number; top: number; placement: "above" | "below" } | null>(null);
   const [text, setText] = useState(comment ?? "");
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
@@ -109,50 +106,6 @@ export default function AnnotationEditor({
   const colors = palette && palette.length ? palette : (ANNOT_COLORS as readonly string[]);
   /** D224：批注里的 Mermaid 实时预览——完整围栏闭合后才渲染，避免输入途中闪错误回落 */
   const hasMermaidPreview = /```mermaid[\s\S]*?```/.test(text);
-  /** v49.237 / D409：含媒体令牌 / 图片时同样渲染实时预览（按钮可试听） */
-  const hasMediaPreview = hasAudioToken(text) || /!\[[^\]]*\]\(/.test(text);
-  const showPreview = hasMermaidPreview || hasMediaPreview;
-  // 光标位置恢复（插入媒体令牌后）
-  useEffect(() => {
-    const el = taRef.current;
-    if (!el || !pendingCaretRef.current) return;
-    const [s, e] = pendingCaretRef.current;
-    pendingCaretRef.current = null;
-    try { el.focus({ preventScroll: true }); el.setSelectionRange(s, e); } catch { /* 忽略 */ }
-  }, [text]);
-  /** keep＝插在选区之后，不替换选中文字 */
-  const insertAtCaret = (md: string, keep = false) => {
-    const el = taRef.current;
-    const start = el ? (keep ? el.selectionEnd : el.selectionStart) : text.length;
-    const end = el ? el.selectionEnd : text.length;
-    pendingCaretRef.current = [start + md.length, start + md.length];
-    setText(text.slice(0, start) + md + text.slice(end));
-  };
-  const onPickFiles = async (files: FileList | null, kind: "image" | "audio") => {
-    if (!files || !files.length) return;
-    const parts: string[] = [];
-    for (const f of Array.from(files)) {
-      if (kind === "image" && !isImageMedia(f)) continue;
-      if (kind === "audio" && !isAudioMedia(f)) continue;
-      const md = await saveMediaFile(f, "workbench-assets");
-      if (md) parts.push(md);
-    }
-    if (parts.length) insertAtCaret(parts.join(" "));
-  };
-  const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const cd = e.clipboardData;
-    if (!cd) return;
-    const hasFiles = Array.from(cd.files || []).some(isMediaFile);
-    const html = cd.getData("text/html") || "";
-    const hasDataImg = !hasFiles && /<img\b[^>]*src\s*=\s*["']data:image\//i.test(html);
-    if (!hasFiles && !hasDataImg) return;
-    e.preventDefault();
-    void (async () => {
-      const parts = await clipboardMediaToMarkdown(cd, "workbench-assets");
-      if (parts.length) insertAtCaret(parts.join(" "));
-    })();
-  };
-
   const showSaved = () => {
     setSaveState("saved");
     if (hintRef.current) window.clearTimeout(hintRef.current);
@@ -180,7 +133,7 @@ export default function AnnotationEditor({
    * 不这样做的话，防抖计时器会随卸载被清掉 → 刚敲的字丢掉（实测：点别处消失后文字没保存）。
    */
   const closeAndSave = () => {
-    void commit(textRef.current);
+    void commit(edRef.current?.getText() ?? textRef.current);
     onClose();
   };
   const panelRef = useDialogA11y<HTMLDivElement>(closeAndSave);
@@ -195,30 +148,11 @@ export default function AnnotationEditor({
         panel.querySelector<HTMLButtonElement>("[data-del-confirmed]")?.focus({ preventScroll: true });
         return;
       }
-      const ta = taRef.current;
-      if (!ta) return;
-      ta.focus({ preventScroll: true });
-      try {
-        ta.setSelectionRange(ta.value.length, ta.value.length);
-      } catch {
-        /* 受控值切换途中偶发：忽略 */
-      }
+      edRef.current?.focusEnd();
     });
     return () => window.cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [confirmDelete]);
-
-  // 书写区自动长高：39（雨林 47）起、168 封顶；与样张 grow() 同参（行高由 CSS Token 决定）
-  useLayoutEffect(() => {
-    const ta = taRef.current;
-    if (!ta) return;
-    ta.style.height = "auto";
-    const cs = getComputedStyle(ta);
-    const max = parseFloat(cs.maxHeight) || 168;
-    const h = Math.min(max, ta.scrollHeight);
-    ta.style.height = `${h}px`;
-    ta.style.overflowY = ta.scrollHeight > h + 1 ? "auto" : "hidden";
-  }, [text, hasMermaidPreview]);
 
   // 定位：先渲染在视口外一帧等测量（与 MarkPopover/SelectionMenu 同规）
   useLayoutEffect(() => {
@@ -263,7 +197,7 @@ export default function AnnotationEditor({
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node | null;
       if (t && panelRef.current?.contains(t)) return;
-      if (inAudioPopover(t)) return; // 预览里发音按钮的「复制」
+      if (inEditorPopup(t)) return; // 工具条菜单、链接与发音浮层
       closeAndSave();
     };
     document.addEventListener("mousedown", onDown, true);
@@ -293,10 +227,10 @@ export default function AnnotationEditor({
 
   // 失焦即落库**并收起**（R37）：浮层内换焦点（点删除、点色块）不算「离开浮层」，
   // 故只在焦点移到**浮层之外**时才收，避免点删除时先写一次空批注。
-  function handleBlur(e: React.FocusEvent<HTMLTextAreaElement>) {
+  function handleBlur(e: React.FocusEvent<HTMLElement>) {
     if (isPickingMedia()) return; // 文件选择对话框打开中：不算离开浮层
     const next = e.relatedTarget as Node | null;
-    if (next && panelRef.current?.contains(next)) return;
+    if (next && (panelRef.current?.contains(next) || inEditorPopup(next))) return;
     if (downInsideRef.current) return; // 点浮层内空白 / 动作：不是离开
     closeAndSave();
   }
@@ -452,46 +386,21 @@ export default function AnnotationEditor({
         )}
       </div>
       <div className="annot-body">
-        <textarea
-          ref={taRef}
-          className="annot-ta"
-          rows={2}
-          value={text}
-          // 不放解释性小字（R38：清空＝删批注属直觉）；placeholder 只作输入提示
-          placeholder={T("写下你的想法…")}
-          aria-label={T("批注文字")}
-          onChange={(e) => setText(e.target.value)}
-          onBlur={handleBlur}
-          onPaste={onPaste}
-        />
-        {/* v49.237 / D409：批注编辑媒体插入（Tier 2）——图片 / 音频文件 / 朗读选中文字 */}
-        <AnnotToolbar textarea={taRef} onImage={() => openMediaPicker(imgInputRef.current)} onAudio={() => openMediaPicker(audioInputRef.current)} onSpeech={(md) => insertAtCaret(md, true)} />
-        <input
-          ref={imgInputRef}
-          type="file"
-          accept="image/png,image/jpeg,image/gif,image/webp"
-          multiple
-          hidden
-          data-noedit
-          onChange={(e) => {
-            const files = e.target.files;
-            e.target.value = "";
-            void onPickFiles(files, "image");
-          }}
-        />
-        <input
-          ref={audioInputRef}
-          type="file"
-          accept="audio/mpeg,audio/wav,audio/ogg,audio/mp4,.mp3,.wav,.ogg,.m4a"
-          hidden
-          data-noedit
-          onChange={(e) => {
-            const files = e.target.files;
-            e.target.value = "";
-            void onPickFiles(files, "audio");
-          }}
-        />
-        {showPreview && (
+        <div className="annot-ta" onBlur={handleBlur}>
+          <MarkdownEditor
+            ref={edRef}
+            value={text}
+            onChange={setText}
+            onCommit={() => undefined}
+            onReady={() => edRef.current?.focusEnd()}
+            onEscape={closeAndSave}
+            variant="compact"
+            toolset="card"
+            placeholder={T("写下你的想法…")}
+            ariaLabel={T("批注文字")}
+          />
+        </div>
+        {hasMermaidPreview && (
           <div className="annot-editor-preview" data-annot-preview role="group" aria-label={T("预览")}>
             <ReadMarkdown text={text} />
           </div>

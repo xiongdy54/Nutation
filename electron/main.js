@@ -291,13 +291,27 @@ protocol.registerSchemesAsPrivileged([
 // 求值定格），仍晚于 setPath；initDb 显式注入 dataDir 时 configure 同值覆盖。
 const { SETTINGS_FILE, readSettings, writeSettings } = require("./settingsStore");
 
+// D464：找图与查资料的 Agent；先清掉已退役的设置键
+const { createAgentService, registerAgentIpc, retireSettings } = require("./agent");
+try { const s = readSettings(); if (retireSettings(s)) writeSettings(s); } catch { /* 清理失败不阻塞启动 */ }
+const netFetch = require("./agent/netFetch").createNetFetch(net);
+const agentService = createAgentService({
+  userData: app.getPath("userData"),
+  fetch: netFetch,
+  chatStream: (req, send) => require("./ai").chatStream(req, send),
+  vault: require("./keyVault"),
+  getSettings: readSettings
+});
+registerAgentIpc(ipcMain, agentService);
+
 const { createGenuiImage, readCachedImage } = require("./genuiImage");
 const genuiImage = createGenuiImage({
   userData: app.getPath("userData"),
   version: app.getVersion(),
-  fetch: (url, init) => net.fetch(url, init),
+  fetch: netFetch,
   getSettings: readSettings,
   atlasResolve: input => input.qid ? require("./personName").personImageNode(input.qid) : require("./genuiImageCandidates").resolveImageNode(input),
+  find: agentService.findImage,
 });
 
 ipcMain.handle("genui:imageResolve", (_e, input) => genuiImage.resolve(input || {}));
@@ -391,9 +405,7 @@ ipcMain.handle("settings:set", (_e, scope, key, value) => {
   if (scope === "app" && key === "tagsEnabled") value = value !== false;
   // v49.132 / D299：追问中自动识别制卡意图（默认开，仅严格 false 为关；与 src/lib/genuiSettings.ts 读侧同规）
   if (scope === "app" && key === "genuiAutoCards") value = value !== false;
-  // v49.281 / D454：由 AI 安排解释内容（默认关，仅严格 true 为开；读侧同规）
-  if (scope === "app" && key === "explainOutline") value = value === true;
-  if (scope === "app" && (key === "genuiImages" || key === "genuiImageSearch")) value = value !== false;
+  if (scope === "app" && (key === "genuiImages" || key === "webAccess")) value = value !== false;
   if (scope === "app" && key === "genuiImageRelay") value = require("./genuiImageSources").normalizeImageRelay(value);
   if (scope === "app" && key === "cardFaceExtras") {
     const src = value && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -2071,12 +2083,6 @@ ipcMain.handle("atlas:neighbors", (_e, id, opts) => require("./kgService").atlas
 // D424：人物名牌的本名（本机全谱优先，本机没有此人时才查既有在线分片）
 ipcMain.handle("person:resolve", (_e, items) => require("./personName").createPersonNames().resolve(items));
 ipcMain.handle("atlas:candidates", (_e, text, opts) => require("./atlas").candidates(String(text || ""), opts || {}));
-// D369 / T6：配图候选只读本地 Atlas；question 只在本地参与名称匹配，不进入任何外部请求。
-ipcMain.handle("genui:imageCandidates", (_e, text, question) => {
-  const appSettings = readSettings().app || {};
-  if (appSettings.genuiImages === false) return { items: [], enabled: false };
-  return { items: require("./genuiImageCandidates").imageCandidates(text, question, { search: appSettings.genuiImageSearch !== false }), enabled: true };
-});
 ipcMain.handle("atlas:roadmap", async (_e, targets) => {
   const g = await require("./kgService").getGraph({});
   const mastered = g.snapshot.nodes.filter((n) => n.atlasId && (n.state === "lit" || n.state === "solid" || n.state === "firm")).map((n) => n.atlasId);

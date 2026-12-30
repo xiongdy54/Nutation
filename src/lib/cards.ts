@@ -22,7 +22,6 @@ import { TAG_MAX_DEPTH, TAG_MAX_LEN, TAG_MAX_PER_CARD, type TagVocabEntry } from
 import { decide, ans, type DecisionSpec } from "./decisions";
 import { STE_BLOCKED_KINDS, presentationAppendix } from "./genui/prompt";
 import { plainLangName } from "./genui/parseDetail";
-import type { ExplainType } from "./explainTypes";
 import type { PresentationPlan } from "./genui/prompt";
 // v49.135（D302）：解释 / 制卡共用的语境包（来源行 + 前后文）
 import { explainContextBlocks, explainGroundText, formatSourceLine, type ExplainContext } from "./explainContext";
@@ -970,7 +969,16 @@ export const cardGenerator: {
     onDelta?: (acc: string) => void,
     onThinking?: (thinkChars: number) => void,
     /** v48.51（D91）：mode=ste 走 reader-explain-ste（简明解读）；缺省 general 走既有 reader-explain（逐字不动） */
-    opts?: { mode?: "general" | "ste"; matLang?: string; /** D299：判断层的呈现计划（通用 / 简明解读都注入组件说明；缺省不注入） */ presentation?: PresentationPlan; /** D452：还在生成的部分 / 确定下来的内容类型 */ onPending?: (parts: string[]) => void; onType?: (type: ExplainType) => void; /** D453：已按 AI 的编排单生成 */ onComposed?: () => void },
+    opts?: {
+      mode?: "general" | "ste";
+      matLang?: string;
+      /** 简明解读可用的组件；缺省不附组件说明 */
+      presentation?: PresentationPlan;
+      /** v49.291 / D464：由主笔写整篇，边写边派发组件；images＝配图开关。缺省只有文字 */
+      writer?: { images: boolean; nativeLangs?: string[] };
+      /** 还在生成的部分（中文键） */
+      onPending?: (parts: string[]) => void;
+    },
     /** v48.74（D118 §3④）：注册一次性取消闭包（ai:abort） */
     onCancelRegister?: (cancel: () => void) => void
   ): Promise<string>;
@@ -1311,7 +1319,7 @@ export const cardGenerator: {
       const steAppendix =
         // D299 第三轮：简明解读同样可用组件（未传呈现计划时为空串——提示词基线逐字不变）；
         // D301：追问直答不带组件；结构化模式下组件写进 JSON components
-        (question ? "" : presentationAppendix([], { catalog: opts.presentation?.catalog ?? false, ste: true, persons: opts.presentation?.persons, exclude: contract === "v7" ? ["glossary"] : [] }));
+        (question ? "" : presentationAppendix([], { catalog: opts.presentation?.catalog ?? false, persons: opts.presentation?.persons, exclude: contract === "v7" ? ["glossary"] : [] }));
       // v48.103（D148）：受控语言改写是精度任务，0.7→0.3；v49.134（D301）：再降到 0.1（同输入多次生成的差异是「不稳定」的直接来源）。
       const base: ChatMessage[] = [
         { role: "system", content: sys + (steAppendix ? "\n" + steAppendix : "") },
@@ -1330,12 +1338,10 @@ export const cardGenerator: {
     const langLine = getLocale() === "zh-CN" ? "" : `【输出语言】${steOutputLangName()}\n\n`;
     // v49.135（D302）：来源行 + 前后文（⟦⟧ 标出选文位置）；空段落不再留空行
     const blocks = explainContextBlocks(sourceText, context);
-    // v49.278（D451）：带呈现计划 → 本地编排器（固定组件、固定顺序、各路并发）
-    if (opts?.presentation) {
+    // v49.291（D464）：主笔直写 + 随写随派发组件
+    if (opts?.writer) {
       const { runExplainAgent } = await import("./explainAgent"); // 按需加载，不进首屏
-      return runExplainAgent({ text: sourceText, question, blocks, system: sys, langLine, outLang: plainLangName(steOutputLangName()), plan: opts.presentation, temperature: EXPLAIN_TEMPERATURE, onDelta, onThinking, onCancelRegister,
-        onPending: opts.onPending, onType: opts.onType, onComposed: opts.onComposed,
-        plain: (register) => cardGenerator.explain(sourceText, context, question, onDelta, onThinking, { ...opts, mode: "ste" }, register) });
+      return runExplainAgent({ text: sourceText, question, blocks, system: sys, langLine, outLang: plainLangName(steOutputLangName()), images: opts.writer.images, nativeLangs: opts.writer.nativeLangs, temperature: EXPLAIN_TEMPERATURE, onDelta, onThinking, onCancelRegister, onPending: opts.onPending });
     }
     const user = langLine + [`【选中文本】\n${sourceText}`, ...blocks, question ? `【用户追问】${question}` : "请解释这段文字。"].join("\n\n");
     // v49.237 / D409：AI 解释输出只允许 nuispeak: 令牌，其余媒体链接经 stripAiMedia 降级为纯文本
@@ -1414,8 +1420,9 @@ export function lintCard(draft: {
   tags?: string[] | null;
 }): LintIssue[] {
   const issues: LintIssue[] = [];
-  const front = draft.front || "";
-  const back = draft.back || "";
+  const plain = (s?: string | null) => (s?.includes("```nui") ? mediaPreviewText(s) : s || ""); // 组件数据不是题面文字
+  const front = plain(draft.front);
+  const back = plain(draft.back);
   const cloze = draft.cloze || "";
 
   // L11（v15 语义修正）：遮挡卡缺的是「资产/区域」，不再误判 front 文本；
@@ -1822,7 +1829,7 @@ export function buildContrastCandidates(
     if (c.cardType === "cloze") text = parseCloze(c.frontMarkdown || c.noteText).render(null);
     else if (c.cardType === "imageOcclusion") text = `[图片卡] ${c.backMarkdown || c.noteText || ""}`;
     else text = c.frontMarkdown || c.noteText;
-    text = text.replace(/\s+/g, " ").trim().slice(0, 50);
+    text = mediaPreviewText(text).replace(/\s+/g, " ").trim().slice(0, 50);
     if (!text || seen.has(text)) continue;
     seen.add(text);
     (primary && c.domain && c.domain[0] === primary ? sameDomain : rest).push(text);
@@ -2080,7 +2087,7 @@ export async function createAcceptedCard(
     await cardsApi.addIssues(issues.map((issue) => ({ cardId: created.id, ...issue, source: "lint" })));
     // 题面只有发音按钮时没有可比较的文字，不做相似检索（否则所有听音卡互相误报）
     const probe = dd.front || cloze;
-    const similar = /[\p{L}\p{N}]/u.test(mediaPreviewText(probe)) ? await similaritySearch.findSimilar(probe, 2) : [];
+    const similar = /[\p{L}\p{N}]/u.test(mediaPreviewText(probe)) ? await similaritySearch.findSimilar(probe.includes("```nui") ? mediaPreviewText(probe) : probe, 2) : [];
     if (similar.length > 0) {
       await cardsApi.addIssue({
         cardId: created.id,

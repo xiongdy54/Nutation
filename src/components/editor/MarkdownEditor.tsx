@@ -27,8 +27,9 @@ import { keydownHandler } from "@milkdown/kit/prose/keymap";
 import { Plugin, TextSelection, type Command, type EditorState } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { Fragment, Slice, type Node as ProseNode } from "@milkdown/kit/prose/model";
-import { decodeNuiHtml } from "../../lib/genui/clipboard";
-import { audioBlockItems, blockToMarkdown, parseUIBlock } from "../../lib/genui/spec";
+import { decodeNuiHtml } from "../../lib/genui/copyLazy";
+import { audioBlockItems, blockToMarkdown, componentFence, parseUIBlock } from "../../lib/genui/spec";
+import { applyEdit, mountComponent } from "./componentView";
 import katex from "katex";
 import remarkMath from "remark-math";
 import type { PopoverRect } from "../../lib/popoverPlace";
@@ -356,6 +357,71 @@ const nuiAudioBlockSchema = $nodeSchema(NUI_AUDIO_BLOCK_TYPE, () => ({
   }
 }));
 
+// ---------- v49.293 / D466：其余 nui 围栏 → 渲染好的组件（块级原子节点，未改动时往返字节不变） ----------
+const COMPONENT_TYPE = "extract_component";
+function transformComponents(node: NuiMdNode) {
+  if (node.type === "code" && node.lang === "nui" && parseUIBlock(typeof node.value === "string" ? node.value : "").ok) {
+    node.type = "nui_component";
+    return;
+  }
+  node.children?.forEach(transformComponents);
+}
+const remarkComponentPlugin = $remark("extractRemarkComponent", () => () => (tree: unknown) => {
+  if (tree && typeof tree === "object") transformComponents(tree as NuiMdNode);
+});
+const componentText = (value: string) => {
+  const r = parseUIBlock(value);
+  return r.ok ? blockToMarkdown(r.block) : value;
+};
+const componentSchema = $nodeSchema(COMPONENT_TYPE, () => ({
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: true,
+  attrs: { value: { default: "" }, meta: { default: "" } },
+  leafText: (node) => componentText(String(node.attrs.value ?? "")),
+  parseDOM: [{
+    tag: `div[data-type="component"]`,
+    getAttrs: (dom) => ({ value: (dom as HTMLElement).dataset.value ?? "", meta: (dom as HTMLElement).dataset.meta ?? "" })
+  }],
+  toDOM: (node) => ["div", { "data-type": "component", "data-value": String(node.attrs.value ?? ""), "data-meta": String(node.attrs.meta ?? "") }, componentText(String(node.attrs.value ?? ""))],
+  parseMarkdown: {
+    match: (node) => node.type === "nui_component",
+    runner: (state, node, type) => {
+      state.addNode(type, { value: String(node.value ?? ""), meta: typeof node.meta === "string" ? node.meta : "" });
+    }
+  },
+  toMarkdown: {
+    match: (node) => node.type.name === COMPONENT_TYPE,
+    runner: (state, node) => {
+      const meta = String(node.attrs.meta ?? "");
+      state.addNode("code", undefined, String(node.attrs.value ?? ""), meta ? { lang: "nui", meta } : { lang: "nui" });
+    }
+  }
+}));
+const componentViews = $prose(() => new Plugin({
+  props: {
+    nodeViews: {
+      [COMPONENT_TYPE]: (node, view, getPos) => {
+        const c = mountComponent(String(node.attrs.value ?? ""), (value, leave) => applyEdit(view, getPos(), "value", value, leave));
+        return {
+          dom: c.dom,
+          update: (next) => {
+            if (next.type.name !== COMPONENT_TYPE) return false;
+            c.update(String(next.attrs.value ?? ""));
+            return true;
+          },
+          selectNode: () => c.dom.classList.add("is-selected"),
+          deselectNode: () => c.dom.classList.remove("is-selected"),
+          stopEvent: c.owns,
+          ignoreMutation: () => true,
+          destroy: c.destroy
+        };
+      }
+    }
+  }
+}));
+
 // ---------- v49.237 / D409：内联 Markdown 插入（解析 → 取行内内容 → 替换选区） ----------
 function inlineFragmentOf(doc: ProseNode): Fragment {
   if (doc.childCount === 1 && doc.firstChild && doc.firstChild.isTextblock) return doc.firstChild.content;
@@ -392,7 +458,7 @@ function pasteAudioText(view: EditorView, text: string): boolean {
           ? schema.nodes[AUDIO_REF_TYPE].create(s.items[0])
           : s.kind === "image"
             ? schema.nodes.image.create({ src: s.src, alt: s.alt, title: "" })
-            : schema.text(s.raw)
+            : s.kind === "text" ? schema.text(s.raw) : schema.text(s.label)
       )
     )
   );
@@ -459,8 +525,8 @@ export function createExtractEditor(
         }
       })
   );
-  /** v49.132 / D299（T-G5）：生成式 UI 组件无损粘贴——剪贴板 HTML 带 data-nui 时按等价 Markdown 插入（表格→GFM 表、
-   *  公式→math 节点、步骤/层级→列表），不走 HTML 解析（KaTeX 的 HTML 会被拆成乱字）。其余粘贴原样交回默认处理。 */
+  /** v49.293 / D466：剪贴板 HTML 带 data-nui 时插入渲染好的组件（取代 D299 T-G5 的等价 Markdown）。
+   *  朗读块仍按内联发音按钮插入。其余粘贴原样交回默认处理。 */
   const nuiPaste = $prose(
     (ctx) =>
       new Plugin({
@@ -470,7 +536,7 @@ export function createExtractEditor(
             if (!html.includes("data-nui")) return false;
             const block = decodeNuiHtml(html);
             if (!block) return false;
-            const doc = ctx.get(parserCtx)(blockToMarkdown(block));
+            const doc = ctx.get(parserCtx)(block.type === "speech" ? blockToMarkdown(block) : componentFence(block));
             if (!doc || typeof doc === "string") return false;
             view.dispatch(view.state.tr.replaceSelection(new Slice(doc.content, 0, 0)).scrollIntoView());
             return true;
@@ -570,11 +636,14 @@ export function createExtractEditor(
     .use(remarkMarkPlugin)
     .use(remarkImageTitlePlugin)
     .use(remarkNuiAudioPlugin)
+    .use(remarkComponentPlugin)
     .use(inlineMathSchema)
     .use(mathBlockSchema)
     .use(markSchema)
     .use(audioRefSchema)
     .use(nuiAudioBlockSchema)
+    .use(componentSchema)
+    .use(componentViews)
     .use(dirtyProbe)
     .use(nuiPaste)
     .use(mediaPaste)
@@ -592,6 +661,8 @@ export interface MarkdownEditorApi {
   focusBlock: (index: number) => void;
   /** 光标落文档末尾并聚焦（快速记录「继续向下写」语义） */
   focusEnd: () => void;
+  /** 此刻的内容；没改过返回 null。纯读取，不影响 commit（宿主自己决定何时落库时用） */
+  getText: () => string | null;
 }
 
 export interface MarkdownEditorProps {
@@ -839,7 +910,8 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
   useImperativeHandle(ref, () => ({
     commit,
     focusBlock,
-    focusEnd
+    focusEnd,
+    getText: computeCommitText
   }));
 
   /**

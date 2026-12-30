@@ -10,6 +10,82 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.27",
+    date: "2026-12-29",
+    items: [
+      {
+        kind: "improved",
+        text: {
+          zh: "AI 解释更常用图表和组件，少写大段文字：选中外语句子时固定先显示语句拆解；选文里有可以比较的数量时会配上图表；对照、步骤、因果等内容也更多用表格和图来讲。",
+          en: "AI explanations now use charts and components more often instead of long text. Foreign-language sentences always start with a sentence breakdown, passages with comparable figures get a chart, and contrasts, steps and causes are shown as tables or diagrams more often."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "AI 解释里的图表全部重做：五十多种图统一了排版和配色，流程、时间线、层级、数据图、系统结构、拆解图等都有。AI 会按内容挑最合适的一两种，点「放大」可看宽版。以前保存的图表也会换成新样式。",
+          en: "Charts in AI explanations have been redrawn: more than fifty types share one refined style, from flows, timelines and hierarchies to data charts, system diagrams and exploded views. The AI picks the one or two that fit best; use Zoom in for a wide version. Charts you saved earlier get the new look too."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "解释里的每个组件都能直接制卡：点右上角的制卡图标，制卡台左侧会展开浮窗。点图上的文字就能遮住它制成一张卡，按住 Ctrl 可把多处合成一张，也可以自己写问题或让 AI 出题。图表、人物、实物、朗读和语句拆解会先列出现成的卡片，逐张编辑、接受。",
+          en: "Make cards from any component in an explanation: click its card icon and a panel opens beside the card desk. Click text in the figure to hide it as a card, hold Ctrl to combine several, write your own question, or ask the AI for some. Charts, people, things, speech and sentence breakdowns come with ready-made cards to edit and accept one by one."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "组件复制到批注、卡片、摘录和追问框后仍是渲染好的样子，里面的文字可以直接改。粘贴到 Word、飞书等软件时带格式，图表会附上图片；粘贴到纯文本软件时是 Markdown。",
+          en: "Components stay rendered when pasted into notes, cards, extracts and the follow-up box, and you can edit their text in place. Pasting into Word and similar apps keeps the formatting and includes a picture for charts; plain-text apps get Markdown."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "AI 解释重写：不再先判断内容类型、套用固定版式，而是围绕你可能卡住的地方直接讲。需要对比表、流程图、公式等时，AI 边写边插入，做好一个先显示一个，没做好的位置会写明正在生成什么。",
+          en: "AI explanations have been rebuilt. Instead of sorting your text into a type and filling a fixed layout, the AI explains what you're likely stuck on. Tables, flowcharts, formulas and more are added as it writes, each appearing as soon as it's ready, with a note where one is still being made."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "选中物种、食物、产品、书籍、矿石等具体东西时，解释里会显示它的图片、原名、发音、译名和一句说明。点图片可以放大。",
+          en: "Select a species, food, product, book, mineral or other concrete thing, and the explanation shows its picture, original name, pronunciation, translation and a one-line description. Click the picture to enlarge it."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "选中单词、词组或生僻字词时，AI 解释里会直接显示本机词典的内容，不用等 AI。显示哪些字段沿用「词典与查词」里的设置；选中外语句子时仍显示语句拆解。",
+          en: "Select a word, phrase or rare term, and the explanation shows your local dictionary's entry right away, without waiting for the AI. It uses the fields you chose under Dictionary & lookup. Foreign-language sentences still get the sentence breakdown."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "配图来源更多：除百科和专业图库外，AI 还会到官方网站等公开网页找图，核对是同一样东西才显示。不想让它访问网页，可在设置的「AI 服务」里关闭「允许访问公开网页」。",
+          en: "Pictures now come from more places. Besides encyclopedias and specialist libraries, the AI can look on official sites and other public pages, and only shows a picture after checking it's the right thing. To stop it visiting web pages, turn off public web access under AI service in Settings."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "可选填 Brave 或 Tavily 的搜索密钥：填写后，AI 解释遇到较新的或没把握的事实会联网查证，并列出来源。",
+          en: "You can add a Brave or Tavily search key. With one, explanations look up recent or uncertain facts online and list their sources."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复修改词典卡片的发音按钮后，复习时自动发音仍读原词的问题：现在自动播放的内容与卡片上的发音按钮一致，之前改过的卡片也会生效。",
+          en: "Fixed auto-pronounce still reading the original word after you changed the pronunciation button on a dictionary card: it now plays exactly what the button on the card plays, including on cards you edited earlier."
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.26",
     date: "2026-12-28",
     items: [

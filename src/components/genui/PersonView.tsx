@@ -4,25 +4,32 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { getLocale, useT } from "../../lib/i18n";
 import type { ImageCredit } from "../../lib/genui/imageAPI";
 import { decidePlate, dedupeDecisions, languageName, type PersonPlate, type PersonResolved, type PlateName } from "../../lib/genui/person";
-import type { ImageBlock, PersonBlock, PersonItem } from "../../lib/genui/spec";
+import { personKey as keyOf, type ImageBlock, type PersonBlock, type PersonItem } from "../../lib/genui/spec";
 import AudioChip from "../media/AudioChip";
 import { useGenUIActions } from "./GenUIContext";
+import { useFrozen } from "./frozen";
 import { ImageView, ImageViewer, useImageResolve } from "./views";
 
-const keyOf = (i: PersonItem) => JSON.stringify([i.said, i.name, i.alias, i.native, i.lang]);
 /** 收起占位时，取图快到来不及看见的不做过渡 */
 const LATE_MS = 200;
 
 /** 逐人解析并保留结果：流式生成中新增一人时，已显示的不重查、不闪 */
 function useResolvedPersons(items: PersonItem[]): Record<string, PersonResolved | null> {
-  const [got, setGot] = useState<Record<string, PersonResolved | null>>({});
+  const { get, keep } = useFrozen();
+  const [got, setGot] = useState<Record<string, PersonResolved | null>>(() => Object.fromEntries(items.flatMap((i) => {
+    const kept = get<PersonResolved>(`person:${keyOf(i)}`);
+    return kept ? [[keyOf(i), kept]] : [];
+  })));
   const asked = useRef(new Set<string>());
   const keys = items.map(keyOf).join("\n");
   useEffect(() => {
-    const todo = items.filter((i) => !asked.current.has(keyOf(i)));
+    const todo = items.filter((i) => !asked.current.has(keyOf(i)) && !get(`person:${keyOf(i)}`));
     if (!todo.length) return;
     todo.forEach((i) => asked.current.add(keyOf(i)));
-    const put = (list: (PersonResolved | null)[]) => setGot((prev) => ({ ...prev, ...Object.fromEntries(todo.map((i, n) => [keyOf(i), list[n] ?? null])) }));
+    const put = (list: (PersonResolved | null)[]) => {
+      todo.forEach((i, n) => keep(`person:${keyOf(i)}`, list[n]));
+      setGot((prev) => ({ ...prev, ...Object.fromEntries(todo.map((i, n) => [keyOf(i), list[n] ?? null])) }));
+    };
     const request = window.genuiImageAPI?.persons?.(todo);
     if (request) void request.then(put, () => put([]));
     else put([]);
@@ -61,7 +68,7 @@ function Credit({ credits }: { credits: ImageCredit[] }) {
 type PortraitState = { credit: ImageCredit | null } | null | undefined;
 
 /** 肖像：占位 → 图片；查无图或同图已在别处配出时收起 */
-function Portrait({ plate, onState }: { plate: PersonPlate; onState: (state: PortraitState) => void }) {
+function Portrait({ plate, noPic, onState }: { plate: PersonPlate; noPic?: boolean; onState: (state: PortraitState) => void }) {
   const T = useT();
   const { surface, images } = useGenUIActions();
   const locale = getLocale();
@@ -81,7 +88,7 @@ function Portrait({ plate, onState }: { plate: PersonPlate; onState: (state: Por
   const report = useRef(onState);
   report.current = onState;
   useEffect(() => { report.current(pending ? undefined : src ? { credit } : null); }, [pending, src, credit]);
-  if (gone && !late) return null;
+  if (noPic || (gone && !late)) return null;
   const img = src && <img src={src} alt={plate.subject} className={loaded ? "is-loaded" : undefined} onLoad={() => setLoaded(true)} onError={() => setResolved(null)} />;
   return <>
     {panel && src ? <button type="button" className="nui-pn-portrait" aria-label={T("原图查看")} onClick={() => setOpen(true)}>{img}</button>
@@ -90,7 +97,7 @@ function Portrait({ plate, onState }: { plate: PersonPlate; onState: (state: Por
   </>;
 }
 
-function Plate({ plate, many, hidden, portrait, onPortrait }: { plate: PersonPlate; many: boolean; hidden: boolean; portrait: PortraitState; onPortrait: (key: string, state: PortraitState) => void }) {
+function Plate({ plate, many, noPic, hidden, portrait, onPortrait }: { plate: PersonPlate; many: boolean; noPic?: boolean; hidden: boolean; portrait: PortraitState; onPortrait: (key: string, state: PortraitState) => void }) {
   const T = useT();
   const locale = getLocale();
   const credit = portrait?.credit;
@@ -100,7 +107,7 @@ function Plate({ plate, many, hidden, portrait, onPortrait }: { plate: PersonPla
   const secondLang = second ? languageName(second.lang, locale) : null;
   return (
     <figure className="nui-pn" data-person={plate.key} hidden={hidden}>
-      {plate.qid && <Portrait plate={plate} onState={(s) => onPortrait(plate.key, s)} />}
+      {plate.qid && <Portrait plate={plate} noPic={noPic} onState={(s) => onPortrait(plate.key, s)} />}
       <div className="nui-pn-main">
         <div className="nui-pn-line"><Name name={plate.main} className="nui-pn-name" /><Say name={plate.main} locale={locale} /></div>
         {sub && <div className="nui-pn-sub">{sub}</div>}
@@ -147,7 +154,7 @@ export default function PersonView({ block }: { block: PersonBlock }) {
     {plates.length > 0 && (
       <div className={`nui-person${many ? " is-many" : ""}${surface === "panel" ? "" : " nui-compact"}${shown.length ? "" : " is-pending"}`} data-nui-type="person" hidden={!kept.length}>
         {plates.map((p) => (
-          <Plate key={p.key} plate={p} many={many} portrait={states[p.key]} hidden={!kept.includes(p) || (shown.length > 0 && !shown.includes(p))}
+          <Plate key={p.key} plate={p} many={many} noPic={block.noPic} portrait={states[p.key]} hidden={!kept.includes(p) || (shown.length > 0 && !shown.includes(p))}
             onPortrait={(key, s) => setStates((prev) => ({ ...prev, [key]: s }))} />
         ))}
         {many && shownCredits.length > 0 && <Credit credits={shownCredits} />}

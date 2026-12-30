@@ -9,7 +9,9 @@ import { composePointerDown, RegenGlyph, useRegenerate } from "../media/useRegen
 import { regenerateAudio } from "../../lib/media/regenerate";
 import { copyAudioMarkdown } from "../../lib/media/copyAudio";
 import { useGenUIActions } from "./GenUIContext";
-import { speechItemAudioMarkdown } from "../../lib/genui/spec";
+import { speechItemAudioMarkdown, type SpeechBlock } from "../../lib/genui/spec";
+import { copyBlock } from "../../lib/genui/copyLazy";
+import BlockTools from "./BlockTools";
 import { isVocabSelection } from "../../lib/dict";
 import { mergeAbbreviationSplits } from "../../lib/sentenceBoundary";
 import { joinCjkBreaks, stripRuby } from "../../lib/reader/furiganaText";
@@ -265,6 +267,12 @@ export default function SpeechStudio({ text, lang }: { text: string; lang?: stri
       setBusy(false);
     }
   };
+  /** v49.293 / D466：选中了一段就用这一段，否则用全文各句 */
+  const speech = (): SpeechBlock => ({ type: "speech", items: (selText ? [selText] : sentences).map((s) => ({ text: s, lang: language, accent })) });
+  const make = () => {
+    const line = sel && words[lo] && words[lo].line === words[hi]?.line ? sentences[words[lo].line] : null;
+    actions.openCards?.(speech(), line && line !== selText ? { sentence: line, text: selText } : undefined);
+  };
   // v49.246 / D419：复制发音按钮。合成参数与浮窗「发音」一致，复制到的就是刚听到的那段
   const copyChip = async () => {
     if (!selText || busy || tooLong) return;
@@ -340,6 +348,7 @@ export default function SpeechStudio({ text, lang }: { text: string; lang?: stri
   return <div className="nui-studio" data-speech-studio ref={root}>
     <div className="nui-studio-head"><strong>{T("朗读")}</strong><select aria-label={T("朗读语言")} value={language} onChange={e => { stop(); clearSel(); setLanguage(e.target.value); }}><option value={language}>{T(LANGS.find(l => l.lang === language)?.name || language)}</option>{LANGS.filter(l => l.lang !== language).map(l => <option key={l.lang} value={l.lang}>{T(l.name)}</option>)}</select><AccentSwitch lang={language} value={accent} />
       <button type="button" className="nui-studio-icon-btn" title={playing ? T("停止") : T("逐句播放")} aria-label={playing ? T("停止") : T("逐句播放")} onClick={() => playing ? stop() : void speakSequence(sentences.map((s, i) => ({ text: s, lang: language, accent, id: `${uid}-s${i}` })))}>{playing ? <IconStop size={16} /> : <IconPlay size={16} />}</button>
+      <span onPointerDown={(e) => e.stopPropagation() /* 保留选区 */}><BlockTools onCopy={() => copyBlock(speech())} onMake={actions.openCards && make} /></span>
     </div>
     <div className={`nui-studio-lines${sel ? " has-selection" : ""}`}>{sentences.slice(0, expanded ? undefined : 6).map((sentence, i) => {
       const id = `${uid}-s${i}`;
@@ -373,7 +382,7 @@ export default function SpeechStudio({ text, lang }: { text: string; lang?: stri
     {sel && settled && selText && <div ref={popRef} className="nui-studio-pop" role="toolbar" aria-label={T("朗读")}>
       <StudioPopSpeak text={selText} id={selId} playing={selPlaying} voice={voice} kind={lo === hi ? "word" : "passage"} onPlay={() => play(selText, selId, lo === hi ? "word" : "passage")} />
       <button type="button" disabled={busy || tooLong} title={tooLong ? T("组合内容过长，请控制在 1200 字符以内") : T("复制发音按钮，可粘贴到卡片、批注或摘录")} onClick={() => void copyChip()}>{T("复制")}</button>
-      {actions.makeVocabCards && <button type="button" disabled={busy || !vocabOk} title={!vocabOk ? T("仅支持单个单词或短语（最多 3 个词、30 字以内）") : undefined} onClick={() => void makeVocab()}>{T("词典卡片")}</button>}
+      {actions.makeVocabCards && <button type="button" data-open-cards disabled={busy || !vocabOk} title={!vocabOk ? T("仅支持单个单词或短语（最多 3 个词、30 字以内）") : undefined} onClick={() => void makeVocab()}>{T("词典卡片")}</button>}
       {actions.makeCardsWithSpeech && <button type="button" disabled={busy || tooLong} title={tooLong ? T("组合内容过长，请控制在 1200 字符以内") : undefined} onClick={() => void save("ai")}>{T("AI 制卡")}</button>}
       {actions.insertSpeechToCard && <button type="button" disabled={busy || tooLong} title={tooLong ? T("组合内容过长，请控制在 1200 字符以内") : undefined} onClick={() => void save("manual")}>{T("手动制卡")}</button>}
     </div>}

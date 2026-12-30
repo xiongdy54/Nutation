@@ -8,7 +8,8 @@ export function normalizeGenuiImages(v: unknown): boolean {
   return v !== false;
 }
 
-export function normalizeGenuiImageSearch(v: unknown): boolean {
+/** D464：找图与查资料时可否访问公开网页（默认可以，仅严格 false 为关） */
+export function normalizeWebAccess(v: unknown): boolean {
   return v !== false;
 }
 
@@ -23,29 +24,29 @@ export function normalizeGenuiImageRelay(v: unknown): GenuiImageRelay {
 
 export interface GenuiImageSettings {
   enabled: boolean;
-  search: boolean;
+  webAccess: boolean;
   relay: GenuiImageRelay;
 }
 
 export async function readGenuiImageSettings(): Promise<GenuiImageSettings> {
   try {
-    const [enabled, search, relay] = await Promise.all([
+    const [enabled, webAccess, relay] = await Promise.all([
       settingsStore.get<unknown>("app", "genuiImages", true),
-      settingsStore.get<unknown>("app", "genuiImageSearch", true),
+      settingsStore.get<unknown>("app", "webAccess", true),
       settingsStore.get<unknown>("app", "genuiImageRelay", "weserv")
     ]);
     return {
       enabled: normalizeGenuiImages(enabled),
-      search: normalizeGenuiImageSearch(search),
+      webAccess: normalizeWebAccess(webAccess),
       relay: normalizeGenuiImageRelay(relay)
     };
   } catch {
-    return { enabled: true, search: true, relay: "weserv" };
+    return { enabled: true, webAccess: true, relay: "weserv" };
   }
 }
 
 export function useGenuiImageSettings(): [GenuiImageSettings, (patch: Partial<GenuiImageSettings>) => void] {
-  const [settings, setSettings] = useState({ enabled: true, search: true, relay: "weserv" as GenuiImageRelay });
+  const [settings, setSettings] = useState({ enabled: true, webAccess: true, relay: "weserv" as GenuiImageRelay });
   useEffect(() => {
     let alive = true;
     void readGenuiImageSettings().then((value) => alive && setSettings(value));
@@ -54,13 +55,13 @@ export function useGenuiImageSettings(): [GenuiImageSettings, (patch: Partial<Ge
   const update = (patch: Partial<typeof settings>) => {
     const next = {
       enabled: normalizeGenuiImages(patch.enabled ?? settings.enabled),
-      search: normalizeGenuiImageSearch(patch.search ?? settings.search),
+      webAccess: normalizeWebAccess(patch.webAccess ?? settings.webAccess),
       relay: normalizeGenuiImageRelay(patch.relay ?? settings.relay)
     };
     setSettings(next);
     for (const [key, value] of Object.entries({
       genuiImages: next.enabled,
-      genuiImageSearch: next.search,
+      webAccess: next.webAccess,
       genuiImageRelay: next.relay
     })) void settingsStore.set("app", key, value);
   };

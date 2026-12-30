@@ -4,6 +4,7 @@
 import { splitWords } from "./vocabPresets";
 import type { DictionaryEntry, PresetKind } from "./dict";
 import type { MdictEntry, MdictHit, MdictItem } from "./dictClient";
+import { isKana, toHiragana } from "./jaInflect";
 
 export const PLAIN_ID = "plain";
 export type Picks = ReadonlySet<string>;
@@ -16,6 +17,25 @@ export interface CardPart {
   kinds: PresetKind[];
   /** 由用户点选得到（AI 辨析不受自动个数限制） */
   picked: boolean;
+}
+
+/** 在线 / 摘要词条 → 与 MDict 相同的结构 */
+export function entryToHit(entry: DictionaryEntry): MdictHit {
+  const items: MdictItem[] = [
+    ...(entry.partOfSpeech ?? []).filter((p) => p && !/\d/.test(p)).map((text) => ({ t: "pos" as const, text })), // ECDICT 频次码不显示
+    ...entry.definitions.map((text) => ({ t: "def" as const, text })),
+    ...(entry.examples ?? []).map((text) => ({ t: "ex" as const, text })),
+    ...(entry.synonyms?.length ? [{ t: "syn" as const, text: entry.synonyms.join("、") }] : []),
+    ...(entry.antonyms?.length ? [{ t: "ant" as const, text: entry.antonyms.join("、") }] : []),
+    ...(entry.etymology ? [{ t: "note" as const, text: entry.etymology, label: "etymology" }] : []),
+  ];
+  const pron = String(entry.pronunciation ?? "").trim().replace(/^[/[]+|[/\]]+$/g, "");
+  const kana = entry.language === "ja" && isKana(toHiragana(pron));
+  const reading = entry.reading || (kana ? pron : "");
+  return {
+    sourceId: PLAIN_ID, name: entry.source, lang: entry.language, word: entry.normalizedWord,
+    entries: [{ id: 0, word: entry.word, reading: reading === entry.word ? "" : reading, forms: [], phons: pron && !kana ? [pron] : [], sounds: entry.audio ? [entry.audio] : [], items }],
+  };
 }
 
 const KANA = /[\u3040-\u30ff]/;

@@ -7,7 +7,7 @@
 // 「挤成一整段」。读态与编辑态统一为 breaks 语义（编辑态由 Milkdown 的 inline hardbreak 承载，
 // theme.css 让它真正断行；序列化仍保源文 \n 不变）。
 import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
-import { Children, isValidElement, type ReactNode } from "react";
+import { Children, isValidElement, useMemo, type ReactNode } from "react";
 import type { PluggableList } from "unified";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -19,6 +19,7 @@ import { isAudioHref, isBookassetAsset, NUIDICT_IMAGE_RE, NUIIMG_RE } from "../.
 import AudioChip from "../media/AudioChip";
 import MermaidDiagram from "./MermaidDiagram";
 import GenUIBlock from "../genui/GenUIBlock";
+import { mermaidDiagram } from "../../lib/genui/diagramFrom";
 
 const READ_REMARK_PLUGINS = [remarkGfm, remarkMath, remarkMark, remarkSoftBreaks];
 const READ_REHYPE_PLUGINS: PluggableList = [rehypeRaw, [rehypeSanitize, extractSanitizeSchema], rehypeKatex];
@@ -64,10 +65,16 @@ function mermaidSource(node: unknown, children: ReactNode): string {
   return reactText(children);
 }
 
+/** v49.293 / D466：看得懂的流程图用统一的图表画，其余照旧交给 mermaid */
+function Flow({ code }: { code: string }) {
+  const chart = useMemo(() => mermaidDiagram(code), [code]);
+  return chart ? <GenUIBlock source={JSON.stringify(chart)} /> : <MermaidDiagram code={code} />;
+}
+
 /** 静态组件表：身份恒定，react-markdown 不因每次渲染的新对象而重建元素树 */
 const MD_COMPONENTS: Components = {
   code({ node, className, children }) {
-    if (isMermaidLang(className)) return <MermaidDiagram code={mermaidSource(node, children)} />;
+    if (isMermaidLang(className)) return <Flow code={mermaidSource(node, children)} />;
     if (isNuiLang(className)) return <GenUIBlock source={mermaidSource(node, children)} />;
     return <code className={className}>{children}</code>;
   },

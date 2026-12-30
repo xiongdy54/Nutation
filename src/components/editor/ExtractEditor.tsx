@@ -31,7 +31,8 @@ export const ExtractEditor = forwardRef<ExtractEditorApi, ExtractEditorProps>(fu
   useImperativeHandle(ref, () => ({
     commit: () => editorRef.current?.commit(),
     focusBlock: (index: number) => editorRef.current?.focusBlock(index),
-    focusEnd: () => editorRef.current?.focusEnd()
+    focusEnd: () => editorRef.current?.focusEnd(),
+    getText: () => editorRef.current?.getText() ?? null
   }));
 
   return (

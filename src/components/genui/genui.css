@@ -40,6 +40,40 @@
 .nui-compact .nui-head { padding: 0 0 var(--sp-1); border-bottom: 0; }
 .nui-compact .nui-body { padding: 0; }
 
+/* ---------- 右上角图标（v49.293 / D466） ---------- */
+.nui-tools { display: inline-flex; gap: 2px; margin-inline-start: auto; align-self: center; flex: none; }
+.nui-icon {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color var(--dur-hover) var(--ease-theme), background-color var(--dur-hover) var(--ease-theme);
+}
+.nui-icon:hover { color: var(--accent); background: var(--accent-soft); }
+.nui-icon:focus-visible { outline: var(--bw-hairline) solid var(--accent); outline-offset: -1px; }
+/* 没有标题栏的组件：图标占右侧一列，不压住文字；配图则叠在图片右上角 */
+.nui-host { display: flex; align-items: flex-start; gap: var(--sp-2); }
+.nui-host > :first-child { flex: 1; min-width: 0; }
+.nui-host > .nui-tools:first-child { display: none; }
+.nui-host > .nui-tools { align-self: flex-start; margin-top: var(--sp-3); }
+.nui-host--image { position: relative; display: block; }
+.nui-row-tile { position: relative; }
+.nui-row-tile > .nui-tools,
+.nui-host--image > .nui-tools { position: absolute; top: var(--sp-2); right: var(--sp-2); margin: 0; border-radius: var(--radius); background: var(--surface-card); }
+
+/* ---------- 编辑面里的组件（v49.293 / D466） ---------- */
+.nui-in-editor { display: block; margin: var(--sp-3) 0; white-space: normal; border-radius: var(--radius); }
+.nui-in-editor.is-selected { outline: 2px solid var(--accent); outline-offset: 4px; }
+.nui-in-editor .nui { margin: 0; }
+.nui-field-edit { outline: var(--bw-hairline) solid var(--accent); outline-offset: 2px; border-radius: 2px; background: var(--accent-soft); cursor: text; }
+
 /* ---------- 工具条 ---------- */
 .nui-toolbar {
   display: flex;
@@ -188,88 +222,6 @@
 }
 .nui .nui-table tbody tr:last-child > * { border-bottom: 0; }
 .nui-table-corner { width: 1%; }
-
-/* ---------- 图表 ---------- */
-.nui-chart { display: block; width: 100%; height: auto; }
-.nui-grid { stroke: var(--border-subtle); stroke-width: 1; }
-.nui-baseline { stroke: var(--border-strong); stroke-width: 1; }
-.nui-axis { fill: var(--text-helper); font-family: var(--font-mono); font-size: 11px; }
-.nui-fill { fill: currentColor; }
-.nui-stroke { stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
-.nui-legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--sp-1) var(--sp-4);
-  margin-top: var(--sp-2);
-  font-size: var(--fs-meta);
-  color: var(--text-secondary);
-}
-.nui-legend-item { display: inline-flex; align-items: baseline; }
-.nui-legend-unit { color: var(--text-helper); }
-.nui-legend-note { flex-basis: 100%; color: var(--text-helper); }
-
-/* ---------- 步骤 / 时间线 ---------- */
-.nui-steps,
-.nui-timeline { list-style: none; margin: 0; padding: 0; }
-.nui-steps li {
-  display: grid;
-  grid-template-columns: 2.5em 1fr;
-  gap: var(--sp-2);
-  padding: var(--sp-2) 0;
-  border-top: var(--bw-hairline) solid var(--border-subtle);
-}
-.nui-steps li:first-child { border-top: 0; padding-top: 0; }
-.nui-steps li:last-child { padding-bottom: 0; }
-.nui-step-no { font-size: var(--fs-meta); color: var(--accent); padding-top: 0.15em; }
-.nui-step-title { font-weight: 600; font-size: var(--fs-body); }
-.nui-step-detail { margin-top: 2px; font-size: var(--fs-secondary); color: var(--text-secondary); line-height: var(--lh-prose); }
-
-.nui-timeline li {
-  position: relative;
-  display: grid;
-  grid-template-columns: 5.5em 9px 1fr;
-  gap: var(--sp-3);
-  padding-bottom: var(--sp-3);
-}
-.nui-timeline li:last-child { padding-bottom: 0; }
-.nui-timeline li::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: calc(5.5em + var(--sp-3) + 4px);
-  top: 0.9em;
-  bottom: 0;
-  border-inline-start: var(--bw-hairline) solid var(--border-subtle);
-}
-.nui-timeline li:last-child::before { display: none; }
-.nui-time {
-  font-size: var(--fs-meta);
-  font-variant-numeric: tabular-nums;
-  color: var(--accent);
-  text-align: end;
-  padding-top: 0.2em;
-  overflow-wrap: anywhere;
-}
-.nui-tick { width: 9px; height: 9px; margin-top: 0.45em; background: var(--surface-card); border: 2px solid var(--accent); box-sizing: border-box; position: relative; }
-
-/* ---------- 层级 ---------- */
-.nui-tree,
-.nui-tree-children { list-style: none; margin: 0; padding: 0; }
-.nui-tree-children { margin-inline-start: var(--sp-2); padding-inline-start: var(--sp-4); border-inline-start: var(--bw-hairline) solid var(--border-subtle); }
-.nui-tree-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-1) var(--sp-2); padding: var(--sp-1) 0; }
-.nui-tree-d0 > .nui-tree-label { font-weight: 600; font-size: var(--fs-body); }
-.nui-tree-d1 > .nui-tree-label { font-weight: 500; }
-.nui-tree-d1 > .nui-tree-label::before,
-.nui-tree-d2 > .nui-tree-label::before {
-  content: "";
-  flex: none;
-  width: var(--sp-2);
-  margin-inline-start: calc(-1 * var(--sp-4));
-  margin-inline-end: var(--sp-2);
-  align-self: center;
-  border-top: var(--bw-hairline) solid var(--border-subtle);
-}
-.nui-tree-note { font-size: var(--fs-secondary); color: var(--text-secondary); font-weight: 400; }
 
 /* ---------- 自测 ---------- */
 .nui-quiz-q { margin: 0 0 var(--sp-3); font-weight: 600; line-height: var(--lh-prose); }
@@ -546,6 +498,9 @@
 .nui-studio { display: grid; gap: var(--sp-2); }
 .nui-studio-head, .nui-studio-actions, .nui-accent { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
 .nui-studio-head strong { margin-right: auto; }
+.nui-studio-head .nui-tools { margin-inline-start: 0; }
+.nui-studio .nui-tools .nui-icon { display: grid; width: 26px; min-width: 0; height: 26px; padding: 0; border: 0; background: transparent; }
+.nui-studio .nui-tools .nui-icon:hover { background: var(--grey-1); }
 /* 工具栏控件统一为紧凑高度（对齐现有按钮）；下拉与按钮同高同圆角，
    避免原生 select 的 40px 高度撑高首行、把同行按钮压离上边框。样式与动效走皮肤 Token。 */
 .nui-accent-btn, .nui-studio button {
@@ -906,10 +861,149 @@ button.nui-pn-portrait:focus-visible { outline: var(--bw-hairline) solid var(--a
 .nui-cl-notes > div { display: flex; gap: var(--sp-2); align-items: baseline; }
 .nui .nui-cl-notes dt { flex: none; font-size: var(--fs-secondary); font-weight: 600; color: var(--text-primary); }
 
-/* ---------- D452：生成中占位——组件的位置与名称先出现，内容好了原位替换 ---------- */
-.nui-wait { background: transparent; }
-.nui-wait .nui-head { border-bottom: 0; }
-.nui-wait-lines { display: grid; gap: var(--sp-3); padding: var(--sp-2) var(--sp-3) var(--sp-4); }
-.nui-wait-lines > i { height: var(--bw-hairline); background: var(--border-strong); opacity: 0.6; }
-.nui-wait-lines > i:nth-child(2) { width: 82%; }
-.nui-wait-lines > i:nth-child(3) { width: 56%; }
+/* ---------- 实物卡（v49.291 / D464）：左图右文；无标题栏、无按钮条，只用发丝线与正文分开 ---------- */
+.nui-ent { margin: var(--sp-4) 0; border-block: var(--bw-hairline) solid var(--border-subtle); }
+.nui-ent.nui-compact { margin: var(--sp-3) 0; }
+.nui-ent.is-many { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); column-gap: var(--sp-6); }
+.nui-ent-item { min-width: 0; margin: 0; padding: var(--sp-4) 0; }
+.nui-ent.is-many .nui-ent-item { padding: var(--sp-3) 0; }
+/* D465：图与文字等高，上下齐平；文字更短时居中 */
+.nui-ent-row { display: flex; align-items: stretch; gap: var(--sp-4); min-width: 0; }
+.nui-ent.is-many .nui-ent-row { gap: var(--sp-3); }
+.nui-ent-pic {
+  position: relative;
+  flex: none;
+  display: block;
+  width: 112px;
+  min-height: 112px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--grey-1);
+  overflow: hidden;
+}
+.nui-ent.is-many .nui-ent-pic { width: 72px; min-height: 72px; }
+.nui-ent-pic.is-whole { background: transparent; }
+button.nui-ent-pic { cursor: zoom-in; }
+button.nui-ent-pic:focus-visible { outline: var(--bw-hairline) solid var(--accent); outline-offset: 2px; }
+.nui-ent-pic img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; max-width: none; margin: 0; object-fit: cover; opacity: 0; }
+/* 封面、产品、结构图裁掉边缘就认不出：完整显示 */
+.nui-ent-pic.is-whole img { object-fit: contain; }
+.nui-ent-pic img.is-loaded { opacity: 1; }
+.nui-ent-pic.is-gone { width: 0; min-height: 0; margin-inline-end: calc(-1 * var(--sp-4)); }
+.nui-ent.is-many .nui-ent-pic.is-gone { width: 0; min-height: 0; margin-inline-end: calc(-1 * var(--sp-3)); }
+.nui-ent-main { flex: 1; align-self: center; min-width: 0; }
+.nui-ent-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--sp-1); }
+.nui-ent-name { min-width: 0; color: var(--text-primary); font-size: calc(var(--fs-title-s) * 1.2); font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
+.nui-ent.is-many .nui-ent-name { font-size: var(--fs-title-s); }
+.nui-ent .audio-chip { flex: none; min-width: 28px; min-height: 28px; justify-content: center; margin: -4px 0; padding: 6px; border-color: transparent; background: transparent; color: var(--text-secondary); }
+.nui-ent .audio-chip::before { display: none; }
+.nui-ent .audio-chip:hover:not(.is-missing) { border-color: transparent; background: var(--accent-soft); color: var(--accent); }
+.nui-ent .audio-chip:focus-visible { outline: var(--bw-hairline) solid var(--accent); outline-offset: -1px; }
+.nui-ent-sub { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-2); margin-top: var(--sp-1); line-height: 1.5; }
+.nui-ent-label { color: var(--text-primary); }
+.nui-ent-reading { color: var(--text-helper); font-size: var(--fs-secondary); }
+.nui-ent-meta { display: flex; flex-wrap: wrap; gap: 0 var(--sp-3); margin-top: 2px; color: var(--text-secondary); font-size: var(--fs-secondary); line-height: 1.6; }
+.nui-ent-meta b { margin-inline-end: var(--sp-1); color: var(--text-helper); font-weight: 400; }
+.nui-ent-meta sub { font-size: 0.75em; line-height: 0; }
+/* 末行去掉行高多出的半行空，与图底齐平 */
+.nui-ent-about { margin: var(--sp-2) 0 -0.3em; color: var(--text-secondary); font-size: var(--fs-secondary); line-height: 1.6; }
+.nui-ent-credit { margin-top: var(--sp-2); overflow: hidden; color: var(--text-helper); font-size: var(--fs-meta); text-align: start; text-overflow: ellipsis; white-space: nowrap; }
+.nui-ent-credit a { color: inherit; text-decoration: underline; text-decoration-color: var(--border-subtle); text-underline-offset: 2px; }
+.nui-ent-credit a:hover { color: var(--text-secondary); text-decoration-color: currentColor; }
+@media (prefers-reduced-motion: no-preference) {
+  .nui-ent-pic { transition: width var(--dur-panel) var(--ease), margin-inline-end var(--dur-panel) var(--ease); }
+  .nui-ent-pic img { transition: opacity var(--dur-panel) var(--ease-out-soft); }
+}
+
+/* ---------- 词典（v49.292 / D465）：词条样式与侧边词典共用，这里只管多个词之间的分隔 ---------- */
+.nui-dict > * + * { margin-top: var(--sp-4); padding-top: var(--sp-4); border-top: var(--bw-hairline) solid var(--border-subtle); }
+.nui-dict-word > .dict-tabs { margin-top: var(--sp-3); }
+.nui-dict-word > .dict-tabs > button[aria-pressed="true"] { background: var(--grey-1); color: var(--text-primary); }
+.nui-dict-from { margin-top: var(--sp-3); color: var(--text-helper); font-size: var(--fs-meta); }
+.nui .nui-dict-kept { margin: 0; line-height: var(--lh-prose); }
+.nui-dict-kept > span { margin-inline: var(--sp-2); color: var(--text-secondary); font-size: var(--fs-secondary); }
+.nui-dict-kept > b { margin-inline-end: var(--sp-2); }
+
+/* ---------- 查资料（v49.291 / D464） ---------- */
+.nui .nui-res-answer { margin: 0; line-height: var(--lh-prose); color: var(--text-primary); }
+.nui-res-ref { margin-inline-start: 1px; padding: 0 2px; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: var(--fs-meta); vertical-align: super; line-height: 1; cursor: pointer; }
+.nui .nui-res-src { list-style: none; margin: var(--sp-3) 0 0; padding: var(--sp-2) 0 0; border-top: var(--bw-hairline) solid var(--border-subtle); }
+.nui .nui-res-src > li { display: flex; gap: var(--sp-2); margin: 0; padding: 2px 0; font-size: var(--fs-secondary); color: var(--text-helper); }
+.nui-res-src a { min-width: 0; overflow-wrap: anywhere; color: var(--text-secondary); text-decoration: underline; text-decoration-color: var(--border-subtle); text-underline-offset: 2px; }
+.nui-res-src a:hover { color: var(--text-primary); text-decoration-color: currentColor; }
+
+/* ---------- D464：生成中占位——一行小字写明正在做什么，好了原位替换 ---------- */
+.nui-wait { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; margin: var(--sp-4) 0; padding: var(--sp-3) 0; border-block: var(--bw-hairline) solid var(--border-subtle); color: var(--text-secondary); font-size: var(--fs-secondary); line-height: 1.5; }
+.nui-wait-text { flex: none; }
+.nui-wait-what { min-width: 0; overflow: hidden; color: var(--text-helper); text-overflow: ellipsis; white-space: nowrap; }
+.nui-wait-mark { flex: none; width: 6px; height: 6px; background: var(--accent); }
+.nui-wait--entity { min-height: 112px; }
+
+/* ---------- 遮挡卡（v49.293 / D466） ---------- */
+.nui-masked { display: contents; }
+::highlight(nui-blank) { background-color: var(--accent); color: transparent; }
+::highlight(nui-answer) { background-color: var(--accent-soft); color: var(--accent-text, var(--accent)); }
+
+/* ---------- 制卡浮窗（v49.293 / D466）：制卡台左侧的小浮窗，单列、高度随内容；候选卡就是制卡台的 .ai-draft，此处不另写卡面样式 ---------- */
+.deck-clip {
+  position: fixed;
+  top: calc(var(--sp-12) + var(--sp-2));
+  right: calc(var(--wb-w, 400px) + var(--sp-2));
+  bottom: var(--sp-2);
+  z-index: var(--z-drawer);
+  display: flex;
+  flex-direction: column;
+  width: min(440px, calc(100vw - var(--wb-w, 400px) - var(--sp-4)));
+  pointer-events: none;
+}
+.deck-clip.is-cover { top: var(--sp-2); right: var(--sp-2); width: min(440px, calc(100vw - var(--sp-4))); }
+/* 让浮窗与所点按钮同高；内容多时先让出这段空白 */
+.deck-gap { flex: 0 1000 0; min-height: 0; }
+/* 独立窗口：浮窗占上半，下半露出解释栏里的图 */
+.deck-clip.is-cover > .deck-gap { display: none; }
+.deck-clip.is-cover > .deck { max-height: 50%; }
+.deck {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(640px, 100%);
+  box-sizing: border-box;
+  overflow: hidden;
+  border: var(--bw-hairline) solid var(--border-subtle);
+  border-radius: var(--radius-popover);
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow-popover);
+  color: var(--text-primary);
+  outline: none;
+  pointer-events: auto;
+  visibility: hidden;
+  opacity: 0;
+  transform: translateX(var(--sp-2));
+  transition: opacity var(--side-dur-out) var(--side-ease-out), transform var(--side-dur-out) var(--side-ease-out), visibility 0s var(--side-dur-out);
+}
+.deck.is-open { visibility: visible; opacity: 1; transform: none; transition: opacity var(--side-dur-in) var(--side-ease-in), transform var(--side-dur-in) var(--side-ease-in); }
+/* 按钮几何与制卡台（.side-dock .btn-sm）一致 */
+.deck .btn-sm { flex: none; height: 28px; padding: 0 var(--sp-3); border-radius: var(--radius-control); font-size: var(--fs-secondary); }
+.deck .ai-actions { align-items: center; }
+.deck-body { display: flex; flex-direction: column; min-height: 0; }
+.deck-list { flex: 0 1 auto; min-width: 0; min-height: 0; overflow-y: auto; padding: var(--sp-3); }
+.deck-list > ul { display: flex; flex-direction: column; gap: var(--sp-3); margin: 0; padding: 0; list-style: none; }
+.deck-card.ai-draft { position: relative; margin: 0; transition: border-color var(--dur-hover) var(--ease-theme); }
+/* 与图上所指之处对应的卡；高亮沿用语句拆解的定位效果，铺在整张卡上 */
+.deck-card.is-linked.ai-draft { border-color: var(--accent); }
+.deck-card > .nui-parse-beacon { z-index: 1; inset: 0; border-radius: inherit; }
+:root[data-deck-link] [data-deck-source] .nui-body :is(.dg-text, td, th, li) { cursor: pointer; }
+.deck-card .ai-draft-text img { max-width: 100%; max-height: 200px; height: auto; }
+.deck-card .ai-draft-back :is(.nui, .nui-person, .nui-ent) { margin: 0; border: 0; }
+.deck-card .ai-draft-back :is(.nui-ent-item, .nui-pn) { padding: 0; }
+.deck-card .ai-draft-accepted-text { flex: 1; }
+.deck-card.ai-draft-accepted { align-items: center; }
+.deck-tip { margin: 0; font-size: var(--fs-meta); line-height: 1.6; color: var(--text-helper); }
+.deck-note { margin: 0; font-size: var(--fs-meta); line-height: 1.6; color: var(--warning); }
+.deck-list > :is(.deck-note, .deck-tip):not(:last-child) { margin-bottom: var(--sp-2); }
+.deck-ask { flex: none; display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-top: var(--bw-hairline) solid var(--border-subtle); }
+.deck-ask > input { flex: 1; min-width: 0; height: 28px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-size: var(--fs-secondary); }
+.deck-ask > input:focus { outline: none; }
+.deck-ask:focus-within { border-top-color: var(--accent); }

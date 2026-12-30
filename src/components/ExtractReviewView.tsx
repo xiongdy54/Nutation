@@ -10,6 +10,7 @@ import {
   type FocusEvent as ReactFocusEvent
 } from "react";
 import { isImeComposing } from "../lib/ime";
+import { mediaPreviewText } from "../lib/media/mediaSegments";
 import { isTextEntryTarget, isNativeControlKey, isInModal } from "../lib/keyTarget";
 import ExtractCardFace, { ExtractActionsBar, parseQuoteRanges } from "./ExtractCardFace";
 import SelectionMenu, { ANNOT_COLORS, type AnnotColor, type AnnotMarkForm } from "./SelectionMenu";
@@ -82,7 +83,7 @@ const CRUMB_NAME_LEN = 10;
 
 /** 层级名：压掉换行、取首 N 字，超出补省略号 */
 export function crumbName(text?: string | null): string {
-  const t = String(text ?? "").replace(/\s+/g, " ").trim();
+  const t = mediaPreviewText(text).replace(/\s+/g, " ").trim(); // 组件显示名称，不露源码
   return t.length > CRUMB_NAME_LEN ? `${t.slice(0, CRUMB_NAME_LEN)}…` : t;
 }
 

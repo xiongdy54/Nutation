@@ -37,7 +37,7 @@ import { libraryApi } from "./library";
 import { normalizeShape, shapeBBox, type OcclusionRect, type OcclusionShape, type OcclusionViewerHandoff } from "./occlusion";
 import { eventBus } from "./eventbus";
 import { clearUnusedPendingDockShift, getLastWorkbenchOpen, prepareDockToggle } from "./workbenchLayout";
-import { t, useT } from "./i18n";
+import { getLocale, t, useT } from "./i18n";
 import { track } from "./behavior/track";
 import type { DictPanelState } from "../components/DictPanel";
 import type { OcclusionEditorSubmit } from "../components/editor/OcclusionEditor";
@@ -49,20 +49,17 @@ import { normalizeTags } from "./tags";
 import { useTagsEnabled } from "./tagSettings";
 // v48.80（D124 / 设计稿 §11.5）：查词埋点（dict_lookup → 学习者模型词项状态）
 import { learnerApi, learnerSettings } from "./learner";
-import { routeExplainMode, type ExplainModePref } from "./explainRouter";
+import type { ExplainModePref } from "./explainRouter";
 import { settingsStore } from "./settings";
 import type { ExtractSpan } from "./readingWorkflow";
-import { decide, recordDecisionOverride, CARD_INTENT_SPEC, PRESENTATION_SPEC, presentationKinds, yes, type DecisionAnswers } from "./decisions";
-import { aiGateway } from "./ai";
-import { flattenNuiFences, imageBlockToMarkdown, type ImageBlock, type ParseBlock, type ParseItem } from "./genui/spec";
-import { plainLangName, shouldParse, type ParseDetail } from "./genui/parseDetail";
+import { decide, recordDecisionOverride, CARD_INTENT_SPEC, PRESENTATION_SPEC, presentationKinds, yes } from "./decisions";
+import { flattenNuiFences, imageBlockToMarkdown, type ImageBlock, type ParseBlock, type ParseItem, type UIBlock } from "./genui/spec";
+import type { DeckCard } from "./genui/deck";
+import { type ParseDetail } from "./genui/parseDetail";
 import type { PickRequest, PickResult } from "./genui/parsePick";
-import { isForeignSpeakable } from "./tts/accents";
 import type { PresentationPlan } from "./genui/prompt";
-import { CERTAIN, EXPLAIN_TYPE_SPEC, FIXED_TYPES, TYPE_TEXT_MAX, TYPE_TIMEOUT_MS, isExplainType, visualOf, type ExplainType } from "./explainTypes";
-import type { ImageCandidate } from "./genui/spec";
 import "./genui/imageAPI";
-import { readExplainOutline, readGenuiAutoCards } from "./genuiSettings";
+import { readGenuiAutoCards } from "./genuiSettings";
 
 /**
  * 图片区域选区的提交载荷（百分比坐标，与 occlusion_json 同口径）。
@@ -195,7 +192,6 @@ function cropImageDataUrl(dataUrl: string, bbox: OcclusionRect): Promise<string>
 export function panelRunKey(p: Pick<AiPanelState, "kind" | "text" | "batchId" | "startedAt"> | null | undefined): string {
   return p ? [p.kind, p.batchId ?? "", p.startedAt ?? "", p.text].join("|") : "";
 }
-const draftKey = (d: CardDraft) => [d.cardType, d.contextPrefix ?? "", d.cloze || d.front, d.back].join("|");
 
 /** AI 面板状态（原 Reader.tsx 内联类型，逐字搬入） */
 export interface AiPanelState {
@@ -205,8 +201,6 @@ export interface AiPanelState {
   mindmapNodeId?: string;
   /** v48.51（D91 §5.2）：解释面板携带的解读方式三态（auto=路由器解析；切换器显示用） */
   explainMode?: ExplainModePref;
-  /** v49.279 / D452：选文的内容类型；auto＝软件判断，否则为用户选定 */
-  explainType?: { type: ExplainType; auto: boolean; /** 正在等 AI 复核或编排 */ judging?: boolean; /** D453：由 AI 编排，type 只是本地初判 */ composed?: boolean };
   /** D452：还在生成的部分（中文键） */
   pendingParts?: string[];
   answer?: string;
@@ -215,10 +209,6 @@ export interface AiPanelState {
   blockReasons?: string[];
   batchId?: string;
   attachment?: CardImageAttachment;
-  /** v49.241 / D414：朗读台「词典四卡」本地模板候选（隐藏材料类型选择 / 重跑与预览 lint） */
-  localVocab?: boolean;
-  /** v49.250 / D423：本地候选的来源说明（缺省＝词典四卡） */
-  localTitle?: string;
   running: boolean;
   progress?: number;
   thinking?: number;
@@ -226,8 +216,7 @@ export interface AiPanelState {
   searching?: boolean;
   searched?: boolean;
   error?: string;
-  /** D369：本轮解释的图片候选与仅用于图片落地校验的出处。 */
-  imageCandidates?: readonly ImageCandidate[];
+  /** 组件核对所用的出处：选文与追问本身 */
   groundSource?: string;
   // M1.2：材料类型路由展示与手动覆盖
   mode?: CardGenMode;
@@ -254,7 +243,6 @@ export interface AiPanelState {
     startedAt?: number;
     thinking?: number;
     error?: string;
-    imageCandidates?: readonly ImageCandidate[];
   }[];
 }
 
@@ -264,7 +252,6 @@ export interface AskThreadItem {
   q: string;
   /** D300：本轮模型实际看到的材料（选文 + 承接的前文问答），供组件落地校验；归档条目无此字段（q 即原文） */
   src?: string;
-  imageCandidates?: readonly ImageCandidate[];
   groundSource?: string;
   answer?: string;
   running: boolean;
@@ -354,8 +341,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   /** 手动制卡引用文本（选区文本，或标记浮层「就此制卡」给出的摘录文本） */
   const [manualQuote, setManualQuote] = useState<string | null>(null);
   // v48.51（D91 §5.3）：解读方式三态（auto=默认；显式选择会话内记忆，切回 auto 恢复自动）
-  const [explainMode, setExplainMode] = useState<ExplainModePref>("auto");
-  const explainModeRef = useRef<ExplainModePref>("auto");
+  const [explainMode, setExplainMode] = useState<ExplainModePref>("general");
+  const explainModeRef = useRef<ExplainModePref>("general");
   explainModeRef.current = explainMode;
   // v48.74（D118 §3③/④）：AI 运行归属守卫 + 取消——
   // aiRunSeq：轮次序号，只有最新一轮的流回调/终态可写面板（主进程 thinkAcc 单调，「已思考」起伏
@@ -405,14 +392,11 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   }
   const aiCancelRef = useRef<{ cards: (() => void) | null; explain: (() => void) | null }>({ cards: null, explain: null });
   /** 本地制卡（词典 / 语句拆解）的先后序号：查词是异步的，后点的为准 */
-  const localRunSeq = useRef(0);
   /** 当前原句里已接受的本地候选 */
-  const localAcceptedRef = useRef<{ text: string; keys: Set<string> }>({ text: "", keys: new Set() });
   /** 正在入库的候选：连点「接受」只入库一次 */
   const acceptingRef = useRef(new Set<string>());
   function beginAIRun(kind: "cards" | "explain"): number {
     aiRunSeq.current[kind] += 1;
-    if (kind === "cards") localRunSeq.current += 1; // 还在查词的本地制卡让位给这一轮
     aiCancelRef.current[kind]?.();
     aiCancelRef.current[kind] = null;
     return aiRunSeq.current[kind];
@@ -1267,8 +1251,6 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         : p
     );
     try {
-      const imagesOn = (await settingsStore.get<boolean>("app", "genuiImages", true).catch(() => true)) !== false;
-      const ctx = cardsPanel.text;
       const answer = await cardGenerator.explain(
         cardsPanel.text,
         // v49.135（D302）：复用制卡时采集的语境（来源 + 前后文）
@@ -1276,7 +1258,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         question,
         (acc) => patchExploration(explId, { answer: acc }),
         (thinkChars) => patchExploration(explId, { thinking: thinkChars }),
-        { presentation: { kinds: [], catalog: false, loadImages: () => pickImageCandidates(ctx, ""), imagesOn, persons: true } }
+        { writer: await writerOptions() }
       );
       patchExploration(explId, { running: false, answer, startedAt: undefined, thinking: undefined });
     } catch (err) {
@@ -1317,9 +1299,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     const groundSource = [ctxText, q].filter(Boolean).join("\n");
     setThread((t) => [...t, { id, q, src: [ctxText, hist].filter(Boolean).join("\n\n"), groundSource, answer: "", running: true, startedAt: Date.now(), thinking: 0 }]);
     try {
-      // D299：制卡意图与呈现组件并行判断（意图仅弱信号时才多一次 LLM 判断；呈现恒本地）
+      // D299：制卡意图与回答并行判断（仅弱信号时才多一次 LLM 判断）
       // 开关 app.genuiAutoCards（默认开）关闭时整段跳过——不判断、不多一次 LLM 调用
-      const plan = await pickPresentation(ctxText, q);
       const intentP = readGenuiAutoCards().then((on) => (on ? decide(CARD_INTENT_SPEC, { text: q }) : null)).catch(() => null);
       const answer = await cardGenerator.explain(
         ctxText,
@@ -1328,7 +1309,7 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
         fullQ,
         (acc) => patchThread(id, { answer: acc }),
         (thinkChars) => patchThread(id, { thinking: thinkChars }),
-        { presentation: plan, onPending: (pendingParts) => patchThread(id, { pendingParts }) }
+        { writer: await writerOptions(), onPending: (pendingParts) => patchThread(id, { pendingParts }) }
       );
       patchThread(id, { running: false, answer, startedAt: undefined, thinking: undefined, pendingParts: undefined });
       // D299：「顺便帮我制卡」——高置信自动走 AI 制卡（产出仍是待勾选确认的制卡建议，不直接入库）
@@ -1446,7 +1427,6 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
 
   async function acceptDraftOnce(draft: CardDraft, draftIndex: number, edited?: Partial<CardDraft>) {
     const run = panelRunKey(cardsPanel);
-    const localText = cardsPanel?.localTitle ? cardsPanel.text : null;
     const d = { ...draft, ...edited };
     // v48.60（D101 §1.4④）：批注标签继承——草稿无标签时并入来源摘录的批注标签（用户事后可改）；
     // v48.63（D107）：标签总开关关闭时不继承（AI 卡不带标签落库）
@@ -1470,7 +1450,6 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       // v48（M15，D41-⑥）：同一导图节点产出的多卡同日只放行一张（M12 同源延后语义）
       siblingKey: mmNodeId ? `act:mindmap-${mmNodeId}` : d.siblingKey
     });
-    if (localText !== null && localAcceptedRef.current.text === localText) localAcceptedRef.current.keys.add(draftKey(draft));
     // 入库期间候选可能已换成另一批，序号不能标到新的一批上
     setCardsPanel((p) =>
       p && p.drafts && panelRunKey(p) === run
@@ -1505,76 +1484,27 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
   }
 
   // ---------- AI 解释（Phase 12；v48.51/D91 解读方式三态 + 本地路由） ----------
+  /** v49.291 / D464：通用解释由主笔直写；这里只带上配图开关与母语（判断是不是外语句子，D467） */
+  async function writerOptions(): Promise<{ images: boolean; nativeLangs: string[] }> {
+    const [images, nativeLangs] = await Promise.all([settingsStore.get<boolean>("app", "genuiImages", true).catch(() => true), readNativeLangs()]);
+    return { images: images !== false, nativeLangs };
+  }
+  /** D299：简明解读的呈现计划（本地规则、零网络）；判断失败 → 只附目录 */
+  async function pickPresentation(text: string, question: string): Promise<PresentationPlan> {
+    const kinds = await decide(PRESENTATION_SPEC, { text: text.slice(0, 4000), fields: { question } }, { localOnly: true }).then((res) => presentationKinds(res.answers, text, question, true), () => []);
+    return { kinds, catalog: true, persons: true };
+  }
+
   /**
-   * v48.51（D91 §5.3 点击行为契约）：点击即执行（无条件）；方式解析 = 显式选择 > auto=本地路由器
-   * （`routeExplainMode`，纯前端零请求）。`modeOverride` 供切换器「切换即重跑」（answer 清空重建，
-   * 流数据按 requestId 配对不串扰；v48.74（D118 §3③）起面板写路径另有轮次序号守卫——requestId 只保证
-   * 流数据不混线，不防旧流终态覆盖新面板）；材料语言取书籍语言标记（缺省时由模型自检并在标记中报告）。
+   * 点击即执行。方式＝通用解读（默认，主笔直写）或简明解读（用户手动选，会话内记忆）；D464 起不再自动判断改走哪一种。
+   * `modeOverride` 供切换器「切换即重跑」（answer 清空重建）；材料语言取书籍语言标记（缺省时由模型自检并在标记中报告）。
    */
-  // D299：解释回答的呈现计划（判断层；当前本地规则、零网络）。本地选中的组件给完整示例并标为优先；
-  // 组件目录始终附上、由模型逐条对照触发条件（多几百 token、零额外请求）；判断失败 → 只附目录
-  async function pickImageCandidates(text: string, question: string): Promise<ImageCandidate[] & { enabled?: boolean }> {
-    try {
-      const api = window.genuiImageAPI;
-      if (!api) return [];
-      const { items, enabled } = await api.candidates(text.slice(0, 4000), question.slice(0, 1000));
-      return Object.assign(items.slice(0, 5), { enabled: enabled !== false });
-    } catch {
-      return [];
-    }
-  }
-
-  /** D451：只做很快的本地判断；配图候选要查全谱库，交给编排器在正文发出后再取 */
-  async function pickPresentation(text: string, question: string, ste = false, native?: string[]): Promise<PresentationPlan> {
-    const [langs, kinds, imagesOn] = await Promise.all([
-      native ?? readNativeLangs(),
-      decide(PRESENTATION_SPEC, { text: text.slice(0, 4000), fields: { question } }, { localOnly: true }).then((res) => presentationKinds(res.answers, text, question, ste), () => []),
-      ste ? false : settingsStore.get<boolean>("app", "genuiImages", true).catch(() => true)
-    ]);
-    // v49.250 / D423：外语句子必出「语句拆解」（简明解读不出）
-    const parse = !ste && shouldParse(text, question, langs);
-    const outLang = parse ? plainLangName((await import("./steProfiles")).steOutputLangName()) : undefined;
-    return { kinds, catalog: true, imagesOn: imagesOn !== false, loadImages: () => pickImageCandidates(text, question), parse, outLang, persons: true };
-  }
-
-  /** D454：设置里开了「由 AI 安排解释内容」才编排，否则按 D452 判断类型。
-   *  D453：单个生僻字、外语单词、外语语句用固定版式；其余交给 AI 编排，本地初判只在编排失败时用。
-   *  D452 的 AI 类型判断留给不能编排的情况（用户改写过模板） */
-  async function pickExplainType(text: string, native: string[], allowPlain: boolean): Promise<Pick<PresentationPlan, "type" | "visual" | "judge" | "compose">> {
-    const foreign = !isForeignSpeakable(text, native) ? "" : shouldParse(text, "", native) ? "sentence" : "word";
-    const head = text.slice(0, TYPE_TEXT_MAX);
-    const surrounding = explainContextFor(text).surrounding;
-    const input = { text: head, fields: { foreign, surrounding: surrounding ? `${surrounding.before.slice(-300)}⟦选文⟧${surrounding.after.slice(0, 300)}` : "" } };
-    const read = (answers: DecisionAnswers) => {
-      const v = answers.type?.value;
-      const type: ExplainType = isExplainType(v) ? v : "general";
-      return { type: type === "plain" && !allowPlain ? ("general" as const) : type, visual: visualOf(answers.visual?.value) };
-    };
-    const local = EXPLAIN_TYPE_SPEC.local(input);
-    const guess = read(local);
-    const [onDevice, outline] = await Promise.all([aiGateway.getConfig().then((c) => c?.preset === "local", () => true), readExplainOutline()]);
-    const sure = (local.type?.confidence ?? 0) >= CERTAIN;
-    if (onDevice || (sure && (!outline || FIXED_TYPES.has(guess.type)))) {
-      void decide(EXPLAIN_TYPE_SPEC, input, { localOnly: true }).catch(() => undefined); // 留痕，供改判回填
-      return guess;
-    }
-    const judge = () => (sure ? Promise.resolve(guess) : decide(EXPLAIN_TYPE_SPEC, input, { timeoutMs: TYPE_TIMEOUT_MS }).then((r) => read(isExplainType(r.answers.type?.value) ? r.answers : local), () => guess));
-    return outline ? { ...guess, compose: { allowPlain, judge } } : { ...guess, judge: judge() };
-  }
-
-  /** D453：手动选的类型＝侧重方向，仍由 AI 编排；需求明确的几种与本地模型用固定版式 */
-  async function focusOn(type: ExplainType): Promise<Pick<PresentationPlan, "type" | "compose">> {
-    if (!(await readExplainOutline())) return { type };
-    const onDevice = await aiGateway.getConfig().then((c) => c?.preset === "local", () => true);
-    return onDevice || FIXED_TYPES.has(type) ? { type } : { type, compose: { focus: type } };
-  }
-
-  async function runExplain(text: string, question: string | null, modeOverride?: ExplainModePref, typeOverride?: ExplainType) {
+  async function runExplain(text: string, question: string | null, modeOverride?: ExplainModePref) {
     const pref: ExplainModePref = modeOverride ?? explainModeRef.current;
     // v48.74（D118 §3③）：新一轮开始——取消旧流；此后仅本轮 seq 的回调/终态可写面板
     const seq = beginAIRun("explain");
     setThread([]); // D123：新一轮解释＝新语境，旧追问线程退场
-    // D450：面板先出现，再做本地准备（配图候选要查全谱库）
+    // D450：面板先出现，再做本地准备
     setExplainPanel({
       kind: "explain",
       text,
@@ -1586,20 +1516,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
       thinking: 0
     });
     setExplainOpen(true); // D144 §4.3：发送/重跑/外部触发（actAIExplain、FreeSource 解释等）→ 解释板块自动展开
-    const native = await readNativeLangs();
-    // v49.250 / D423：「自动」下外语材料走普通解释（简明解读没有语句拆解）；手动选定的方式不变
-    // D452：没有追问时按内容类型决定；手动选的类型优先，「简明解读」＝长难句
-    const picked: Pick<PresentationPlan, "type" | "visual" | "judge" | "compose"> = question ? {} : typeOverride ? await focusOn(typeOverride) : pref === "ste" ? { type: "plain" } : await pickExplainType(text, native, pref === "auto");
-    const ste = question ? (pref === "auto" ? routeExplainMode(text) === "ste" && !isForeignSpeakable(text, native) : pref === "ste") : picked.type === "plain" && !picked.compose && !picked.judge;
-    const setType = (type: ExplainType, judging = false, composed = false) => {
-      if (seq !== aiRunSeq.current.explain) return;
-      setExplainPanel((p) => (p && p.kind === "explain" ? { ...p, explainType: { type, auto: !typeOverride && pref !== "ste", judging, composed } } : p));
-    };
-    if (picked.type) setType(picked.type, !!picked.compose || !!picked.judge, !!picked.compose);
-    // D299 第三轮：简明解读同样带组件（初衷是帮助理解）；判断过程不在界面展示（留痕在 decision_log）
-    const base = await pickPresentation(text, question ?? "", ste, native);
-    const parse = question ? base.parse : picked.type === "sentence";
-    const plan: PresentationPlan = { ...base, ...picked, parse, outLang: parse ? base.outLang ?? plainLangName((await import("./steProfiles")).steOutputLangName()) : undefined };
+    const ste = pref === "ste";
+    const how = ste ? { mode: "ste" as const, presentation: await pickPresentation(text, question ?? "") } : { writer: await writerOptions() };
     if (seq !== aiRunSeq.current.explain) return;
     try {
       const answer = await cardGenerator.explain(
@@ -1615,11 +1533,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
           setExplainPanel((p) => (p && p.kind === "explain" ? { ...p, thinking: thinkChars } : p));
         },
         {
-          ...(ste ? { mode: "ste" as const } : {}),
+          ...how,
           matLang: bookLangRef.current || "",
-          presentation: plan,
-          onType: (type) => setType(type),
-          onComposed: () => picked.type && setType(picked.type, false, true),
           onPending: (pendingParts) => {
             if (seq !== aiRunSeq.current.explain) return;
             setExplainPanel((p) => (p && p.kind === "explain" ? { ...p, pendingParts } : p));
@@ -1632,11 +1547,10 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     } catch (err) {
       if (seq !== aiRunSeq.current.explain) return;
       const msg = err instanceof Error ? err.message : String(err);
-      setExplainPanel((p) => ({
+      setExplainPanel(() => ({
         kind: "explain",
         text,
         explainMode: pref,
-        explainType: p?.explainType,
         running: false,
         startedAt: undefined,
         thinking: undefined,
@@ -1648,17 +1562,8 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     }
   }
 
-  /** D452：用户改内容类型 → 立即按新类型重做；"auto"＝重新判断。改判记入判断日志 */
-  function changeExplainType(t: ExplainType | "auto") {
-    const p = explainPanel;
-    if (!p || p.kind !== "explain") return;
-    if (t === "auto") return void runExplain(p.text, null, explainModeRef.current === "ste" ? "auto" : undefined);
-    if (p.explainType?.auto && !p.explainType.composed && p.explainType.type !== t) recordDecisionOverride(EXPLAIN_TYPE_SPEC.id, p.text.slice(0, TYPE_TEXT_MAX), { type: t });
-    void runExplain(p.text, null, undefined, t);
-  }
-
   /**
-   * v48.51（D91 §5.3.1/§5.2）：解读方式切换（三态，显式选择会话内记忆）。
+   * v48.51（D91 §5.3.1/§5.2）：解读方式切换（显式选择会话内记忆）。
    * 解释面板在场时切换即重跑（清空答案按新方式重发，与现有追问同一交互语法）。
    */
   function changeExplainMode(m: ExplainModePref) {
@@ -2057,13 +1962,12 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     showToast(T("已接受，进 FSRS 队列"));
   }
 
-  // v49.241 / D414：朗读台选区「词典四卡」——本地词典优先（零网络即时），未收录回落既有查词设置（仍不经 AI）；
-  // 复用词典四种卡型模板，作为候选草稿写入 cardsPanel（制卡台「AI 制卡」页签的既有候选列表）。
-  async function makeVocabCards(rawText: string, opts?: { contextText?: string; language?: string }) {
+  // v49.241 / D414：词典卡片——本地词典优先（零网络即时），未收录回落既有查词设置（仍不经 AI）。
+  // v49.293 / D466：本地候选改在制卡浮窗里列出，这里只给出草稿
+  async function vocabDrafts(rawText: string, opts?: { contextText?: string; language?: string }): Promise<CardDraft[]> {
     const raw = String(rawText ?? "").normalize("NFKC").trim();
-    if (!raw) return;
+    if (!raw) return [];
     if (!isVocabSelection(raw)) throw new Error(T("仅支持单个单词或短语（最多 3 个词、30 字以内）"));
-    const seq = ++localRunSeq.current;
     const loc = A().lookupLocator();
     const reading = buildReadingContext({
       selectedText: raw,
@@ -2080,74 +1984,75 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     } catch {
       entry = (await lookupWord(raw, langOpts)).entry;
     }
-    const sourceTitle = A().labels.sourceTitle || T("词典:{source}", { source: entry.source });
-    const drafts = buildVocabCardDrafts(entry, reading, { sourceTitle });
-    if (seq !== localRunSeq.current) return;
-    beginAIRun("cards");
-    setCardsPanel({
-      kind: "cards",
-      text: raw,
-      running: false,
-      drafts,
-      accepted: new Set<number>(),
-      blockReasons: [],
-      kps: [],
-      localVocab: true,
-      startedAt: Date.now()
-    });
-  }
-
-  /**
-   * 写入本地候选：每次制卡都换成当前内容的候选，不与上一次的混在一起。
-   * 同一原句里已经接受过的卡片仍标为已接受，回头再点同一个词不会重复入库。
-   */
-  function pushLocalDrafts(text: string, localTitle: string, drafts: CardDraft[]) {
-    beginAIRun("cards"); // 仍在生成的 AI 候选不得随后覆盖这一批
-    if (localAcceptedRef.current.text !== text) localAcceptedRef.current = { text, keys: new Set() };
-    const done = localAcceptedRef.current.keys;
-    setCardsPanel({
-      kind: "cards",
-      text,
-      running: false,
-      drafts,
-      accepted: new Set(drafts.flatMap((d, i) => (done.has(draftKey(d)) ? [i] : []))),
-      blockReasons: [],
-      kps: [],
-      localVocab: true,
-      localTitle,
-      startedAt: Date.now()
-    });
+    return buildVocabCardDrafts(entry, reading, { sourceTitle: A().labels.sourceTitle || T("词典:{source}", { source: entry.source }) });
   }
 
   /** v49.250 / D423：语句拆解 → 固定卡型候选（不经 AI）。词语的读音先查本地词典，查不到不阻塞 */
-  async function makeParseCards(block: ParseBlock, picked: ParseItem[]) {
-    if (!picked.length) return;
-    const seq = ++localRunSeq.current;
+  async function parseDrafts(block: ParseBlock, picked: ParseItem[], whole = false): Promise<CardDraft[]> {
     // D432：制卡前先按词典核对原形与读音，卡面不直接采用 AI 的写法
     const items = await (await import("./genui/parseVerify")).verifyParseItems(block, picked);
     const { buildParseDrafts, lookupForms } = await import("./genui/parseCards");
     const dict = new Map<string, DictionaryEntry>();
-    const forms = lookupForms(block, items);
-    if (forms.length) {
-      await Promise.all(
-        forms.map(async (form) => {
-          try {
-            dict.set(form, (await buildManager("local").lookup(form, { languageHint: block.lang, sentence: block.sentence })).entry);
-          } catch {
-            /* 未收录 / 未装词典：用拆解给出的读音，并在候选卡上提示未核对 */
-          }
-        })
-      );
-    }
-    if (seq !== localRunSeq.current) return; // 核对期间又点了别的词：只保留最后一次
-    pushLocalDrafts(block.sentence, T("语句拆解 · 本地生成（无需 AI）"), buildParseDrafts(block, items, { sourceTitle: A().labels.sourceTitle, dict }));
+    await Promise.all(
+      lookupForms(block, items).map(async (form) => {
+        try {
+          dict.set(form, (await buildManager("local").lookup(form, { languageHint: block.lang, sentence: block.sentence })).entry);
+        } catch {
+          /* 未收录 / 未装词典：用拆解给出的读音，并在候选卡上提示未核对 */
+        }
+      })
+    );
+    const { arrangeParse } = await import("./genui/presets");
+    return arrangeParse(block, buildParseDrafts(block, items, { sourceTitle: A().labels.sourceTitle, dict }), presetContext(), whole);
   }
 
-  async function makeContrastCards(block: ParseBlock, item: ParseItem, detail: ParseDetail) {
-    const seq = ++localRunSeq.current;
+  const presetContext = () => ({ locale: getLocale(), sourceTitle: A().labels.sourceTitle, sourceAuthor: A().labels.sourceAuthor });
+  /** v49.293 / D466：人物、实物、配图、朗读的预制卡（本地生成） */
+  async function presetDrafts(block: UIBlock, opts: { sourceText?: string; cloze?: { sentence: string; text: string }; meaning?: (sentence: string) => string | null } = {}): Promise<CardDraft[]> {
+    const p = await import("./genui/presets");
+    const ctx = { ...presetContext(), sourceText: opts.sourceText };
+    if (block.type === "person") return p.personDrafts(block, ctx);
+    if (block.type === "entity") return p.entityDrafts(block, ctx);
+    if (block.type === "image") return p.imageDrafts(block, ctx);
+    return block.type === "speech" ? p.speechDrafts(block, ctx, opts) : [];
+  }
+
+  async function contrastDrafts(block: ParseBlock, item: ParseItem, detail: ParseDetail): Promise<CardDraft[]> {
     const { buildContrastDrafts } = await import("./genui/parseCards");
-    if (seq !== localRunSeq.current) return;
-    pushLocalDrafts(block.sentence, T("语句拆解 · 本地生成（无需 AI）"), buildContrastDrafts(block, item, detail, { sourceTitle: A().labels.sourceTitle }));
+    return buildContrastDrafts(block, item, detail, { sourceTitle: A().labels.sourceTitle });
+  }
+
+  /** v49.293 / D466：接受制卡浮窗里的一张；返回入库的卡片 id，供撤销 */
+  async function acceptDeckDraft(draft: CardDraft): Promise<string[]> {
+    const d = { ...draft };
+    if (tagsEnabled && !d.tags?.length) {
+      const inherited = await inheritedExtractTags();
+      if (inherited.length) d.tags = inherited;
+    }
+    const ids = await createAcceptedCard(d, {
+      sourceTitle: A().labels.sourceTitle,
+      sourceAuthor: A().labels.sourceAuthor,
+      contextRef: A().contextRef(),
+      dictJson: d.dictJson ?? undefined,
+      siblingKey: d.siblingKey
+    });
+    eventBus.emit("cards/changed");
+    return ids;
+  }
+
+  async function undoDeckDraft(ids: string[]): Promise<void> {
+    for (const id of ids) await cardsApi.remove(id);
+    eventBus.emit("cards/changed");
+  }
+
+  /** v49.293 / D466：让 AI 从组件里挑考点，卡面由本地生成 */
+  async function pickDeckCards(block: UIBlock): Promise<DeckCard[]> {
+    const [{ deckMessages, parseDeckAnswer }, { aiGateway }, { steOutputLangName }] = await Promise.all([import("./genui/deckAi"), import("./ai"), import("./steProfiles")]);
+    try {
+      return parseDeckAnswer(await aiGateway.chat(deckMessages(block, steOutputLangName()), undefined, 0.2, undefined, undefined, "explain"), block, A().labels.sourceTitle);
+    } catch (err) {
+      throw aiSetupError(err);
+    }
   }
 
   /** v49.250 / D423：细讲一个条目（按需请求；结果由 ParseView 缓存） */
@@ -2273,7 +2178,6 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     // v48.51（D91）：解读方式三态（会话内记忆）与切换（面板在场时切换即重跑）
     explainMode,
     changeExplainMode,
-    changeExplainType,
     // v48.74（D118 §3④）：生成中「停止」——取消当前在途 AI 请求（ai:abort）
     stopAIRun,
     // 面板回调
@@ -2287,9 +2191,14 @@ export function useSelectionActions(adapter: SelectionActionsAdapter) {
     runFollowUpCards,
     runExploration,
     acceptVocabCard,
-    makeVocabCards,
-    makeParseCards,
-    makeContrastCards,
+    vocabDrafts,
+    parseDrafts,
+    presetDrafts,
+    contrastDrafts,
+    acceptDeckDraft,
+    undoDeckDraft,
+    pickDeckCards,
+    sourceTitle: () => A().labels.sourceTitle ?? null,
     explainPart,
     explainPick,
     runLookup,

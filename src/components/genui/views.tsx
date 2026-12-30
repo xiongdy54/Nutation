@@ -1,9 +1,9 @@
-// D299：白名单组件视图。只依赖 KaTeX（已有依赖）与原生 SVG，不引入图表库。
+// D299：白名单组件视图。只依赖 KaTeX（已有依赖）；图表在 components/diagram/。
 // 视觉语言＝瑞士风（docs/swiss-international-style.md）：发丝线分隔、直角（圆角走 --radius 交给皮肤）、
 // 等宽小标签、强调色只用于数据与当前态；颜色 / 间距 / 字号 / 动效一律取主题 Token（样式在 genui.css）。
 // 新增组件：spec.ts 加类型+校验+blockToMarkdown → clipboard.ts 加 blockToHtml → 这里加视图 → GenUIBlock 分支 →
 // prompt.ts 加示例与适用场景 → decisions/specs.ts 加选项与本地规则（见设计稿 §4）。
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import katex from "katex";
 import DOMPurify from "dompurify";
@@ -13,7 +13,6 @@ import {
   fmtSci,
   type AnalogyBlock,
   type BreakdownBlock,
-  type ChartBlock,
   type CompareBlock,
   type ExamplesBlock,
   type FormulaBlock,
@@ -22,11 +21,7 @@ import {
   type ImageBlock,
   type QuizBlock,
   type ScaleBlock,
-  type SpeechBlock,
-  type StepsBlock,
-  type TimelineBlock,
-  type TreeBlock,
-  type TreeNode
+  type SpeechBlock
 } from "../../lib/genui/spec";
 import { playSrc, speak, stop as stopSpeech, usePlayerMeta } from "../../lib/tts/client";
 import type { ImageResolveInput, ImageResolveResult } from "../../lib/genui/imageAPI";
@@ -34,9 +29,10 @@ import ImageLightbox, { type ImageLightboxHandle } from "../ImageLightbox";
 import { IconStopSquare, IconVolume } from "../icons";
 import { useAudioHref } from "../media/AudioChip";
 import { RegenGlyph, useRegenerate } from "../media/useRegenerate";
-import { isBookassetAudio } from "../../lib/media/audioToken";
+import { isBookassetAsset, isBookassetAudio, NUIIMG_RE } from "../../lib/media/audioToken";
 import { regenerateAudio } from "../../lib/media/regenerate";
 import { useGenUIActions } from "./GenUIContext";
+import { useFrozen } from "./frozen";
 
 const KATEX_PURIFY = { USE_PROFILES: { html: true, svg: true, mathMl: true } };
 
@@ -101,167 +97,6 @@ export function CompareView({ block }: { block: CompareBlock }) {
         </tbody>
       </table>
     </div>
-  );
-}
-
-const W = 560;
-const H = 220;
-const PAD = { l: 44, r: 8, t: 12, b: 30 };
-
-/** 「好看的」刻度步长：1 / 2 / 2.5 / 5 × 10^k，目标约 4 格 */
-function niceStep(span: number): number {
-  if (!(span > 0)) return 1;
-  const raw = span / 4;
-  const p = Math.pow(10, Math.floor(Math.log10(raw)));
-  const n = raw / p;
-  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
-}
-
-/** 轴域与刻度：含 0、两端取步长整数倍（负值同样对齐，不会出现 -2 与 0 挤在一起） */
-export function chartScale(values: number[]): { lo: number; hi: number; ticks: number[] } {
-  const max = Math.max(0, ...values);
-  const min = Math.min(0, ...values);
-  const step = niceStep(max - min || Math.abs(max) || 1);
-  const hi = Math.ceil(max / step) * step || step;
-  const lo = Math.floor(min / step) * step;
-  const ticks: number[] = [];
-  for (let t = lo; t <= hi + step / 2; t += step) ticks.push(Math.round(t / step) * step);
-  return { lo, hi, ticks };
-}
-
-/** 轴标签按字符（含中日文）截断，避免半个字 */
-const clip = (s: string, n: number) => {
-  const cs = [...s];
-  return cs.length > n ? cs.slice(0, n - 1).join("") + "…" : s;
-};
-
-export function ChartView({ block }: { block: ChartBlock }) {
-  const T = useT();
-  const all = block.series.flatMap((s) => s.values);
-  const { lo, hi, ticks } = chartScale(all);
-  const span = hi - lo || 1;
-  const iw = W - PAD.l - PAD.r;
-  const ih = H - PAD.t - PAD.b;
-  const y = (v: number) => PAD.t + ih - ((v - lo) / span) * ih;
-  const n = block.labels.length;
-  const band = iw / n;
-  const fmt = (v: number) => (Math.abs(v) >= 10000 ? v.toExponential(1) : String(Math.round(v * 100) / 100));
-  const labelMax = n > 12 ? 3 : n > 6 ? 5 : 8;
-  const tip = (s: { name: string }, i: number, v: number) => `${s.name ? s.name + " · " : ""}${block.labels[i]}：${v}${block.unit ?? ""}`;
-  return (
-    <div className="nui-chart-wrap">
-      <svg className="nui-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={block.title ?? T("图表")}>
-        {ticks.map((t, i) => (
-          <g key={i}>
-            <line x1={PAD.l} x2={W - PAD.r} y1={y(t)} y2={y(t)} className={t === 0 ? "nui-baseline" : "nui-grid"} />
-            <text x={PAD.l - 8} y={y(t) + 4} textAnchor="end" className="nui-axis">
-              {fmt(t)}
-            </text>
-          </g>
-        ))}
-        {block.kind === "bar"
-          ? block.series.map((s, si) => {
-              const bw = (band * 0.64) / block.series.length;
-              return s.values.map((v, i) => {
-                const x = PAD.l + i * band + band * 0.18 + si * bw;
-                return (
-                  <rect key={`${si}-${i}`} x={x} y={y(Math.max(0, v))} width={Math.max(1, bw - 2)} height={Math.max(1, Math.abs(y(v) - y(0)))} className={`nui-fill nui-c${si}`}>
-                    <title>{tip(s, i, v)}</title>
-                  </rect>
-                );
-              });
-            })
-          : block.series.map((s, si) => (
-              <g key={si}>
-                <polyline fill="none" className={`nui-stroke nui-c${si}`} points={s.values.map((v, i) => `${PAD.l + i * band + band / 2},${y(v)}`).join(" ")} />
-                {s.values.map((v, i) => (
-                  <rect key={i} x={PAD.l + i * band + band / 2 - 3} y={y(v) - 3} width={6} height={6} className={`nui-fill nui-c${si}`}>
-                    <title>{tip(s, i, v)}</title>
-                  </rect>
-                ))}
-              </g>
-            ))}
-        {block.labels.map((l, i) => (
-          <text key={i} x={PAD.l + i * band + band / 2} y={H - PAD.b + 18} textAnchor="middle" className="nui-axis">
-            {clip(l, labelMax)}
-          </text>
-        ))}
-      </svg>
-      {(block.series.length > 1 || block.unit || block.note) && (
-        <div className="nui-legend">
-          {block.series.length > 1 &&
-            block.series.map((s, i) => (
-              <span key={i} className="nui-legend-item">
-                <span className={`nui-swatch nui-c${i}`} aria-hidden="true" />
-                {s.name}
-              </span>
-            ))}
-          {block.unit && <span className="nui-legend-unit mono">{block.unit}</span>}
-          {block.note && <span className="nui-legend-note">{block.note}</span>}
-        </div>
-      )}
-    </div>
-  );
-}
-
-const two = (i: number) => String(i + 1).padStart(2, "0");
-
-export function StepsView({ block }: { block: StepsBlock }) {
-  return (
-    <ol className="nui-steps">
-      {block.steps.map((s, i) => (
-        <li key={i}>
-          <span className="nui-step-no mono">{two(i)}</span>
-          <div className="nui-step-text">
-            <div className="nui-step-title">{s.title}</div>
-            {s.detail && <div className="nui-step-detail">{s.detail}</div>}
-          </div>
-        </li>
-      ))}
-    </ol>
-  );
-}
-
-export function TimelineView({ block }: { block: TimelineBlock }) {
-  return (
-    <ol className="nui-timeline">
-      {block.events.map((e, i) => (
-        <li key={i}>
-          <span className="nui-time mono">{e.time}</span>
-          <span className="nui-tick" aria-hidden="true" />
-          <div className="nui-step-text">
-            <div className="nui-step-title">{e.title}</div>
-            {e.detail && <div className="nui-step-detail">{e.detail}</div>}
-          </div>
-        </li>
-      ))}
-    </ol>
-  );
-}
-
-function TreeItem({ node, depth }: { node: TreeNode; depth: number }) {
-  return (
-    <li className={`nui-tree-node nui-tree-d${depth}`}>
-      <div className="nui-tree-label">
-        <span className="nui-tree-text">{node.label}</span>
-        {node.note && <span className="nui-tree-note">{node.note}</span>}
-      </div>
-      {node.children?.length ? (
-        <ul className="nui-tree-children">
-          {node.children.map((c, i) => (
-            <TreeItem key={i} node={c} depth={depth + 1} />
-          ))}
-        </ul>
-      ) : null}
-    </li>
-  );
-}
-
-export function TreeView({ block }: { block: TreeBlock }) {
-  return (
-    <ul className="nui-tree">
-      <TreeItem node={block.root} depth={0} />
-    </ul>
   );
 }
 
@@ -465,8 +300,8 @@ export function ImageView({ block, label, qid }: { block: ImageBlock; label: str
   return <ResolvedImageView key={JSON.stringify(input)} block={block} label={label} input={input} />;
 }
 
-/** 主进程同时只取 3 张，超出的直接返回「无图」——在这里排队，四张配图 + 名牌肖像才不会丢图 */
-const IMAGE_PARALLEL = 3;
+/** 与主进程的同时取图上限一致：超出的在这里排队，不会丢图 */
+const IMAGE_PARALLEL = 6;
 let imageRunning = 0;
 const imageQueue: (() => void)[] = [];
 async function resolveQueued(input: ImageResolveInput): Promise<ImageResolveResult | null> {
@@ -486,44 +321,35 @@ async function resolveQueued(input: ImageResolveInput): Promise<ImageResolveResu
 /** 单张配图的解析状态（单图、并排行的每一格、名牌肖像共用） */
 export function useImageResolve(input: ImageResolveInput) {
   const [resolved, setResolved] = useState<ImageResolveResult | null>();
-  const [searchOpen, setSearchOpen] = useState(false);
-  const live = useRef(false);
-  const { subject, kind, alias, view, lang, cacheOnly, qid } = input;
+  const { subject, kind, alias, view, about, lang, cacheOnly, qid } = input;
   const { images } = useGenUIActions();
   const panel = !cacheOnly;
+  const { get, keep } = useFrozen();
+  const slot = `image:${kind}:${subject}`;
 
   useEffect(() => {
-    live.current = true;
     let active = true;
-    void resolveQueued({ subject, kind, alias, view, lang, cacheOnly, qid }).then((result) => { if (active) setResolved(result); }, () => { if (active) setResolved(null); });
-    return () => {
-      active = false;
-      live.current = false;
-    };
-  }, [subject, kind, alias, view, lang, cacheOnly, qid]);
+    const kept = get<ImageResolveResult>(slot);
+    if (kept) {
+      setResolved(kept);
+      return;
+    }
+    void resolveQueued({ subject, kind, alias, view, about, lang, cacheOnly, qid }).then((result) => {
+      if (!active) return;
+      if (result?.state === "ok") keep(slot, result);
+      setResolved(result);
+    }, () => { if (active) setResolved(null); });
+    return () => { active = false; };
+  }, [subject, kind, alias, view, about, lang, cacheOnly, qid, slot, get, keep]);
 
-  const search = resolved?.state === "search";
-  const src = resolved?.state !== "none" && resolved?.src && /^nuiimg:\/\/g\/[a-f0-9]{64}\.(jpg|png|webp)$/.test(resolved.src) ? resolved.src : null;
-  const searchToken = search ? resolved.searchToken : undefined;
-  const showSearchButton = !!(panel && search && !searchOpen && (src || searchToken));
-  const showImage = !!src && !showSearchButton;
+  const src = resolved?.state !== "none" && resolved?.src && (NUIIMG_RE.test(resolved.src) || isBookassetAsset(resolved.src)) ? resolved.src : null;
+  const showImage = !!src;
   // D424：登记本回答里已显示的非人物配图，名牌肖像与它是同一文件时让位
   const taken = kind !== "person" && showImage ? src : null;
   useEffect(() => (taken && images ? images.add(taken) : undefined), [taken, images]);
-  const pending = resolved === undefined || (search && searchOpen && !src);
-  const visible = panel ? pending || showImage || showSearchButton : showImage;
-
-  const openSearch = async () => {
-    setSearchOpen(true);
-    if (src || !searchToken) return;
-    try {
-      const result = await window.genuiImageAPI?.resolve({ searchToken });
-      if (live.current) setResolved(result?.src ? result : null);
-    } catch {
-      if (live.current) setResolved(null);
-    }
-  };
-  return { resolved, setResolved, panel, search, src, showSearchButton, showImage, pending, visible, openSearch };
+  const pending = resolved === undefined;
+  const visible = panel ? pending || showImage : showImage;
+  return { resolved, setResolved, panel, src, showImage, pending, visible };
 }
 type ImageResolveState = ReturnType<typeof useImageResolve>;
 
@@ -591,7 +417,7 @@ export function ImageViewer({ block, resolved, src, onClose }: { block: ImageBlo
 function ImageTile({ block, state, onRatio }: { block: ImageBlock; state: ImageResolveState; onRatio?: (ratio: number) => void }) {
   const T = useT();
   const [open, setOpen] = useState(false);
-  const { pending, showSearchButton, showImage, src, panel, openSearch, setResolved, resolved, search } = state;
+  const { pending, showImage, src, panel, setResolved, resolved } = state;
   const credit = resolved?.credit;
   const sourceUrl = panel && credit?.sourceUrl && /^https?:\/\//i.test(credit.sourceUrl) ? credit.sourceUrl : undefined;
   const img = src && <img className="nui-img" src={src} alt={block.subject}
@@ -599,20 +425,18 @@ function ImageTile({ block, state, onRatio }: { block: ImageBlock; state: ImageR
     onError={() => setResolved(null)} />;
   return <>
     {pending && <div className="nui-img-placeholder nui-note" role="status">{T("正在获取配图…")}</div>}
-    {showSearchButton && <button type="button" className="nui-tool" onClick={() => void openSearch()}>{T("找到一张搜索结果（未核实）· 点开查看")}</button>}
     {showImage && src && <>
       {panel ? <button type="button" className="nui-img-open" aria-label={T("原图查看")} onClick={() => setOpen(true)}>{img}</button> : img}
       <figcaption className="nui-img-cap">
         <span className="nui-img-name">{block.caption || block.subject}</span>
-        {(search || credit) && <span className="nui-img-src">
-          {search && T("搜索结果，未核实")}
-          {credit && <>
+        {credit && <span className="nui-img-src">
+          <>
             {credit.author && `${credit.author} · `}
             {sourceUrl ? <a href={sourceUrl} onClick={(event) => {
               event.preventDefault();
               void window.windowAPI?.openExternal(sourceUrl);
             }}>{credit.source}</a> : credit.source}
-          </>}
+          </>
         </span>}
       </figcaption>
       {open && resolved && <ImageViewer block={block} resolved={resolved} src={src} onClose={() => setOpen(false)} />}
@@ -631,7 +455,7 @@ function ResolvedImageView({ block, input }: { block: ImageBlock; label: string;
 }
 
 /** 并排行的一格：宽度按图片宽高比分配（flex-grow＝宽高比），整行因此等高 */
-function RowTile({ block, input, onVisible }: { block: ImageBlock; input: ImageResolveInput; onVisible: (ratio: number | null) => void }) {
+function RowTile({ block, input, onVisible, tools }: { block: ImageBlock; input: ImageResolveInput; onVisible: (ratio: number | null) => void; tools?: ReactNode }) {
   const state = useImageResolve(input);
   const [ratio, setRatio] = useState(0.8);
   const report = useRef(onVisible);
@@ -641,6 +465,7 @@ function RowTile({ block, input, onVisible }: { block: ImageBlock; input: ImageR
   return (
     <figure className="nui-row-tile" style={{ flexGrow: ratio, flexBasis: 0 }}>
       <ImageTile block={block} state={state} onRatio={setRatio} />
+      {state.showImage && tools}
     </figure>
   );
 }
@@ -649,7 +474,7 @@ function RowTile({ block, input, onVisible }: { block: ImageBlock; input: ImageR
  * 同一处的多张配图：一行等高并排、无外框，各自带图下小字；点任一张进入原图查看，在那里复制 / 制卡。
  * 行高封顶（--row-h）：几张竖图并排时不撑满整行，居中收窄。
  */
-export function ImageGalleryView({ blocks }: { blocks: ImageBlock[]; label: string }) {
+export function ImageGalleryView({ blocks, tools }: { blocks: ImageBlock[]; tools?: (b: ImageBlock) => ReactNode }) {
   const { surface } = useGenUIActions();
   const locale = getLocale();
   const lang = locale === "zh-CN" ? "zh" : locale;
@@ -662,7 +487,7 @@ export function ImageGalleryView({ blocks }: { blocks: ImageBlock[]; label: stri
       style={{ ["--ratio-sum" as string]: sum, ["--tiles" as string]: live.length }}>
       {blocks.map((block, i) => {
         const input = { subject: block.subject, kind: block.kind, alias: block.alias, view: block.view, lang, cacheOnly };
-        return <RowTile key={JSON.stringify(input)} block={block} input={input}
+        return <RowTile key={JSON.stringify(input)} block={block} input={input} tools={tools?.(block)}
           onVisible={(r) => setRatios((prev) => prev[i] === r ? prev : { ...prev, [i]: r })} />;
       })}
     </div>

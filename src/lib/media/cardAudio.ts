@@ -1,5 +1,5 @@
-// v49.247 / D420：复习自动发音优先播放卡片**已保存**的音频，不按当前音色重新合成。
-import { backAttachmentAudio, isBookassetAudio, isNuittsAudio, matchMarkdownLinks, parseNuispeakHref } from "./audioToken";
+// 复习自动发音的唯一取源（v49.247 / D420；v49.290 / D463 起只认卡面按钮）。
+import { backAttachmentAudio } from "./audioToken";
 
 export interface SavedCardAudio {
   href: string;
@@ -7,7 +7,7 @@ export interface SavedCardAudio {
 }
 
 /**
- * v49.264 / D437：没有词典快照的卡（AI 解释 / 语句拆解 / 手动插入）自动发音取哪个按钮——当前面的第一个音频令牌
+ * v49.264 / D437：自动发音取哪个按钮——当前面的第一个音频令牌
  * （已保存与虚拟令牌都算，与点击该按钮同一地址）；背面正文没有时取「原声」附件。该面没有发音按钮时返回 null。
  */
 export function faceAudio(
@@ -23,21 +23,24 @@ export function faceAudio(
 }
 
 /**
- * 从卡面文本（按优先顺序传入）里找该单词已保存的音频：
- * 来源文本与单词一致的优先；其次是来源未知的音频。只有别的内容（如例句）的音频时返回 null，不拿来冒充单词发音。
- * 虚拟令牌（nuispeak:）没有保存音频，不在此列。
+ * v49.290 / D463：翻到某一面时自动发音读什么。卡面有发音按钮就读当前面的第一个按钮（与点击它同一来源）；
+ * 词典快照只用于卡面完全没有按钮的存量卡（"dict"，对应旁路喇叭 VocabSpeakButton）——按钮可被用户改写，快照不会跟着变。
  */
-export function savedWordAudio(texts: (string | null | undefined)[], word: string): SavedCardAudio | null {
-  const want = String(word ?? "").trim().toLowerCase();
-  let unknown: SavedCardAudio | null = null;
-  for (const t of texts) {
-    for (const l of matchMarkdownLinks(String(t ?? ""))) {
-      if (l.image || !(isBookassetAudio(l.href) || isNuittsAudio(l.href))) continue;
-      const found = l.title ? { href: l.href, title: l.title } : { href: l.href };
-      const np = l.title ? parseNuispeakHref(l.title) : null;
-      if (!np) unknown ??= found;
-      else if (want && np.text.trim().toLowerCase() === want) return found;
-    }
-  }
-  return unknown;
+export function autoSpeakTarget(
+  card: {
+    frontMarkdown?: string | null;
+    backMarkdown?: string | null;
+    backAttachmentMarkdown?: string | null;
+    dictJson?: { kind?: string | null } | null;
+  },
+  face: "front" | "back"
+): SavedCardAudio | "dict" | null {
+  const dj = card.dictJson;
+  const front = card.frontMarkdown ?? "";
+  const listening = !!dj && (dj.kind ? dj.kind === "listening" || dj.kind === "dictation" : front.startsWith("发音："));
+  const frontAudio = backAttachmentAudio(front);
+  if (dj && !frontAudio && !backAttachmentAudio(card.backMarkdown ?? "")) return face === (listening ? "front" : "back") ? "dict" : null;
+  // 听音 / 听写卡两面都有按钮：题面已读过，翻面不重复
+  if (listening && frontAudio && face === "back") return null;
+  return faceAudio(card, face);
 }

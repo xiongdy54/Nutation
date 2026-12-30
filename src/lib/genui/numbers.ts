@@ -130,6 +130,50 @@ export function numbersIn(text: string): MaterialNumbers {
   return { all, solid: [...solid] };
 }
 
+const UNIT_WORDS = "平方公里|平方米|立方米|公里|千米|厘米|毫米|公斤|千克|毫克|千瓦时|千瓦|小时|分钟|美元|欧元|英镑|日元|人次|米|吨|克|升|亩|顷|公顷|石|斤|两|元|人|户|家|辆|台|座|所|本|册|种|倍|度|岁|天|秒|分|票|件|次|名|位|头|只|棵|℃|°C";
+/** 不是数量的写法：年月日、序号、章节页码 */
+const NOT_QUANTITY = /^\s*(?:年|月|日|号|號|世纪|世紀|章|节|節|页|頁|条|條|届|届|点钟|时(?!间)|[-/.:：]\d)/;
+const EN_UNIT = /^\s*(million|billion|trillion|thousand|hundred)?\s*(?:(?:of|more|the)\s+)?(dollars?|euros?|pounds?|people|persons?|years old|kilometers?|kilometres?|km|miles?|meters?|metres?|cm|mm|kg|kilograms?|tons?|tonnes?|grams?|hours?|minutes?|days?|liters?|litres?|times|degrees?|votes?|students?|workers?|households?|cases|deaths?)\b/i;
+
+/** 选文里可以互相比较的数量：同一单位至少两个不同的数。每组写成一行，如「46%、31%、15%」（D467） */
+export function comparableQuantities(text: string): string[] {
+  const s = String(text ?? "").normalize("NFKC").replace(/(\d)[,，](?=\d{3}(?!\d))/g, "$1");
+  const groups = new Map<string, Map<number, string>>();
+  const add = (unit: string, value: number, shown: string) => {
+    if (!Number.isFinite(value)) return;
+    const g = groups.get(unit) ?? new Map<number, string>();
+    if (!g.has(value)) g.set(value, shown.replace(/\s+/g, " ").trim());
+    groups.set(unit, g);
+  };
+  const D = `\\d+(?:\\.\\d+)?|[${HAN_CLASS}]+(?:点[${HAN_CLASS}]+)?`;
+  const read = (x: string) => (/^\d/.test(x) ? Number(x) : hanNumber(x) ?? NaN);
+  const rest = s
+    .replace(new RegExp(`百分之(${D})`, "g"), (m, n: string) => { add("%", read(n), m); return " "; })
+    .replace(new RegExp(`(${D})成(半)?(?!为|了|立|功|本|果|员|绩|就|长|熟|分|年|人|交|语|都)`, "g"), (m, n: string, half?: string) => { add("%", read(n) * 10 + (half ? 5 : 0), m); return " "; });
+  const unitRe = new RegExp(`^\\s*(?:余|多)?\\s*(万亿|萬億|千万|百万|万|萬|亿|億)?\\s*(?:余|多)?\\s*(${UNIT_WORDS})?`);
+  for (const m of rest.matchAll(new RegExp(D, "g"))) {
+    const digits = /^\d/.test(m[0]), end = m.index + m[0].length;
+    const before = rest.slice(Math.max(0, m.index - 2), m.index), after = rest.slice(end, end + 28);
+    if (/第\s*$|[A-Za-z_\d.]$/.test(before) || NOT_QUANTITY.test(after)) continue;
+    const v = read(m[0]);
+    if (PERCENT.test(after)) { add("%", v, `${m[0]}%`); continue; }
+    if (digits && EN_UNIT.test(after)) {
+      const e = EN_UNIT.exec(after)!;
+      add(e[2].toLowerCase().replace(/s$/, ""), v * (e[1] ? EN_SCALE[e[1].toLowerCase()] : 1), m[0] + e[0]);
+      continue;
+    }
+    const u = unitRe.exec(after)!;
+    const big = /[万萬亿億]/.test(m[0]) || !!u[1];
+    // 「一人」「三心二意」这类单个汉字数字多半不是数量
+    if (!digits && !big && [...m[0]].length < 2) continue;
+    const money = /[$€£¥]\s*$/.exec(before)?.[0].trim();
+    const scale = !u[1] && money ? scaleOf(after) : u[1] ? scaleOf(u[1]) : 1;
+    const unit = money ?? u[2] ?? (big ? "数" : "");
+    if (unit) add(unit, v * scale, (money ?? "") + m[0] + (u[0] || (scale > 1 ? /^\s*\w+/.exec(after)?.[0] ?? "" : "")));
+  }
+  return [...groups.values()].filter((g) => g.size >= 2).map((g) => [...g.values()].slice(0, 12).join("、"));
+}
+
 /** 图表单位里的倍数（「万辆」→ 1e4） */
 const unitScale = (unit?: string) => scaleOf(String(unit ?? "").replace(/^[（(\s]+/, ""));
 /** 按图表写出的精度比较：59 可以是 58.9，但 59.2 不行 */

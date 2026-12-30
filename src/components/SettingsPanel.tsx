@@ -78,7 +78,8 @@ import { acceptUpdateSnapshot, snapshotFromEvent, updateReasonMessage, updateSou
 // 审计 #12：平滑滚动必须同时尊重系统 prefers-reduced-motion 与应用内动效等级（body.motion-off）——
 // 显式 behavior:"smooth" 会压过 theme.css 的 scroll-behavior:auto !important，只判 matchMedia 不够。
 import { motionPreference } from "../lib/mindmap/v2/animate";
-import { useExplainOutline, useGenuiAutoCards } from "../lib/genuiSettings";
+import { useGenuiAutoCards } from "../lib/genuiSettings";
+import type { LookupConfig, LookupProvider } from "../lib/genui/imageAPI";
 import { normalizeGenuiImageRelay, readGenuiImageSettings, type GenuiImageRelay } from "../lib/genuiImageSettings";
 import BufferedInput from "./BufferedInput";
 import TtsVoicePicker from "./TtsVoicePicker";
@@ -582,31 +583,6 @@ function GenuiSettingsRow() {
   );
 }
 
-// v49.281 / D454：由 AI 安排解释内容（app.explainOutline，默认关）
-function ExplainOutlineRow() {
-  const T = useT();
-  const [on, setOn] = useExplainOutline();
-  return (
-    <div className="settings-row" data-testid="explain-outline-row">
-      <div className="settings-cell-label"><span className="settings-row-label">
-        {T("由 AI 安排解释内容")}
-        <SettingsInfo label={T("由 AI 安排解释内容")}>
-          {T("开启后，由 AI 决定每次解释讲哪几节、用哪些图示。第一段文字出现得更早，全部写完可能更慢。关闭时按内容类型使用固定版式。使用本地模型时始终用固定版式。")}
-        </SettingsInfo>
-      </span></div>
-<div className="settings-cell-controls">
-      <div className="seg-tabs seg-tabs-sm" role="group" aria-label={T("由 AI 安排解释内容")}>
-        <button className={on ? "active" : ""} aria-pressed={on} onClick={() => setOn(true)}>
-          {T("开启")}
-        </button>
-        <button className={!on ? "active" : ""} aria-pressed={!on} onClick={() => setOn(false)}>
-          {T("关闭")}
-        </button>
-      </div></div>
-    </div>
-  );
-}
-
 function GenuiImageSettingsRows() {
   const T = useT();
   const [settings, setSettings] = useState<Awaited<ReturnType<typeof readGenuiImageSettings>> | null>(null);
@@ -640,7 +616,7 @@ function GenuiImageSettingsRows() {
   const toggles = [
     {
       label: T("图片可能有助于理解时联网取图"),
-      info: T("解释里出现人物、物种、解剖结构、机械原理、艺术作品等对象时，用本地知识图谱匹配后取一张图（只显示来源与作者）。关闭后不发起任何图片请求。"),
+      info: T("解释里出现物种、物品、产品、书籍、矿石、作品、人物等具体对象时，从百科和专业图库找图，由 AI 核对后显示，并注明来源。只发送对象名称。关闭后不发起任何图片请求。"),
       on: settings.enabled,
       change: (enabled: boolean) => {
         setSettings((current) => current && { ...current, enabled });
@@ -648,12 +624,12 @@ function GenuiImageSettingsRows() {
       },
     },
     {
-      label: T("允许未核实的搜索结果兜底"),
-      info: T("本地图源没有这张图时，允许用中文搜索兜底。搜索结果不保证是同一对象，会标注「未核实」，默认折叠显示。"),
-      on: settings.search,
-      change: (search: boolean) => {
-        setSettings((current) => current && { ...current, search });
-        void settingsStore.set("app", "genuiImageSearch", search);
+      label: T("允许访问公开网页"),
+      info: T("百科和图库里没有合适的图片时，去官网等公开网页找；查资料时读取搜索到的网页。只读取，不登录，不提交内容。关闭后只使用固定的百科和图库，也不查资料。"),
+      on: settings.webAccess,
+      change: (webAccess: boolean) => {
+        setSettings((current) => current && { ...current, webAccess });
+        void settingsStore.set("app", "webAccess", webAccess);
       },
     },
   ];
@@ -704,6 +680,69 @@ function GenuiImageSettingsRows() {
               {T("保存")}
             </button>
           </div></div></div>
+      )}
+    </>
+  );
+}
+
+/** D464：查资料与找图用的搜索服务（选填）。密钥只交给主进程，读不回来 */
+function LookupServiceRows() {
+  const T = useT();
+  const [config, setConfig] = useState<LookupConfig | null>(null);
+  const [key, setKey] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void window.lookupAPI?.getConfig().then((c) => { if (alive) setConfig(c); }, () => {});
+    return () => { alive = false; };
+  }, []);
+  if (!config) return null;
+  const save = (patch: { provider?: LookupProvider; key?: string }) => {
+    setKey("");
+    setNotice("");
+    void window.lookupAPI?.setConfig(patch).then(setConfig, () => setNotice(T("保存失败")));
+  };
+  const test = async () => {
+    setBusy(true);
+    setNotice("");
+    try {
+      const r = await window.lookupAPI!.test();
+      setNotice(r.ok ? T("连接正常") : T(r.error || "测试失败"));
+    } catch {
+      setNotice(T("测试失败"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const { provider } = config;
+  const hasKey = !!provider && config.hasKey[provider];
+  return (
+    <>
+      <div className="settings-row" data-testid="lookup-provider-row">
+        <div className="settings-cell-label"><span className="settings-row-label">
+          {T("搜索服务")}
+          <SettingsInfo label={T("搜索服务")}>{T("选填。填写密钥后，AI 解释可以联网查资料并附上来源，也更容易找到合适的图片。只发送不超过 100 字的搜索词。Brave 和 Tavily 的密钥在各自官网申请。")}</SettingsInfo>
+        </span></div>
+        <div className="settings-cell-controls">
+          <Dropdown title={T("搜索服务")} value={provider || "none"} options={[{ value: "none", label: T("不使用") }, { value: "brave", label: "Brave" }, { value: "tavily", label: "Tavily" }]}
+            onChange={(v) => save({ provider: v === "brave" || v === "tavily" ? v : "" })} />
+        </div>
+      </div>
+      {provider && (
+        <div className="settings-row">
+          <div className="settings-cell-label">
+            <label className="settings-row-label" htmlFor="lookup-key">API Key</label>
+            {config.keyStorage === "session" && <span className="form-hint">{T("系统密钥库不可用，Key 只在本次运行期间有效。Linux 用户请安装并解锁 GNOME Keyring 或 KWallet。")}</span>}
+            {notice && <span className="form-hint" role="status">{notice}</span>}
+          </div>
+          <div className="settings-cell-controls">
+            <input id="lookup-key" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder={hasKey ? T("已保存；输入新 Key 可替换") : T("输入 API Key")} />
+            {key.trim() && <button type="button" className="btn btn-outline btn-sm" onClick={() => save({ key: key.trim() })}>{T("保存")}</button>}
+            {hasKey && !key.trim() && <button type="button" className="btn btn-outline btn-sm" disabled={busy} onClick={() => void test()}>{busy ? T("测试中…") : T("测试连接")}</button>}
+            {hasKey && <button type="button" className="btn btn-outline btn-sm" onClick={() => save({ key: "" })}>{T("删除")}</button>}
+          </div>
+        </div>
       )}
     </>
   );
@@ -1356,8 +1395,8 @@ function AISection() {
 </SettingsGroup>
 <SettingsGroup>
 <GenuiSettingsRow />
-<ExplainOutlineRow />
 <GenuiImageSettingsRows />
+<LookupServiceRows />
 </SettingsGroup>
 <MindmapSettingsBlock models={models} />
 </SettingsSection>
@@ -2920,7 +2959,8 @@ const OSS_ITEMS: Array<{ name: string; license: string; note?: string }> = [
   { name: "KaTeX", license: "MIT", note: "数学公式渲染" },
   { name: "DOMPurify", license: "MPL-2.0 / Apache-2.0", note: "HTML 净化" },
   { name: "JSZip", license: "MIT / GPL-3.0", note: "ZIP 处理" },
-  { name: "electron-updater", license: "MIT", note: "检查更新" }
+  { name: "electron-updater", license: "MIT", note: "检查更新" },
+  { name: "diagram-design", license: "MIT", note: "图表样式参考（cathrynlavery/diagram-design）" }
 ];
 
 function AboutSection() {

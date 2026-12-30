@@ -1,12 +1,11 @@
 // v49.265 / D438、v49.266 / D439：侧边词典的词条内容——在线摘要与各部 MDict 词典共用这一套样式。
 // 显示哪些字段由设置决定。v49.267 / D440：每个字段的条目都能点选（可多选），点一条就为它出一组候选卡，再点取消。
 import { useState, type ReactNode } from "react";
-import type { DictionaryEntry } from "../lib/dict";
 import { dictLangTag } from "../lib/dict";
-import { regenerateWordAudio, speakEntry, type MdictEntry, type MdictHit, type MdictItem } from "../lib/dictClient";
+import { regenerateWordAudio, speakEntry, type MdictEntry, type MdictItem } from "../lib/dictClient";
 import { useT } from "../lib/i18n";
-import { isKana, speechText, toHiragana } from "../lib/jaInflect";
-import { PLAIN_ID, isEtymology, pickKey, type Picks } from "../lib/dictParts";
+import { speechText } from "../lib/jaInflect";
+import { isEtymology, pickKey, type Picks } from "../lib/dictParts";
 import { locateHeadword, splitWords } from "../lib/vocabPresets";
 import { playSrc } from "../lib/tts/client";
 import { IconVolume } from "./icons";
@@ -25,25 +24,6 @@ export const FIELD_LABELS: { key: string; label: string }[] = [
   { key: "notes", label: "补充" },
   { key: "images", label: "图片" },
 ];
-
-/** 在线 / 摘要词条 → 与 MDict 相同的结构 */
-export function entryToHit(entry: DictionaryEntry): MdictHit {
-  const items: MdictItem[] = [
-    ...(entry.partOfSpeech ?? []).filter((p) => p && !/\d/.test(p)).map((text) => ({ t: "pos" as const, text })), // ECDICT 频次码不显示
-    ...entry.definitions.map((text) => ({ t: "def" as const, text })),
-    ...(entry.examples ?? []).map((text) => ({ t: "ex" as const, text })),
-    ...(entry.synonyms?.length ? [{ t: "syn" as const, text: entry.synonyms.join("、") }] : []),
-    ...(entry.antonyms?.length ? [{ t: "ant" as const, text: entry.antonyms.join("、") }] : []),
-    ...(entry.etymology ? [{ t: "note" as const, text: entry.etymology, label: "etymology" }] : []),
-  ];
-  const pron = String(entry.pronunciation ?? "").trim().replace(/^[/[]+|[/\]]+$/g, "");
-  const kana = entry.language === "ja" && isKana(toHiragana(pron));
-  const reading = entry.reading || (kana ? pron : "");
-  return {
-    sourceId: PLAIN_ID, name: entry.source, lang: entry.language, word: entry.normalizedWord,
-    entries: [{ id: 0, word: entry.word, reading: reading === entry.word ? "" : reading, forms: [], phons: pron && !kana ? [pron] : [], sounds: entry.audio ? [entry.audio] : [], items }],
-  };
-}
 
 /** 词头发音：src 为词典录音；没有录音时走配置的 TTS，再回落系统语音 */
 function WordSound({ word, reading, lang, src, onPlayed }: { word: string; reading: string; lang: string; src: string | null; onPlayed?: () => void }) {
@@ -84,18 +64,22 @@ function Field({ label, rows, limit }: { label: string; rows: ReactNode[]; limit
   );
 }
 
-export default function DictRecord({ entry, index, lang, fields, picks, sound, images, onPick, onSound, onEditImage }: {
+const NO_PICKS: Picks = new Set();
+const NO_IMAGES: Record<string, string> = {};
+
+export default function DictRecord({ entry, index, lang, fields, picks = NO_PICKS, sound, images = NO_IMAGES, onPick, onSound, onEditImage }: {
   entry: MdictEntry;
   /** 在本词典结果中的序号 */
   index: number;
   lang: string;
   fields: Record<string, boolean>;
-  picks: Picks;
+  picks?: Picks;
   /** 闪卡采用的录音 */
   sound: number;
   /** 裁剪后的图片：原地址 → 本地资产 */
-  images: Record<string, string>;
-  onPick: (key: string) => void;
+  images?: Record<string, string>;
+  /** 缺省＝只看，条目不可点选（AI 解释里的词典组件，D465） */
+  onPick?: (key: string) => void;
   onSound: (sound: number) => void;
   /** 缺省＝不提供裁剪与挖空（设置预览） */
   onEditImage?: (item: MdictItem, key: string) => void;
@@ -110,7 +94,7 @@ export default function DictRecord({ entry, index, lang, fields, picks, sound, i
   ].filter(Boolean);
   const toggle = (key: string) => {
     const on = picks.has(key);
-    return { "aria-pressed": on, title: on ? T("取消选择") : T("用这一条制卡"), onClick: () => onPick(key) };
+    return { "aria-pressed": on, title: on ? T("取消选择") : T("用这一条制卡"), onClick: () => onPick?.(key) };
   };
   const play = (src: string) => (
     <button type="button" className="icon-btn dict-play-sm" title={T("播放发音")} aria-label={T("播放发音")} onClick={() => void playSrc(src)}><IconVolume size={14} /></button>
@@ -129,7 +113,7 @@ export default function DictRecord({ entry, index, lang, fields, picks, sound, i
     );
     return (
       <div key={i} className="dict-item">
-        {pickable ? <button type="button" className="dict-def" {...toggle(pickKey(index, i))}>{inner}</button> : <div className="dict-def">{inner}</div>}
+        {pickable && onPick ? <button type="button" className="dict-def" {...toggle(pickKey(index, i))}>{inner}</button> : <div className="dict-def">{inner}</div>}
         {item.audio && play(item.audio)}
       </div>
     );
@@ -144,7 +128,7 @@ export default function DictRecord({ entry, index, lang, fields, picks, sound, i
     const all = splitWords([item.text], entry.word, 40);
     return (
       <div key={i} className="dict-words" lang={tag}>
-        {all.length ? all.map((w) => <button key={w} type="button" className="dict-word-pick" {...toggle(pickKey(index, i, w))}>{w}</button>) : <span className="dict-line">{item.text}</span>}
+        {all.length && onPick ? all.map((w) => <button key={w} type="button" className="dict-word-pick" {...toggle(pickKey(index, i, w))}>{w}</button>) : <span className="dict-line">{item.text}</span>}
       </div>
     );
   });
@@ -152,7 +136,9 @@ export default function DictRecord({ entry, index, lang, fields, picks, sound, i
     const key = pickKey(index, i);
     return (
       <div key={i} className="dict-figure">
-        <button type="button" className="dict-image" {...toggle(key)}><img src={images[item.url!] ?? item.url} alt={item.text} loading="lazy" /></button>
+        {onPick
+          ? <button type="button" className="dict-image" {...toggle(key)}><img src={images[item.url!] ?? item.url} alt={item.text} loading="lazy" /></button>
+          : <span className="dict-image"><img src={item.url} alt={item.text} loading="lazy" /></span>}
         {onEditImage && <button type="button" className="dict-more" onClick={() => onEditImage(item, key)}>{T("裁剪或挖空")}</button>}
       </div>
     );

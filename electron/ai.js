@@ -300,6 +300,21 @@ function toMessagesBody(body, thinkingOn) {
       system.push(typeof m.content === "string" ? m.content : (m.content || []).map((x) => x.text || "").join("\n"));
       continue;
     }
+    // D464：工具结果与工具调用
+    if (m.role === "tool") {
+      const part = { type: "tool_result", tool_use_id: m.tool_call_id, content: String(m.content || "") };
+      const last = messages[messages.length - 1];
+      if (last && last.role === "user" && Array.isArray(last.content) && last.content[0]?.type === "tool_result") last.content.push(part);
+      else messages.push({ role: "user", content: [part] });
+      continue;
+    }
+    if (m.role === "assistant" && Array.isArray(m.tool_calls)) {
+      messages.push({ role: "assistant", content: [
+        ...(m.content ? [{ type: "text", text: String(m.content) }] : []),
+        ...m.tool_calls.map((c) => { let input = {}; try { input = JSON.parse(c.function.arguments || "{}"); } catch { /* 参数坏了按空处理 */ } return { type: "tool_use", id: c.id, name: c.function.name, input }; })
+      ] });
+      continue;
+    }
     const content = typeof m.content === "string" ? m.content : (m.content || []).map((x) => {
       if (x.type !== "image_url") return { type: "text", text: String(x.text || "") };
       const url = String((x.image_url && x.image_url.url) || "");
@@ -312,6 +327,7 @@ function toMessagesBody(body, thinkingOn) {
     model: body.model,
     ...(system.length ? { system: system.join("\n\n") } : {}),
     messages,
+    ...(body.tools ? { tools: body.tools.map((t) => ({ name: t.function.name, description: t.function.description, input_schema: t.function.parameters })) } : {}),
     max_tokens: body.max_tokens || (thinkingOn ? THINK_BUDGET_CAP : 16384), // 该接口必填
     ...(thinkingOn || body.temperature === undefined ? {} : { temperature: body.temperature }), // 开启思考时该接口不接受自定温度
     stream: true
@@ -740,7 +756,8 @@ function classifyNetError(err, { cfg, host, streamStarted }) {
 
 // T4（D192）：可选 model 覆盖（导图模型，共用全局服务商地址与 Key）与 maxTokens；缺省时请求体与此前逐字节一致
 // D450：feature＝按功能取思考强度；escalate＝校验不过后的重做（见 resolveThinking）。缺省两者时行为与此前一致
-function chatStream({ messages, temperature, abortSignal, retry, model, maxTokens, feature, escalate }, send) {
+// D464：tools＝OpenAI 形态的工具表；返回值多一项 toolCalls [{id,name,arguments}]
+function chatStream({ messages, temperature, abortSignal, retry, model, maxTokens, feature, escalate, tools }, send) {
   const t0 = Date.now();
   const maxAttempts = Math.max(1, Math.min(5, Number(retry && retry.maxAttempts) || 1));
   const onRetry = retry && typeof retry.onRetry === "function" ? retry.onRetry : null;
@@ -749,7 +766,7 @@ function chatStream({ messages, temperature, abortSignal, retry, model, maxToken
   let budgetRetried = false;
   let stripRetried = false;
   const run = () =>
-    chatStreamOnce({ messages, temperature, abortSignal, model, maxTokens: budget, feature, escalate, t0 }, send).then((meta) => {
+    chatStreamOnce({ messages, temperature, abortSignal, model, maxTokens: budget, feature, escalate, tools, t0 }, send).then((meta) => {
       settleOffPlan(meta);
       // D331：思考把输出额度用光、一个正文字都没写 → 放大额度重试一次（正文未产出，重试不会重复计入结果）
       const starved = meta && meta.contentChars === 0 && meta.thinkingChars > 0;
@@ -820,7 +837,7 @@ function chatStream({ messages, temperature, abortSignal, retry, model, maxToken
   return run();
 }
 
-async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTokens, feature, escalate, t0 }, send) {
+async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTokens, feature, escalate, tools, t0 }, send) {
   // v48.12 P0：TTFT / 首字节打点（只测量，不改变任何调用行为）
   const startedAt = Date.now();
   let firstByteMs = null;
@@ -847,6 +864,7 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
     // v48.11：显式索要末块 usage（此前只有 provider 主动给才拿得到 → 换 provider 即全程 0 token）
     stream_options: { include_usage: true }
   };
+  if (Array.isArray(tools) && tools.length) bodyObj.tools = tools;
   // 思考强度：仅 GLM-5.2+ 接受 reasoning_effort；GLM-5.3 系思考无法关闭，low = 最轻推理档
   const { mode: thinkMode, effort: thinkEffort } = resolveThinking(cfg, feature, escalate);
   const thinkingKey = `${url.host}|${useModel}`;
@@ -933,6 +951,16 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
     let thinkAcc = 0;
     let lastThinkSent = 0;
     let contentAcc = 0; // D331：正文字数（「只有思考没有正文」判定）
+    const calls = new Map(); // D464：序号 → 工具调用（流式分段拼接）
+    const addCall = (i, id, name, args) => {
+      const c = calls.get(i) || { id: "", name: "", arguments: "" };
+      if (id) c.id = id;
+      if (name) c.name = name;
+      if (args) c.arguments += args;
+      calls.set(i, c);
+      contentAcc += 1; // 工具调用也算产出：不触发「只有思考」的重试
+    };
+    const toolCalls = () => [...calls.values()].filter((c) => c.name).map((c, i) => ({ ...c, id: c.id || `call_${i}` }));
     let ignored = false; // D450：要求关闭思考，却在正文之前收到思考内容
     // C-19a 第 2/8 步：done 只发一次（[DONE] 与收尾双路径共用）；逐行解析抽成 handleLine，
     // 便于流结束时补处理没有换行符的末行
@@ -976,12 +1004,15 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
           // Anthropic 事件 → 同一套增量形态
           const mu = json.message?.usage || json.usage;
           if (mu) usage = { ...(usage || {}), ...sanitizeUsage({ ...(mu.input_tokens != null ? { prompt_tokens: mu.input_tokens } : {}), ...(mu.output_tokens != null ? { completion_tokens: mu.output_tokens } : {}) }).usage };
+          if (json.type === "content_block_start" && json.content_block?.type === "tool_use") addCall(json.index, json.content_block.id, json.content_block.name, "");
+          if (json.type === "content_block_delta" && json.delta?.type === "input_json_delta") addCall(json.index, "", "", json.delta.partial_json);
           if (json.type === "message_stop") { sawDone = true; return true; }
           const stop = json.delta?.stop_reason;
           choice = { finish_reason: stop ? (stop === "max_tokens" ? "length" : "stop") : null, delta: { content: json.delta?.text, reasoning_content: json.delta?.thinking } };
         }
         if (choice.finish_reason) finishReason = choice.finish_reason;
         const d = choice.delta || {};
+        for (const c of Array.isArray(d.tool_calls) ? d.tool_calls : []) addCall(c.index ?? calls.size, c.id, c.function?.name, c.function?.arguments);
         if (ttftMs == null && (d.content || (typeof (d.reasoning_content ?? d.reasoning) === "string" && (d.reasoning_content ?? d.reasoning)))) {
           ttftMs = Date.now() - startedAt;
         }
@@ -1032,7 +1063,11 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
         const content = messagesParams
           ? (Array.isArray(json?.content) ? json.content : []).map((c) => (c && c.type === "text" ? c.text : "")).join("")
           : json?.choices?.[0]?.message?.content;
-        if (typeof content === "string" && content) {
+        const whole1 = messagesParams
+          ? (Array.isArray(json?.content) ? json.content : []).filter((c) => c?.type === "tool_use").map((c) => [c.id, c.name, JSON.stringify(c.input || {})])
+          : (json?.choices?.[0]?.message?.tool_calls || []).map((c) => [c.id, c.function?.name, c.function?.arguments]);
+        whole1.forEach((c, i) => addCall(i, ...c));
+        if ((typeof content === "string" && content) || calls.size) {
           // 整包 JSON：作为一次 delta 发出并正常结束
           if (ttftMs == null) ttftMs = Date.now() - startedAt;
           if (json.usage) {
@@ -1043,10 +1078,10 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
           if (contentMs == null) contentMs = Date.now() - (t0 || startedAt);
           if (json.choices?.[0]?.finish_reason) finishReason = json.choices[0].finish_reason;
           else if (json.stop_reason) finishReason = json.stop_reason === "max_tokens" ? "length" : "stop";
-          contentAcc += content.length;
-          send({ delta: content });
+          contentAcc += (content || "").length;
+          if (content) send({ delta: content });
           sendDoneOnce({ usage, finishReason, ttftMs, contentMs, firstByteMs, usageInvalid });
-          return { usage, finishReason, ttftMs, contentMs, firstByteMs, usageInvalid, contentChars: contentAcc, thinkingChars: thinkAcc, offPlan };
+          return { usage, finishReason, ttftMs, contentMs, firstByteMs, usageInvalid, contentChars: contentAcc, thinkingChars: thinkAcc, offPlan, toolCalls: toolCalls() };
         }
       }
       const e = new Error(
@@ -1077,7 +1112,7 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
           }
           if (end) {
             sendDoneOnce({ usage, finishReason, ttftMs, contentMs, firstByteMs, usageInvalid });
-            return { usage, finishReason, ttftMs, contentMs, firstByteMs, usageInvalid, contentChars: contentAcc, thinkingChars: thinkAcc, offPlan }; // [DONE] 之后的残余数据不再消费
+            return { usage, finishReason, ttftMs, contentMs, firstByteMs, usageInvalid, contentChars: contentAcc, thinkingChars: thinkAcc, offPlan, toolCalls: toolCalls() }; // [DONE] 之后的残余数据不再消费
           }
         }
       }
@@ -1091,7 +1126,7 @@ async function chatStreamOnce({ messages, temperature, abortSignal, model, maxTo
     if (buf.trim()) handleLine(buf.trim()); // 末行没有换行符
     if (sawDone || finishReason) {
       sendDoneOnce({ usage, finishReason, ttftMs, contentMs, firstByteMs, usageInvalid });
-      return { usage, finishReason, ttftMs, contentMs, firstByteMs, usageInvalid, contentChars: contentAcc, thinkingChars: thinkAcc, offPlan };
+      return { usage, finishReason, ttftMs, contentMs, firstByteMs, usageInvalid, contentChars: contentAcc, thinkingChars: thinkAcc, offPlan, toolCalls: toolCalls() };
     }
     // C-19a 第 2 步：既没有 [DONE] 也没有 finish_reason 的提前收尾 = 截断，不是成功
     const e = new Error("AI 响应在完成前中断：没有收到结束标记，结果可能不完整");

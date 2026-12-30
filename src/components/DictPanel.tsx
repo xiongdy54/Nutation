@@ -7,12 +7,11 @@ import { guessLanguage, wordCandidates } from "../lib/dict";
 import type { MdictHit, MdictReverseGroup } from "../lib/dictClient";
 import { useT } from "../lib/i18n";
 import { isImeComposing } from "../lib/ime";
-import { asJapanese } from "../lib/dictParts";
+import { asJapanese, entryToHit } from "../lib/dictParts";
 import { useDictConfig } from "../lib/useDictConfig";
 import { kindsFor } from "../lib/vocabPresets";
 import DictBrowse, { type EditDictImage } from "./DictBrowse";
 import DictCards, { type AcceptVocab } from "./DictCards";
-import { entryToHit } from "./DictRecord";
 import Dropdown from "./Dropdown";
 import { IconClose, IconKgSearch } from "./icons";
 

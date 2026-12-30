@@ -7,6 +7,7 @@ const MarkdownIt = require("markdown-it");
 const { resolveBookassetPath } = require("./bookassetPath"); // C-08
 
 const md = new MarkdownIt({ html: false, linkify: false, typographer: false, breaks: true });
+const { componentsToMarkdown } = require("./componentText");
 // 与 src/lib/cards.ts parseCloze 的正则逐字相同
 const CLOZE_SRC = "\\{\\{c(\\d+)::([\\s\\S]*?)(?:::([\\s\\S]*?))?\\}\\}";
 
@@ -104,7 +105,7 @@ function replaceAudioTokens(markdown, ctx) {
 
 function renderField(markdown, ctx) {
   // v49.237 / D409：音频令牌先替换（bookasset → [sound:…]；nuispeak: → 纯文本 + 警告），再走公式保护与 Markdown 渲染
-  const withAudio = replaceAudioTokens(markdown, ctx);
+  const withAudio = replaceAudioTokens(componentsToMarkdown(markdown, { withImages: true }), ctx);
   const { s, math } = protectMath(withAudio);
   let html = restoreMath(md.render(s), math).trim();
   html = html.replace(/<img src="([^"]*)"/g, (whole, src) => {

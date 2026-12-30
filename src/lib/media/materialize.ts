@@ -74,6 +74,7 @@ function scheduleMemoEvict(key: string, job: Promise<string | null>) {
 export function mightNeedMaterialize(text: string): boolean {
   const s = String(text ?? "");
   if (hasAudioRedirect(s)) return true; // 「重新生成发音」后，草稿里的旧音频地址须在落库时改写
+  if (s.includes("```nui") && /nuiimg:\/\/g\//i.test(s)) return true; // 组件是 JSON，里面没有 Markdown 链接
   if (!s || !s.includes("](")) return false;
   return /nuiimg:\/\/|nuidict:\/\/|nuitts:\/\/|nuispeak:|data:(?:image|audio)\/|blob:|https?:\/\//i.test(s);
 }
@@ -284,14 +285,36 @@ function rebuildImage(alt: string, src: string, title?: string): string {
   return `![${alt}](${src}${t})`;
 }
 
+const COMPONENT_FENCE_RE = /^```nui[^\n]*\n[\s\S]*?\n```[ \t]*$/gm;
+const CACHED_IMAGE_RE = /nuiimg:\/\/g\/[a-f0-9]{64}\.(?:jpg|png|webp)/gi;
+
+/** v49.293 / D466：组件里固化的缓存图片存成本机资产（缓存可能被清理） */
+async function materializeComponents(text: string, owner: string, failures: MediaFailure[]): Promise<string> {
+  const found = new Set((text.match(COMPONENT_FENCE_RE) ?? []).flatMap((f) => f.match(CACHED_IMAGE_RE) ?? []));
+  const saved = new Map<string, string>();
+  for (const src of found) {
+    const next = await materializeImageSrc(src, owner);
+    if (next) saved.set(src, next);
+    else failures.push({ kind: "image", src, label: "", reason: "图片未能保存为本地资产，已保留文字" });
+  }
+  return saved.size ? text.replace(COMPONENT_FENCE_RE, (f) => f.replace(CACHED_IMAGE_RE, (s) => saved.get(s) ?? s)) : text;
+}
+
 /** 仅当文本里出现可固化媒体标记时才真正处理（热路径快速返回） */
 export async function materializeMedia(markdown: string, ownerKey: string, opts: MaterializeOptions = {}): Promise<MaterializeResult> {
-  const src = applyAudioRedirects(String(markdown ?? ""));
-  if (!mightNeedMaterialize(src)) return { markdown: src, failures: [] };
+  const applied = applyAudioRedirects(String(markdown ?? ""));
+  if (!mightNeedMaterialize(applied)) return { markdown: applied, failures: [] };
   const owner = String(ownerKey || "").trim() || WORKBENCH_ASSET_OWNER;
-  const matches = matchMarkdownLinks(src);
-  if (!matches.length) return { markdown: src, failures: [] };
   const failures: MediaFailure[] = [];
+  const pinned = await materializeComponents(applied, owner, failures);
+  const src = pinned;
+  const fences = [...src.matchAll(COMPONENT_FENCE_RE)].map((m) => [m.index, m.index + m[0].length]);
+  // 组件数据是 JSON，其中的链接不能按 Markdown 改写
+  const matches = matchMarkdownLinks(src).filter((m) => !fences.some(([a, b]) => m.index >= a && m.index < b));
+  if (!matches.length) {
+    notifyFailures(failures);
+    return { markdown: src, failures };
+  }
   let out = "";
   let last = 0;
   for (const m of matches) {

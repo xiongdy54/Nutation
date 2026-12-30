@@ -1,5 +1,5 @@
 // v49.246 / D419：复制发音按钮——剪贴板里就是音频令牌纯文本，粘贴到任一编辑面即还原为按钮。
-import { copyText } from "../genui/clipboard";
+import { copyText } from "../genui/copyLazy";
 import { t } from "../i18n";
 import { toast } from "../toast";
 import { resolveAudioHref } from "./audioRedirects";

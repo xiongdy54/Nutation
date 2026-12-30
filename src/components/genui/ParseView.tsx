@@ -4,14 +4,15 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useT } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
-import { copyBlock } from "../../lib/genui/clipboard";
-import { blockToMarkdown, PARSE_KIND_LABEL, PARSE_KINDS, parseItemHref, parseLangTag, parseSegments, type ParseBlock, type ParseItem } from "../../lib/genui/spec";
+import { PARSE_KIND_LABEL, PARSE_KINDS, parseItemHref, parseLangTag, parseSegments, type ParseBlock, type ParseItem, type UIBlock } from "../../lib/genui/spec";
+import BlockTools from "./BlockTools";
 import { contrastable, type ParseDetail, type ParseSwap } from "../../lib/genui/parseDetail";
 import { dictReading, usefulReading } from "../../lib/genui/readings";
 import { checkedItemHref, surfaceHref, verifyParseItems, type CheckedItem } from "../../lib/genui/parseVerify";
 import { findSame, itemKey, listedAt, mergeRanges, pickUnits, type PickIntent } from "../../lib/genui/parsePick";
 import AudioChip from "../media/AudioChip";
-import { glideTo, tokenMs } from "../../lib/glideTo";
+import { glideTo } from "../../lib/glideTo";
+import Beacon from "./Beacon";
 import { useGenUIActions } from "./GenUIContext";
 import { PickBar, PickSentence } from "./ParsePick";
 
@@ -32,7 +33,7 @@ const extraKey = (b: ParseBlock) => [parseLangTag(b), b.sentence].join("\u0000")
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export default function ParseView({ block: source, label }: { block: ParseBlock; label: string }) {
+export default function ParseView({ block: source, label, onCopy, onMake }: { block: ParseBlock; label: string; onCopy?: (b: UIBlock) => Promise<boolean>; onMake?: (b: UIBlock) => void }) {
   const T = useT();
   const actions = useGenUIActions();
   const full = actions.surface === "panel";
@@ -57,13 +58,8 @@ export default function ParseView({ block: source, label }: { block: ParseBlock;
   const keys = useMemo(() => block.items.map((i) => itemKey(block.sentence, i)), [block]);
   const rows = useRef(new Map<string, HTMLLIElement>());
   const [active, setActive] = useState("");
-  const [picking, setPicking] = useState(false);
-  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
 
   /** 正在高亮的条目；n 变化即重新开始（连续点同一个词） */
   const [beacon, setBeacon] = useState({ key: "", n: 0 });
@@ -150,27 +146,12 @@ export default function ParseView({ block: source, label }: { block: ParseBlock;
     setError("");
     try {
       await actions.makeParseCards?.(block, items);
-      setPicking(false);
-      setPicked(new Set());
     } catch (e) {
       setError(T("生成失败：{msg}", { msg: errText(e) }));
     } finally {
       setBusy(false);
     }
   };
-  const toggle = (key: string) =>
-    setPicked((s) => {
-      const next = new Set(s);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
-  const copy = async () => {
-    if (!(await copyBlock({ ...block, items: shown }))) return;
-    setCopied(true);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(false), 1400);
-  };
-
   return (
     <figure className={`nui nui--parse${full ? "" : " nui-compact"}`} data-nui-type="parse" onKeyDown={(e) => {
       if (isImeComposing(e) || e.key !== "Escape" || !words.size || asking) return;
@@ -182,6 +163,7 @@ export default function ParseView({ block: source, label }: { block: ParseBlock;
         <figcaption className="nui-head">
           {full && <span className="nui-kind mono">{label}</span>}
           {block.title && <span className="nui-title">{block.title}</span>}
+          {full && onCopy && <BlockTools onCopy={() => onCopy({ ...block, items: shown })} onMake={onMake && (() => onMake({ ...block, items: shown }))} />}
         </figcaption>
       )}
       <div className="nui-body">
@@ -245,11 +227,8 @@ export default function ParseView({ block: source, label }: { block: ParseBlock;
                       item={item}
                       checked={shown[i] ?? item}
                       lang={lang}
-                      picking={picking}
-                      picked={picked.has(keys[i])}
                       busy={busy}
                       added={i >= source.items.length}
-                      onPick={() => toggle(keys[i])}
                       onMake={full && actions.makeParseCards ? () => void makeCards([item]) : undefined}
                     />
                   </li>
@@ -260,28 +239,9 @@ export default function ParseView({ block: source, label }: { block: ParseBlock;
         })}
         {error && <div role="alert" className="nui-parse-error">{error}</div>}
       </div>
-      {full && (
+      {full && canPick && (
         <div className="nui-toolbar" role="toolbar" aria-label={label}>
-          {picking ? (
-            <>
-              <button type="button" className="nui-tool" onClick={() => setPicked(picked.size === block.items.length ? new Set() : new Set(keys))}>
-                {picked.size === block.items.length ? T("取消全选") : T("全选")}
-              </button>
-              <span className="nui-toolbar-gap" />
-              <button type="button" className="nui-tool" onClick={() => { setPicking(false); setPicked(new Set()); }}>{T("取消")}</button>
-              <button type="button" className="nui-tool nui-tool-primary" disabled={!picked.size || busy} onClick={() => void makeCards(block.items.filter((_, i) => picked.has(keys[i])))}>
-                {T("为所选 {n} 项制卡", { n: picked.size })}
-              </button>
-            </>
-          ) : (
-            <>
-              <button type="button" className="nui-tool" onClick={() => void copy()}>{copied ? T("已复制") : T("复制")}</button>
-              {canPick && <button type="button" className="nui-tool" disabled={!!asking} title={T("检查整句，补充还没列出的句型")} onClick={() => void ask("patterns")}>{T("补充句型")}</button>}
-              <span className="nui-toolbar-gap" />
-              {actions.makeCards && <button type="button" className="nui-tool" onClick={() => actions.makeCards?.(blockToMarkdown({ ...block, items: shown }))}>{T("AI 制卡")}</button>}
-              {actions.makeParseCards && <button type="button" className="nui-tool nui-tool-primary" onClick={() => setPicking(true)}>{T("选择多项制卡")}</button>}
-            </>
-          )}
+          <button type="button" className="nui-tool" disabled={!!asking} title={T("检查整句，补充还没列出的句型")} onClick={() => void ask("patterns")}>{T("补充句型")}</button>
         </div>
       )}
     </figure>
@@ -289,22 +249,11 @@ export default function ParseView({ block: source, label }: { block: ParseBlock;
 }
 
 /** 定位高亮：停留片刻后淡出（时长与 genui.css 的 nui-parse-locate 一致）；关闭动画时静止显示同样久 */
-function Beacon({ onDone }: { onDone: () => void }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  const done = useRef(onDone);
-  done.current = onDone;
-  useEffect(() => {
-    const t = setTimeout(() => done.current(), tokenMs(ref.current as HTMLSpanElement, "--dur-chart") * 6);
-    return () => clearTimeout(t);
-  }, []);
-  return <span ref={ref} className="nui-parse-beacon" aria-hidden="true" />;
-}
-
-function ParseRow({ block, item: raw, checked: item, lang, picking, picked, busy, added, onPick, onMake }: {
-  block: ParseBlock; item: ParseItem; checked: CheckedItem; lang: string; picking: boolean; picked: boolean; busy: boolean;
+function ParseRow({ block, item: raw, checked: item, lang, busy, added, onMake }: {
+  block: ParseBlock; item: ParseItem; checked: CheckedItem; lang: string; busy: boolean;
   /** 点选补充的条目 */
   added: boolean;
-  onPick: () => void; onMake?: () => void;
+  onMake?: () => void;
 }) {
   const T = useT();
   const actions = useGenUIActions();
@@ -318,7 +267,6 @@ function ParseRow({ block, item: raw, checked: item, lang, picking, picked, busy
   return (
     <>
       <div className="nui-parse-head">
-        {picking && <input type="checkbox" checked={picked} onChange={onPick} aria-label={T("选择 {term}", { term })} />}
         {href && <AudioChip href={href} sourceLabel={check ? term : item.text} />}
         <div className="nui-parse-title">
           <span className="nui-parse-term" lang={lang}>{term}</span>
@@ -331,10 +279,10 @@ function ParseRow({ block, item: raw, checked: item, lang, picking, picked, busy
           )}
           {added && <span className="nui-parse-added">{T("补充")}</span>}
         </div>
-        {!picking && (canExplain || onMake) && (
+        {(canExplain || onMake) && (
           <span className="nui-parse-acts">
             {canExplain && <button type="button" className="nui-tool" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? T("收起") : T("细讲")}</button>}
-            {onMake && <button type="button" className="nui-tool nui-tool-primary" disabled={busy} title={T("按固定卡型本地生成，无需 AI")} onClick={onMake}>{T("制卡")}</button>}
+            {onMake && <button type="button" data-open-cards className="nui-tool nui-tool-primary" disabled={busy} title={T("按固定卡型本地生成，无需 AI")} onClick={onMake}>{T("制卡")}</button>}
           </span>
         )}
       </div>
@@ -343,7 +291,7 @@ function ParseRow({ block, item: raw, checked: item, lang, picking, picked, busy
       {check?.aiForm && <div className="nui-parse-note">{T("AI 给出的原形是 {ai}，已按词典改为 {dict}", { ai: check.aiForm, dict: term })}</div>}
       {check?.status === "conflict" && <div className="nui-parse-note">{T("词典读音为 {dict}，AI 给出 {ai}，请核对", { dict: item.reading ?? "", ai: check.aiReading ?? "" })}</div>}
       {check?.status === "unverified" && item.kind === "word" && <div className="nui-parse-note">{T("原形与读音未经词典核对")}</div>}
-      {open && !picking && <ParseDetailView block={block} item={raw} lang={lang} />}
+      {open && <ParseDetailView block={block} item={raw} lang={lang} />}
     </>
   );
 }
@@ -483,7 +431,7 @@ function ParseDetailView({ block, item, lang }: { block: ParseBlock; item: Parse
       <div className="nui-parse-detail-acts">
         {actions.askAbout && <button type="button" className="nui-tool" onClick={() => actions.askAbout?.(`${item.form ?? item.text}（${block.sentence}）`)}>{T("继续追问")}</button>}
         {actions.makeContrastCards && contrastable(detail).length > 0 && (
-          <button type="button" className="nui-tool nui-tool-primary" title={T("一张卡只考一个差别")} onClick={() => void actions.makeContrastCards?.(block, item, detail).catch((e) => setError(errText(e)))}>{T("做辨析卡")}</button>
+          <button type="button" data-open-cards className="nui-tool nui-tool-primary" title={T("一张卡只考一个差别")} onClick={() => void actions.makeContrastCards?.(block, item, detail).catch((e) => setError(errText(e)))}>{T("做辨析卡")}</button>
         )}
       </div>
     </div>

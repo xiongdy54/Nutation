@@ -7,6 +7,7 @@ const fs = require("fs");
 const crypto = require("crypto");
 const annotationRange = require("./annotationRange");
 const assetRefs = require("./assetRefs");
+const { componentsToMarkdown } = require("./componentText");
 // C-40a（审计：业务核心与 Node/Electron 解耦）：数据目录不再模块加载期固化——initDb 时注入。
 // 不传 opts.dataDir 时回落 Electron userData（行为与解耦前完全相同）；纯 Node 宿主（如移动端 /
 // tests/core-datadir.test.cjs 的 ELECTRON_RUN_AS_NODE 环境）传入显式目录即可脱离 Electron 运行。
@@ -81,8 +82,10 @@ const {
   READER_EXPLAIN_PROMPT_V1,
   // v49.135（D302）：通用解释 v2 原文冻结常量（READER_EXPLAIN_PROMPT＝v3 现行文本）
   READER_EXPLAIN_PROMPT_V2,
-  // v49.237（D409）：v3 原文冻结常量；READER_EXPLAIN_PROMPT＝v4 现行文本（内联发音令牌）
+  // v49.237（D409）：v3 原文冻结常量
   READER_EXPLAIN_PROMPT_V3,
+  // v49.291（D464）：v4 原文冻结常量；READER_EXPLAIN_PROMPT＝v5 现行文本（主笔直写）
+  READER_EXPLAIN_PROMPT_V4,
   SITUATION_REQUIRED_SCOPES,
   situationRequiredFor,
   // D121 §3.3/§3.4：卡片辨析 scope card-disambiguate v1
@@ -2273,7 +2276,7 @@ function computeSiblingDeferred(cards, now) {
     let reviewedFront = "";
     if (reviewedAnchorId) {
       const row = queryAll("SELECT front_markdown AS f, note_text AS n FROM cards WHERE id = ?", [reviewedAnchorId])[0];
-      reviewedFront = String(row?.f || row?.n || "").slice(0, 40);
+      reviewedFront = componentsToMarkdown(row?.f || row?.n).slice(0, 40);
     }
     const revealedAnchor = keep > 0 ? revealable[keep - 1] : null;
     const kind = reviewedCount > 0 ? "reviewed" : "revealed";
@@ -2479,9 +2482,10 @@ function cardMetaRow(r) {
 function evalViewOf(r, m) {
   const cached = {};
   return {
-    frontMarkdown: r.front_markdown,
-    backMarkdown: r.back_markdown,
-    noteText: r.note_text,
+    // 组件按画面上的文字搜索：不匹配内部数据，遮挡卡的正面也不露答案
+    frontMarkdown: componentsToMarkdown(r.front_markdown),
+    backMarkdown: componentsToMarkdown(r.back_markdown),
+    noteText: componentsToMarkdown(r.note_text),
     contextPrefix: r.context_prefix || "",
     cardType: m.cardType,
     status: m.status,
@@ -3444,6 +3448,16 @@ function ensurePromptTemplates() {
     if (Number(explainMaxV4) < 4) {
       db.run(
         "INSERT INTO prompt_templates (id, scope, name, content, version, is_default, situation_required, created_at) VALUES (?, 'reader-explain', '阅读解释 v4', ?, 4, 1, ?, ?)",
+        [crypto.randomUUID(), READER_EXPLAIN_PROMPT_V4, situationRequiredFor("reader-explain"), now]
+      );
+    }
+  } catch { /* 播种失败不阻塞启动 */ }
+  // v49.291（D464）：reader-explain v5——主笔直写，只给原则
+  try {
+    const explainMaxV5 = queryAll("SELECT MAX(version) AS v FROM prompt_templates WHERE scope = 'reader-explain'")[0]?.v || 0;
+    if (Number(explainMaxV5) < 5) {
+      db.run(
+        "INSERT INTO prompt_templates (id, scope, name, content, version, is_default, situation_required, created_at) VALUES (?, 'reader-explain', '阅读解释 v5', ?, 5, 1, ?, ?)",
         [crypto.randomUUID(), READER_EXPLAIN_PROMPT, situationRequiredFor("reader-explain"), now]
       );
     }
@@ -3740,7 +3754,7 @@ function findSimilarCards(cardText, k = 3) {
   return all
     .map((c) => ({
       cardId: c.id,
-      score: similarity(cardText, c.front_markdown + " " + c.back_markdown),
+      score: similarity(cardText, componentsToMarkdown(`${c.front_markdown} ${c.back_markdown}`)),
       front: c.front_markdown
     }))
     .filter((r) => r.score > 0.25)
@@ -6800,7 +6814,7 @@ function listKpClusters() {
     if (cl.samples.length < 3) {
       let dom = [];
       try { dom = c.domain ? JSON.parse(c.domain) : []; } catch { /* 容忍坏行 */ }
-      cl.samples.push({ cardId: c.id, cardType: c.card_type, front: String(c.front_markdown || "").slice(0, 120), contextPrefix: c.context_prefix || null, domain: dom });
+      cl.samples.push({ cardId: c.id, cardType: c.card_type, front: componentsToMarkdown(c.front_markdown).slice(0, 120), contextPrefix: c.context_prefix || null, domain: dom });
     }
   }
   // 「已归一」判定（确定性）
@@ -9737,8 +9751,8 @@ function kpReattachCards(kpIds) {
       )) {
         cards.push({
           cardId: String(r.id),
-          front: String(r.front_markdown || r.note_text || "").replace(/\s+/g, " ").trim().slice(0, 300),
-          back: String(r.back_markdown || "").replace(/\s+/g, " ").trim().slice(0, 300),
+          front: componentsToMarkdown(r.front_markdown || r.note_text).replace(/\s+/g, " ").trim().slice(0, 300),
+          back: componentsToMarkdown(r.back_markdown).replace(/\s+/g, " ").trim().slice(0, 300),
           raw: r.knowledge_point_id == null ? null : String(r.knowledge_point_id)
         });
       }
@@ -10168,9 +10182,9 @@ function kgUnattachedCards(limit) {
   const out = [];
   for (const r of rows) {
     if (mapped.has(String(r.id))) continue;
-    const front = String(r.front_markdown || r.note_text || "").replace(/\s+/g, " ").trim();
+    const front = componentsToMarkdown(r.front_markdown || r.note_text).replace(/\s+/g, " ").trim();
     if (!front && !String(r.back_markdown || "").trim()) continue;
-    out.push({ id: r.id, cardType: r.card_type, front: front.slice(0, 200), back: String(r.back_markdown || "").replace(/\s+/g, " ").trim().slice(0, 200), legacy: r.knowledge_point_id || null });
+    out.push({ id: r.id, cardType: r.card_type, front: front.slice(0, 200), back: componentsToMarkdown(r.back_markdown).replace(/\s+/g, " ").trim().slice(0, 200), legacy: r.knowledge_point_id || null });
     if (out.length >= Math.max(1, Math.min(2000, Number(limit) || 2000))) break;
   }
   return out;

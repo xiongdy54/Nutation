@@ -4,7 +4,7 @@
 // - 展示面（surface）：只有 AI 面板里的回答是 "panel"（完整工具条）；其余一切展示面（卡面、复习、卡片浏览、日记、
 //   制卡面板预览）缺省为紧凑渲染——只出视图、不出工具条（任务卡 T-G4）。
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
-import { groundingText, type ImageBlock, type ImageGrounding, type ParseBlock, type ParseItem } from "../../lib/genui/spec";
+import { groundingText, type ImageBlock, type ImageGrounding, type ParseBlock, type ParseItem, type UIBlock } from "../../lib/genui/spec";
 import type { ImageResolveResult } from "../../lib/genui/imageAPI";
 import type { ParseDetail } from "../../lib/genui/parseDetail";
 import type { PickRequest, PickResult } from "../../lib/genui/parsePick";
@@ -12,10 +12,12 @@ import type { CardImageAttachment } from "../../lib/cards";
 import type { OcclusionViewerHandoff } from "../../lib/occlusion";
 
 export interface GenUIActions extends ImageGrounding {
+  /** v49.293 / D466：打开组件制卡浮窗（block 已带固化内容） */
+  openCards?: (block: UIBlock, cloze?: { sentence: string; text: string }) => void;
+  /** 组件身份；写在解释栏的组件上，供制卡浮窗与它联动 */
+  deckKey?: (block: UIBlock) => string;
   /** 以组件内容为材料走 AI 制卡（产出可勾选确认的制卡建议） */
   makeCards?: (markdown: string) => void;
-  /** 打开手动制卡面板并预填引用 */
-  insertToCard?: (markdown: string) => void;
   saveSpeech?: (src: string) => Promise<string | null>;
   /** v49.242 / D415：立即打开手动制卡面板；音频令牌在后台合成完成后再追加（合成失败时 reject） */
   insertSpeechToCard?: (markdown: Promise<string>) => Promise<void>;
@@ -71,12 +73,12 @@ export const GenUIActionsContext = createContext<GenUIActions>({});
 export const useGenUIActions = () => useContext(GenUIActionsContext);
 
 /** AI 面板内的回答区包这一层：继承宿主动作，并声明为完整工具条展示面 */
-export function GenUIPanelSurface({ children, ground, groundSource, imageCandidates, checkedOnly }: ImageGrounding & { children: ReactNode; checkedOnly?: boolean; ground: (string | null | undefined)[] }) {
+export function GenUIPanelSurface({ children, ground, groundSource, checkedOnly }: ImageGrounding & { children: ReactNode; checkedOnly?: boolean; ground: (string | null | undefined)[] }) {
   const parent = useGenUIActions();
   const key = ground.map((p) => p ?? "").join("\u0000");
   // eslint-disable-next-line react-hooks/exhaustive-deps -- key 即 ground 的内容指纹
   const text = useMemo(() => groundingText(...ground), [key]);
   const source = useMemo(() => groundingText(groundSource), [groundSource]);
   const [images] = useState(createAnswerImages);
-  return <GenUIActionsContext.Provider value={{ ...parent, surface: "panel", ground: text, groundSource: source, imageCandidates, images, checkedOnly }}>{children}</GenUIActionsContext.Provider>;
+  return <GenUIActionsContext.Provider value={{ ...parent, surface: "panel", ground: text, groundSource: source, images, checkedOnly }}>{children}</GenUIActionsContext.Provider>;
 }

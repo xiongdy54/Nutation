@@ -22,6 +22,8 @@ function wordCount(text: string, lang: string): number | null {
 export function shouldParse(text: string, question: string, nativeLangs: readonly string[]): boolean {
   const t = String(text ?? "").trim();
   if (!isForeignSpeakable(t, nativeLangs)) return false;
+  // 公式、代号里的单个字母不算词
+  if (/\p{Script=Latin}/u.test(t) && (t.match(/\p{L}{2,}/gu) ?? []).length < 2) return false;
   const n = wordCount(t, detectLang(t));
   if (n === null ? isVocabSelection(t) : n < 3) return false;
   // 分词器会把「食べました」这类单个活用词切成多段：短的日语选区须带助词或句末标点才算句子

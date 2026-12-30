@@ -14,31 +14,31 @@ import { isImeComposing } from "../lib/ime";
 import ReadMarkdown from "./editor/ReadMarkdown";
 import { GenUIPanelSurface } from "./genui/GenUIContext";
 import CardSuggestions from "./genui/CardSuggestions";
-import { FIXED_LAYOUT_MARK, normalizeAiFlowDirection, normalizeComponentFences, placeImages, placePersons, placeParseFirst, answerPersons, groundingText, type PersonItem, type ImageGrounding } from "../lib/genui/spec";
+import { FIXED_LAYOUT_MARK, normalizeAiFlowDirection, normalizeComponentFences, mergeEntities, placeImages, placePersons, placeParseFirst, answerPersons, groundingText, type PersonItem, type ImageGrounding } from "../lib/genui/spec";
 import { parseFollowUps, type CardDraft, type CardGenMode, type FollowUpGroup, type OcclusionRegion } from "../lib/cards";
-import { isLikelySameText, parseSteMarkers, stripSteMarkers, type ExplainModePref } from "../lib/explainRouter";
+import { parseSteMarkers, stripSteMarkers, type ExplainModePref } from "../lib/explainRouter";
 import Dropdown from "./Dropdown";
 import OcclusionShapes from "./OcclusionShapes";
 import { IconCheck, IconChevronDown, IconClose, IconCopy, IconPencil } from "./icons";
-import { copyText } from "../lib/genui/clipboard";
+import { copyText, decodeNuiHtml } from "../lib/genui/copyLazy";
+import { blockToMarkdown, type UIBlock } from "../lib/genui/spec";
+import GenUIBlock from "./genui/GenUIBlock";
 import { panelRunKey, type AskThreadItem } from "../lib/useSelectionActions";
 import { useT } from "../lib/i18n";
 import { aiGateway } from "../lib/ai";
-import { EXPLAIN_TYPES, type ExplainType } from "../lib/explainTypes";
 import { steWeakModel } from "../lib/steJson";
 
-/** D144 §4.3：解释板块「当前方式」四值（三解读方式复用 ExplainModePref 的会话内记忆 + 自由提问） */
-export type ExplainComposerMode = "auto" | "general" | "ste" | "ask";
+/** D144 §4.3：解释板块「当前方式」（D464 起「自动」退役：通用解读就是默认） */
+export type ExplainComposerMode = "general" | "ste" | "ask";
 
 const EXPLAIN_MODE_ITEMS: Array<[ExplainComposerMode, string]> = [
-  ["auto", "自动"],
   ["general", "通用解读"],
   ["ste", "简明解读"],
   ["ask", "自由提问"]
 ];
 
 /**
- * v48.100（D144 §3.1/§4.3）：解读方式悬浮按钮行（四 ghost 钮）——取代 v48.51（D91 §5.2）的
+ * v48.100（D144 §3.1/§4.3）：解读方式悬浮按钮行（ghost 钮）——取代 v48.51（D91 §5.2）的
  * 解读方式下拉（该导出已退役）。按钮双职＝迁移「当前方式」+（有字时）按该方式发送；
  * §4.3 语义矩阵与发送路由由宿主 SelectionPanels 承载，本组件只呈现（§7 状态样式在 theme.css）。
  */
@@ -167,14 +167,14 @@ export function answerPlainText(el: HTMLElement | null, fallback: string): strin
 
 /** v49.163 / D333：AI 输出块——回答正文 + 底部动作条（左：一键复制；右：宿主给的制卡动作）。
     三处 AI 输出（解释页主回答 / 自由追问线程 / 知识点解释）共用，按钮排布与样式同一规范。 */
-export function AnswerBlock({ answer, ground, groundSource, imageCandidates, shownPersons, done, action }: ImageGrounding & { answer: string; /** D424：前面的回答已出过名牌的人 */ shownPersons?: PersonItem[]; ground: (string | null | undefined)[]; done: boolean; action?: ReactNode }) {
+export function AnswerBlock({ answer, ground, groundSource, shownPersons, done, action }: ImageGrounding & { answer: string; /** D424：前面的回答已出过名牌的人 */ shownPersons?: PersonItem[]; ground: (string | null | undefined)[]; done: boolean; action?: ReactNode }) {
   const T = useT();
   const ref = useRef<HTMLDivElement | null>(null);
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const ste = answer.startsWith("<!--ste:");
   const fixed = answer.startsWith(FIXED_LAYOUT_MARK);
-  const base = placeImages(placePersons(normalizeAiFlowDirection(normalizeComponentFences(stripSteMarkers(answer))), { groundSource, shown: shownPersons, keepPlace: ste || fixed }), { keepPlace: fixed });
+  const base = mergeEntities(placeImages(placePersons(normalizeAiFlowDirection(normalizeComponentFences(stripSteMarkers(answer))), { groundSource, shown: shownPersons, keepPlace: ste || fixed }), { keepPlace: fixed }));
   // v49.261 / D434：出现「语句拆解」时把它移到回答最前面（朗读台在回答区之外，组件紧接朗读台之下）
   const rendered = base.includes('"type":"parse"')
     ? placeParseFirst(base, groundSource === undefined ? groundingText(...ground) : undefined, groundSource === undefined ? undefined : groundingText(groundSource))
@@ -192,7 +192,7 @@ export function AnswerBlock({ answer, ground, groundSource, imageCandidates, sho
       <div className="ai-answer" ref={ref}>
         {/* v48.74（D118 §3①）：渲染前剥离 <!--ste:…--> 机器标记——react-markdown@10 会把未挂 rehype-raw 的
             HTML 注释以转义文本渲染出来；answer 数据层原样保留（parseSteMarkers / 相似性判定不受影响） */}
-        <GenUIPanelSurface ground={ground} groundSource={groundSource} imageCandidates={imageCandidates} checkedOnly={ste}>
+        <GenUIPanelSurface ground={ground} groundSource={groundSource} checkedOnly={ste}>
           <ReadMarkdown text={rendered} />
         </GenUIPanelSurface>
       </div>
@@ -227,7 +227,6 @@ export function ExplainThread({ items, main, onMake }: { items: AskThreadItem[];
                 ground={[it.src, it.q, it.answer]}
                 groundSource={it.groundSource ?? it.q}
                 shownPersons={[...answerPersons(main?.answer, main?.groundSource), ...items.slice(0, n).flatMap((x) => answerPersons(x.answer, x.groundSource ?? x.q))]}
-                imageCandidates={it.imageCandidates}
                 done={!it.running}
                 action={
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => onMake(it.answer as string)}>
@@ -269,10 +268,13 @@ export const ChatComposer = forwardRef<ChatComposerHandle, {
   useLayoutEffect(() => {
     if (refEl.current) growTextarea(refEl.current, 120);
   }, [value]);
+  // v49.293 / D466：粘贴进来的组件显示为输入框上方的卡片；发送时转成文字交给 AI
+  const [blocks, setBlocks] = useState<UIBlock[]>([]);
+  const ready = !!value.trim() || blocks.length > 0;
   const send = () => {
-    const q = value.trim();
-    if (!q || busy) return;
-    onSend(q);
+    if (!ready || busy) return;
+    onSend([...blocks.map(blockToMarkdown), value.trim()].filter(Boolean).join("\n\n"));
+    setBlocks([]);
     onChangeRef.current("");
   };
   useImperativeHandle(
@@ -296,6 +298,17 @@ export const ChatComposer = forwardRef<ChatComposerHandle, {
     []
   );
   return (
+    <>
+    {blocks.length > 0 && (
+      <div className="wb-composer-blocks">
+        {blocks.map((b, i) => (
+          <div key={i} className="wb-composer-block">
+            <GenUIBlock source={JSON.stringify(b)} />
+            <button type="button" className="nui-icon" aria-label={T("移除")} title={T("移除")} onClick={() => setBlocks((list) => list.filter((_, j) => j !== i))}><IconClose size={14} /></button>
+          </div>
+        ))}
+      </div>
+    )}
     <div className="wb-composer" data-testid="wb-composer">
       <textarea
         ref={refEl}
@@ -304,6 +317,12 @@ export const ChatComposer = forwardRef<ChatComposerHandle, {
         aria-label={T("追问 AI")}
         placeholder={T("追问，或自由提问…")}
         onChange={(e) => onValueChange(e.target.value)}
+        onPaste={(e) => {
+          const block = decodeNuiHtml(e.clipboardData.getData("text/html"));
+          if (!block) return;
+          e.preventDefault();
+          setBlocks((list) => [...list, block]);
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey && !isImeComposing(e)) {
             e.preventDefault();
@@ -311,10 +330,11 @@ export const ChatComposer = forwardRef<ChatComposerHandle, {
           }
         }}
       />
-      <button type="button" className="btn btn-primary btn-sm wb-composer-send" disabled={!value.trim() || busy} onClick={send}>
+      <button type="button" className="btn btn-primary btn-sm wb-composer-send" disabled={!ready || busy} onClick={send}>
         {T("发送")}
       </button>
     </div>
+    </>
   );
 });
 
@@ -334,7 +354,7 @@ function FollowUpList({
     running: boolean;
     followUpBusy?: string[];
     followUpErrors?: Record<string, string>;
-    explorations?: (Pick<ImageGrounding, "imageCandidates"> & { id: number; item: string; srcKey?: string; question?: string; answer?: string; running: boolean; startedAt?: number; thinking?: number; error?: string })[];
+    explorations?: ({ id: number; item: string; srcKey?: string; question?: string; answer?: string; running: boolean; startedAt?: number; thinking?: number; error?: string })[];
   };
   groups: KpGroup[];
   onExploration: (item: string, kpTitle: string, srcKey?: string) => void;
@@ -467,7 +487,6 @@ function FollowUpList({
                             answer={exp.answer}
                             ground={[panel.text, item, exp.question, exp.answer]}
                             groundSource={panel.text}
-                            imageCandidates={exp.imageCandidates}
                             done={!exp.running}
                           />
                         </div>
@@ -498,9 +517,6 @@ export default function AIPanel({
   onFollowUpCards,
   onExploration,
   onAsk,
-  explainMode = "auto",
-  onExplainModeChange,
-  onExplainTypeChange,
   /** v48.74（D118 §3④）：生成中「停止」——经宿主 stopAIRun() 走 ai:abort 取消当前请求 */
   onStop,
   elapsedTick = 0
@@ -509,7 +525,6 @@ export default function AIPanel({
     kind: "explain" | "cards" | "occlusion";
     text: string;
     answer?: string;
-    explainType?: { type: ExplainType; auto: boolean; judging?: boolean; composed?: boolean };
     pendingParts?: string[];
     drafts?: CardDraft[];
     accepted?: Set<number>;
@@ -524,10 +539,6 @@ export default function AIPanel({
     searched?: boolean;
     error?: string;
     mode?: CardGenMode;
-    /** v49.241 / D414：朗读台「词典卡片」本地模板候选（无材料类型路由 / 重跑；预览不跑 lint） */
-    localVocab?: boolean;
-    /** v49.250 / D423：本地候选的来源说明（缺省＝词典卡片） */
-    localTitle?: string;
     routeLabel?: string;
     routeForm?: string;
     image?: { dataUrl: string; assetPath: string };
@@ -537,7 +548,7 @@ export default function AIPanel({
     followUpBusy?: string[];
     followUpStarted?: Record<string, number | undefined>;
     followUpErrors?: Record<string, string>;
-    explorations?: (Pick<ImageGrounding, "imageCandidates"> & {
+    explorations?: ({
       id: number;
       item: string;
       kpTitle: string;
@@ -562,31 +573,12 @@ export default function AIPanel({
   onExploration: (item: string, kpTitle: string, srcKey?: string) => void;
   /** D123：解释页快捷追问（通俗解释/严格定义…）走自由追问线程；缺省回落 onExplain（替换式） */
   onAsk?: (question: string) => void;
-  /** v48.51（D91 §5.2）：解读方式三态（会话内记忆，auto=默认） */
-  explainMode?: ExplainModePref;
-  /** v48.51（D91 §5.3）：切换即重跑（重发请求在宿主 changeExplainMode） */
-  onExplainModeChange?: (m: ExplainModePref) => void;
-  /** D452：用户改内容类型 → 按新类型重做 */
-  onExplainTypeChange?: (t: ExplainType | "auto") => void;
   /** v48.74（D118 §3④）：生成中「停止」（缺省不渲染按钮——宿主未接取消通道时） */
   onStop?: () => void;
   elapsedTick?: number;
 }) {
   const T = useT();
-  // v48.51（D91 §5.5 事后建议）：仅 auto 路由进 ste 的结果、流式完成后，机器标记 points=0
-  // 且改写与原文几乎一致（文本其实清晰，用户多半更想要概念解释）→ 答案尾部一行轻提示。
-  // 显式选择「简明解读」= 用户自判需要简化流程，不打扰（§4.1 门控取消的本意）。
   const steMarkers = panel.kind === "explain" && panel.answer ? parseSteMarkers(panel.answer) : null;
-  const suggestGeneral =
-    panel.kind === "explain" &&
-    !!panel.answer &&
-    !panel.running &&
-    !panel.error &&
-    explainMode === "auto" &&
-    !!onExplainModeChange &&
-    steMarkers !== null &&
-    steMarkers.points === 0 &&
-    isLikelySameText(panel.text, stripSteMarkers(panel.answer));
   // v49.134（D301）：简明解读对指令遵从要求高——当前模型参数量 ≤14B 时，在结果下方提示换用更强的模型
   const [weakModel, setWeakModel] = useState(false);
   // 朗读台只对外语材料出现；母语取学习者设置（未设置时 learnerSettings 已回落系统区域）。
@@ -636,20 +628,6 @@ export default function AIPanel({
         {panel.searching && <div className="ai-streaming mono">{T("正在联网检索事件背景…")}</div>}
         {panel.error && <div className="ai-error">{panel.error}</div>}
 
-        {/* v49.279 / D452：内容类型决定用哪些组件、怎么排；判断不对可直接改（composed＝D453 编排，设置里开启，D454） */}
-        {panel.kind === "explain" && panel.explainType && onExplainTypeChange && (
-          <div className="ai-route-row" data-testid="explain-type-row">
-            <span className="ai-route-label">{T("内容类型")}</span>
-            <Dropdown
-              align="left"
-              title={T("内容类型")}
-              value={panel.explainType.auto ? "auto" : panel.explainType.type}
-              options={[{ value: "auto", label: T("自动识别") }, ...Object.entries(EXPLAIN_TYPES).map(([value, d]) => ({ value, label: T(d.label) }))]}
-              onChange={(v) => onExplainTypeChange(v as ExplainType | "auto")}
-            />
-            {panel.explainType.auto && <span className="ai-route-meta">{panel.explainType.judging ? T("正在判断…") : panel.explainType.composed ? T("已按内容安排") : T("识别为{label}", { label: T(EXPLAIN_TYPES[panel.explainType.type].label) })}</span>}
-          </div>
-        )}
         {panel.kind === "explain" && panel.running && !panel.answer && (
           <AIStatus startedAt={panel.startedAt} thinking={panel.thinking} onStop={onStop} />
         )}
@@ -661,7 +639,6 @@ export default function AIPanel({
               answer={panel.answer}
               ground={[panel.text, panel.answer]}
               groundSource={panel.groundSource ?? panel.text}
-              imageCandidates={panel.imageCandidates}
               done={!panel.running}
               action={
                 <button className="btn btn-primary btn-sm" disabled={panel.running} onClick={onMakeCards}>
@@ -675,15 +652,6 @@ export default function AIPanel({
                 <span>{T("当前模型较小，简明解释可能达不到规范要求；建议在设置中换用更强的模型。")}</span>
               </div>
             )}
-            {/* v48.51（D91 §5.5）：事后建议——路由错配的语义级纠偏，点击即按通用解读重跑（reader-explain scope） */}
-            {suggestGeneral && (
-              <div className="ai-suggest" data-testid="explain-suggest">
-                <span>{T("这段更像概念解释，切换到通用解读？")}</span>
-                <button className="btn btn-outline btn-sm" onClick={() => onExplainModeChange?.("general")}>
-                  {T("切换到通用解读")}
-                </button>
-              </div>
-            )}
             {/* v49.163 / D333：追问快捷钮（outline 轻量选项；「就此制卡」已移入上方动作条） */}
             {!panel.running && <div className="ai-actions ai-followups" onPointerEnter={aiGateway.warm}>
               {([["通俗解释", "通俗解释"], ["严格定义", "严格定义"], ["举个例子", "举个例子"], ["为什么", "为什么会这样"]] as const).map(([label, q]) => (
@@ -695,13 +663,8 @@ export default function AIPanel({
           </>
         )}
 
-        {/* M1.2：材料类型路由展示 + 手动覆盖；D414 词典卡片为本地模板候选（无下拉 / 重跑，仅来源说明） */}
-        {panel.kind === "cards" && panel.localVocab && (
-          <div className="ai-route-row" data-testid="ai-route-row">
-            <span className="ai-route-meta mono">{panel.localTitle ?? T("词典卡片 · 本地生成（无需 AI）")}</span>
-          </div>
-        )}
-        {panel.kind === "cards" && !panel.localVocab && (
+        {/* M1.2：材料类型路由展示 + 手动覆盖 */}
+        {panel.kind === "cards" && (
           <div className="ai-route-row" data-testid="ai-route-row">
             <span className="ai-route-label">{T("材料类型")}</span>
             <Dropdown
@@ -771,7 +734,6 @@ export default function AIPanel({
           <CardSuggestions
             key={panelRunKey(panel)}
             panel={panel}
-            showLint={!panel.localVocab}
             onAccept={onAccept}
             onAcceptOcclusion={onAcceptOcclusion}
             onEdit={onEdit}
