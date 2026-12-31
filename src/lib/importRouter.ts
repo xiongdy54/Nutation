@@ -17,6 +17,8 @@ export interface ImportOutcome {
   error?: string;
   /** 书已建好，但有这么多处图片 / 音视频没能取到（D458） */
   missingMedia?: number;
+  /** 书已建好，但原文件残缺，有这么多章没能读出（D470） */
+  missingChapters?: number;
 }
 
 export type PickedFile = { name: string; path: string };
@@ -35,7 +37,7 @@ export async function importOne(picked: PickedFile): Promise<ImportOutcome> {
       const { parseEpubFile } = await import("./epub");
       const parsed = await parseEpubFile(file);
       const ok = await libraryApi.createFromEpub({ ...parsed, sourcePath: picked.path });
-      return ok ? { name, ok: true, title: parsed.title } : { name, ok: false, error: "建册失败" };
+      return ok ? { name, ok: true, title: parsed.title, missingChapters: parsed.missingChapters } : { name, ok: false, error: "建册失败" };
     }
     if (kind === "html") {
       const bytes = await libraryApi.readFileBytes(picked.path);

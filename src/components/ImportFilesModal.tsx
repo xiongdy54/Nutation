@@ -14,7 +14,7 @@ import { useT } from "../lib/i18n";
 
 /** 导入结果报告（原 AddBookModal 同构）：成功/失败分列，失败带原因 */
 interface ImportReport {
-  okList: { name: string; title?: string; missingMedia?: number }[];
+  okList: { name: string; title?: string; missingMedia?: number; missingChapters?: number }[];
   failList: { name: string; error?: string }[];
 }
 
@@ -62,12 +62,12 @@ export default function ImportFilesModal({ onClose, initialFiles }: Props) {
       // 全成功 → 直接关窗（走 requestClose 播出场）。只要有失败，窗口就留着展示，
       // 让用户看清是哪几个文件、为什么没进来，而不是被一次 onClose 带走。
       // 书进来了但有图片 / 音频没取到，同样要让用户看见（D458）。
-      if (failList.length === 0 && !okList.some((o) => o.missingMedia)) {
+      if (failList.length === 0 && !okList.some((o) => o.missingMedia || o.missingChapters)) {
         requestClose();
         return;
       }
       setReport({
-        okList: okList.map((o) => ({ name: o.name, title: o.title, missingMedia: o.missingMedia })),
+        okList: okList.map((o) => ({ name: o.name, title: o.title, missingMedia: o.missingMedia, missingChapters: o.missingChapters })),
         failList: failList.map((o) => ({ name: o.name, error: o.error }))
       });
     } catch (err) {
@@ -113,6 +113,7 @@ export default function ImportFilesModal({ onClose, initialFiles }: Props) {
                       <li key={`ok-${i}-${o.name}`}>
                         {o.title || o.name}
                         {o.missingMedia ? T("（{n} 处图片或音视频没能取到，已保留说明或原链接）", { n: o.missingMedia }) : null}
+                        {o.missingChapters ? T("（原文件不完整，有 {n} 章没能读出）", { n: o.missingChapters }) : null}
                       </li>
                     ))}
                   </ul>

@@ -10,6 +10,33 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.29",
+    date: "2026-12-31",
+    items: [
+      {
+        kind: "fixed",
+        text: {
+          zh: "修复 AZW3、MOBI 电子书只能看到第一页、继续滚动就报错的问题。固定版式的书滚一下翻一页，竖排的书也能用滚轮阅读。",
+          en: "Fixed AZW3 and MOBI books that stuck on the first page and then crashed when you kept scrolling. Fixed-layout books now turn a page per scroll, and vertical text scrolls with the wheel."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "AZW3、MOBI 电子书现在会显示封面，已经导入的书也会自动补上。",
+          en: "AZW3 and MOBI books now show their covers, including books you imported earlier."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "没有下载完整的 EPUB，只要内容还在就能正常导入和阅读；缺了章节会说明缺几章，无法读取时会提示重新下载。",
+          en: "EPUB files that didn't finish downloading can now be imported and read if their content is intact. You'll see how many chapters are missing, or be asked to download the file again if it can't be read."
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.28",
     date: "2026-12-30",
     items: [

@@ -724,6 +724,11 @@ export class Paginator extends HTMLElement {
                 if (!atEnd && !atStart) {
                     W.armed = false
                     W.acc = 0
+                    // [local-patch D470] 竖排章节沿横向滚动（scrollLeft 自 0 向负），浏览器不会把竖向滚轮换算过去
+                    if (this.#vertical) {
+                        if (e.cancelable) e.preventDefault()
+                        this.#container.scrollLeft -= dy
+                    }
                     return
                 }
                 if (!W.armed) {

@@ -9,6 +9,7 @@
 //   paginator.js: 属性 flow/gap/margin/max-column-count/max-inline-size/animated
 //            （D241：animated 加入 observedAttributes，关闭时立即取消在途滑行/缓动/跨章动画；
 //             具体补丁见 vendor MANIFEST，生效意愿仍统一由 resolveAppearance 解析）
+import { ensureZipDirectory } from "../../zipRepair";
 import "../../../../vendor/foliate-js/view.js";
 import type {
   BookSource,
@@ -52,7 +53,8 @@ interface TocNode {
 type FoliateView = HTMLElement & {
   book: {
     toc?: TocNode[];
-    sections: { id?: string; href?: string }[];
+    /** id：EPUB 是文件路径，MOBI / AZW3 是数字序号（D470） */
+    sections: { id?: string | number; href?: string }[];
     dir?: string;
   } | null;
   renderer: {
@@ -679,8 +681,55 @@ export function createFoliateKernel(host: HTMLElement): ReaderKernel {
     return () => view.removeEventListener(event, handler as EventListener);
   };
 
+  // D470：固定版式渲染器没有滚轮处理。滚一下翻一页；放大后先在页内滚动，到边停一下再滚才翻页。
+  const fixedWheel = { last: 0, turnedAt: 0, acc: 0, held: false, busy: false };
+  const onFixedLayoutWheel = (ev: WheelEvent) => {
+    if (ev.ctrlKey || ev.metaKey || !isFixedLayoutRenderer()) return;
+    const page = view.renderer as unknown as HTMLElement;
+    const W = fixedWheel;
+    const now = performance.now();
+    const gap = now - W.last;
+    W.last = now;
+    const horizontal = Math.abs(ev.deltaX) > Math.abs(ev.deltaY);
+    const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? page.clientHeight : 1;
+    const delta = (horizontal ? (view.book?.dir === "rtl" ? -ev.deltaX : ev.deltaX) : ev.deltaY) * unit;
+    const room = horizontal
+      ? page.scrollWidth - page.clientWidth > 2
+      : delta > 0
+        ? page.scrollHeight - page.clientHeight - page.scrollTop > 2
+        : page.scrollTop > 2;
+    if (room) {
+      W.held = true;
+      W.acc = 0;
+      return;
+    }
+    ev.preventDefault();
+    // 触控板惯性不连翻；鼠标滚轮持续拨动（每格 ≥96px）则隔一小段时间翻一页
+    if (gap > 160 || (Math.abs(delta) >= 96 && now - W.turnedAt > 350)) {
+      W.held = false;
+      W.acc = 0;
+    }
+    if (W.held || W.busy) return;
+    W.acc += delta;
+    if (Math.abs(W.acc) < 24) return;
+    const forward = W.acc > 0;
+    W.held = true;
+    W.busy = true;
+    W.turnedAt = now;
+    void (forward ? view.next() : view.prev())
+      .then(() => {
+        page.scrollTop = forward ? 0 : page.scrollHeight;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        W.busy = false;
+      });
+  };
+  view.addEventListener("wheel", onFixedLayoutWheel, { passive: false });
+
   on("load", (e: CustomEvent) => {
     const { doc, index } = e.detail as { doc: Document; index: number };
+    doc.addEventListener("wheel", onFixedLayoutWheel, { passive: false });
     stripActiveContent(doc);
     docs.set(index, doc);
     if (appearance) injectDocAppearance(doc, appearance);
@@ -807,14 +856,18 @@ export function createFoliateKernel(host: HTMLElement): ReaderKernel {
       fraction: number;
       section?: { current: number; total: number };
       range?: Range;
+      tocItem?: { href?: string } | null;
     };
     const chapterIndex = d.section?.current ?? 0;
     lastProbe = { range: d.range ?? null, index: chapterIndex };
+    // 数字序号与目录 href 对不上（MOBI / AZW3 的目录是 kindle:pos / filepos），改用内核算出的当前目录项
+    const id = view.book?.sections?.[chapterIndex]?.id;
+    const chapterHref = typeof id === "string" ? id : d.tocItem?.href ?? (id == null ? undefined : String(id));
     const info: RelocateInfo = {
       location: { cfi: d.cfi },
       fraction: typeof d.fraction === "number" ? d.fraction : 0,
       chapterIndex,
-      chapterHref: view.book?.sections?.[chapterIndex]?.id
+      chapterHref
     };
     lastRelocate = info;
     relocateHandlers.forEach((h) => h(info));
@@ -937,7 +990,7 @@ export function createFoliateKernel(host: HTMLElement): ReaderKernel {
       };
       const type = MIME_BY_EXT[ext] || "application/epub+zip";
       const file = source.file
-        ? { ...source.file, name: fileName, type }
+        ? { ...(await ensureZipDirectory(source.file)), name: fileName, type } // D470：缺目录的 ZIP 类书先补目录
         : new File([source.bytes as unknown as BlobPart], fileName, { type });
       await view.open(file);
       // 首屏闪烁修复：renderer 在 open 后才存在、首次排版在 init 里——必须在 init 之前把

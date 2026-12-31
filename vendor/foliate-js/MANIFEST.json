@@ -57,6 +57,12 @@
       "date": "2026-12-05",
       "reason": "D352 重排格式百分比缩放（EPUB 与 PDF 同一 zoom 字段）",
       "change": "新增 observedAttribute `zoom`（1=100%，钳 0.5–3）并在变化时 render。`#beforeRender` 以物理容器尺寸为翻页步长/页数分母，列宽按 layout=(物理/zoom−gap)、divisor 用 maxInlineSize×zoom 计算；滚动模式版心取 min(maxInlineSize, 视口/zoom)，避免 iframe overflow:hidden 裁掉右侧。`View` 记录 zoom：columnize 的 html 页高/页宽除以 zoom，expand 的 html 主轴尺寸除以 zoom，setImageSize 的 max 尺寸按布局 px 计算；CSS zoom 由适配器注入章节 html（injectAppearanceStyle），因此文字、图片、版心整体缩放，分页页数自动重算。"
+    },
+    {
+      "file": "paginator.js",
+      "date": "2026-12-31",
+      "reason": "D470 竖排章节在滚动模式下滚轮推不动",
+      "change": "wheelTurn 滚动分支：竖排且未到章首章尾时 preventDefault 并把竖向滚轮量写入 container.scrollLeft（vertical-rl 自 0 向负）；章界换章逻辑不变。"
     }
   ],
   "upgradeProcedure": "见 AI_DEVELOPMENT_GUIDE.md §7 阅读内核升级规程（vendor 更新 → API 白名单核对 → L0/L1/L2 全绿 → L3 冒烟 → 签发新 ReaderEngineVersion）"

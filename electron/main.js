@@ -57,6 +57,7 @@ const annotationRange = require("./annotationRange");
 // C-08：bookasset:// 路径解析（纯函数，越界/非法 id 返回 null）
 const { resolveBookassetPath } = require("./bookassetPath");
 const bookFiles = require("./bookFiles"); // D457
+const { readMobiCover } = require("./ebookCover");
 const { localizeMedia } = require("./importMedia"); // D458
 const assetRemote = require("./assetRemote");
 // C-09：权限请求默认拒绝（仅剪贴板写入放行），创建任何窗口前安装
@@ -838,12 +839,15 @@ ipcMain.handle("library:createFromBookFile", async (_e, payload) => {
   if (!filePath) return null;
   const cleanExt = String(ext || path.extname(String(name || filePath)).replace(/^\./, "") || "bin").toLowerCase();
   if (!/^[a-z0-9]{1,8}$/.test(cleanExt)) throw new Error("无法识别的文件扩展名");
+  // D470：没有封面不影响导入
+  const cover = await readMobiCover(String(filePath)).catch(() => null);
   return withStagedOriginal(String(filePath), `original.${cleanExt}`, (staged) => dbModule.createImportedDoc({
     title: titleFromFilename(name),
     markdown: "",
     sourceType: "ebook",
     sourceName: name || null,
     staged,
+    cover,
     images: []
   }));
 });
@@ -3007,6 +3011,8 @@ app.whenReady().then(async () => {
     console.error("[behavior] 初始化失败（BDI 停用，不影响业务）：", err);
   });
   // C-24：放行 library:list 的启动闸（见 handler 注册处注释）
+  // D470：先补齐存量 MOBI / AZW3 的封面，书架首次列出即带封面；没有待补的书时只有一次查询
+  await dbModule.backfillEbookCovers().catch((err) => console.warn("[ebook-cover] 补封面失败：", err && err.message));
   resolveDbReadyGate();
   // D143（v48.98，T4）：post-initDb 初始化（quickCapture/workbench/tray/pluginHost 注册 + 记忆补跑 +
   // 导图对账）移入下一个宏任务——原实现它们与 initDb 共用同一连续宏任务（实测合成 ~730ms 启动空洞）；

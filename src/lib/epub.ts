@@ -6,6 +6,7 @@ import TurndownService from "turndown";
 import DOMPurify from "dompurify";
 import { openLazyZip, type LazyZip, type ZipEntryInfo } from "./reader/foliate/lazyZip";
 import { bookFileFromBytes, type BookFile } from "./bookBytes";
+import { ensureZipDirectory } from "./zipRepair";
 
 export interface EpubImportResult {
   title: string;
@@ -15,6 +16,8 @@ export interface EpubImportResult {
   /** 原书在磁盘上的路径：主进程据此流式复制入库，字节不过 IPC（D457） */
   sourcePath?: string;
   sourceName: string;
+  /** 读不出来而跳过的章数（D470：残缺文件） */
+  missingChapters: number;
   /** D121 §1.1：OPF dc:creator（多值以「、」连接）；取不到为 undefined */
   author?: string;
 }
@@ -69,6 +72,13 @@ const HTML_IMPLIED_END: Record<string, string[]> = {
 
 function formatMB(bytes: number): string {
   return (bytes / 1024 / 1024).toFixed(1) + "MB";
+}
+
+/** 界面按原文查译文，原因细节只进控制台（D470） */
+const BROKEN_FILE = "文件不完整或已损坏，请重新下载后再导入";
+function brokenFile(cause: unknown): Error {
+  console.warn("[epub] 无法解析：", cause);
+  return new Error(BROKEN_FILE);
 }
 
 /** 空 ZIP（仅目录结束记录）：只用来让 epub-ts 建出 Archive 实例 */
@@ -237,10 +247,10 @@ export function parseEpubBytes(name: string, rawBytes: Uint8Array): Promise<Epub
 export async function parseEpubFile(picked: BookFile): Promise<EpubImportResult> {
   let zip: LazyZip;
   try {
-    zip = await openLazyZip(picked, assertNoZipBomb);
+    zip = await openLazyZip(await ensureZipDirectory(picked), assertNoZipBomb);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    throw msg.startsWith("这本 EPUB") ? e : new Error(`这本 EPUB 的结构无法解析：${msg}`);
+    throw msg.startsWith("这本 EPUB") ? e : brokenFile(e);
   }
 
   // replacements 默认会把全书图片逐个解压成 blob；导入只取文字与封面，关掉。
@@ -270,8 +280,7 @@ export async function parseEpubFile(picked: BookFile): Promise<EpubImportResult>
     // 不 await book.ready（它把 navigation 也并进去了）；正文所需的元数据各自独立 settle。
     await Promise.all([book.loaded.manifest, book.loaded.spine, book.loaded.metadata]);
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    throw new Error(`这本 EPUB 的结构无法解析：${msg}`);
+    throw brokenFile(e);
   }
 
   const meta = book.packaging?.metadata;
@@ -340,6 +349,7 @@ export async function parseEpubFile(picked: BookFile): Promise<EpubImportResult>
     markdown: markdown.trim(),
     toc,
     coverDataUrl,
+    missingChapters: failures.length,
     sourceName: picked.name,
     author: normalizeAuthor((meta as { creator?: unknown; author?: unknown } | undefined)?.creator ?? (meta as { author?: unknown } | undefined)?.author)
   };

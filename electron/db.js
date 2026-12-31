@@ -1699,7 +1699,44 @@ function safeAssetFileName(name, fallback) {
   return base && !/^\.+$/.test(base) ? base : fallback;
 }
 
-function createImportedDoc({ title, markdown, sourceType, sourceName, originalName, originalBuf, images, author, staged = null }) {
+/** D470：封面落盘并登记资产，返回写入 library_items.cover 的文件名（须在事务内调用） */
+function writeEbookCover(itemId, { bytes, ext }, now) {
+  const name = `cover.${ext}`;
+  fs.writeFileSync(path.join(dataDir(), "assets", itemId, name), bytes);
+  addAssetRow(itemId, "image-cover", name, sha256(bytes), now);
+  return name;
+}
+
+/** D470：给导入时没取封面的 MOBI / AZW3 补上；没有封面的记下来，以后启动不再重扫。 */
+const EBOOK_COVER_NONE_KEY = "ebookCoverNone:v1";
+async function backfillEbookCovers() {
+  const rows = queryAll(`SELECT li.id, a.path FROM library_items li
+    JOIN assets a ON a.library_item_id = li.id AND a.kind = 'ebook-original' AND a.is_deleted = 0
+    WHERE li.source_type = 'ebook' AND li.is_deleted = 0 AND li.cover IS NULL`);
+  if (!rows.length) return 0;
+  let none = [];
+  try { none = JSON.parse(readAppMeta(EBOOK_COVER_NONE_KEY) || "[]"); } catch { /* 记录损坏：重扫一次 */ }
+  const skip = new Set(Array.isArray(none) ? none : []);
+  const before = skip.size;
+  let written = 0;
+  for (const row of rows) {
+    if (skip.has(row.id) || !/\.(mobi|azw3?)$/i.test(String(row.path))) continue;
+    try {
+      const cover = await readMobiCover(path.join(dataDir(), "assets", row.id, row.path));
+      if (!cover) { skip.add(row.id); continue; }
+      withTransaction(() => {
+        db.run("UPDATE library_items SET cover = ? WHERE id = ?", [writeEbookCover(row.id, cover, Date.now()), row.id]);
+      });
+      written++;
+    } catch (e) {
+      console.warn("[ebook-cover] 补封面失败，下次启动再试：", e && e.code);
+    }
+  }
+  if (skip.size !== before) writeAppMeta(EBOOK_COVER_NONE_KEY, JSON.stringify([...skip]));
+  return written;
+}
+
+function createImportedDoc({ title, markdown, sourceType, sourceName, originalName, originalBuf, images, author, staged = null, cover = null }) {
   const cleanTitle = String(title || "").trim() || firstLine(markdown) || "未命名书籍";
   const itemId = crypto.randomUUID();
   const docId = crypto.randomUUID();
@@ -1733,11 +1770,12 @@ function createImportedDoc({ title, markdown, sourceType, sourceName, originalNa
         else fs.writeFileSync(path.join(dir, safeImg), buf);
         addAssetRow(itemId, im.kind === "audio" || im.kind === "video" ? "media-content" : "image-content", safeImg, im.hash || sha256(buf), now);
       }
+      const coverRel = cover ? writeEbookCover(itemId, cover, now) : null;
 
       db.run(
         `INSERT INTO library_items (id, user_id, title, source_type, source_url, cover, author, created_at, updated_at, sync_version, is_deleted)
-         VALUES (?, 'local-user', ?, ?, ?, NULL, ?, ?, ?, 0, 0)`,
-        [itemId, cleanTitle, String(sourceType), sourceName || null, cleanImportAuthor(author), now, now]
+         VALUES (?, 'local-user', ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
+        [itemId, cleanTitle, String(sourceType), sourceName || null, coverRel, cleanImportAuthor(author), now, now]
       );
       db.run(
         `INSERT INTO documents (id, library_item_id, markdown, blocks_json, toc_json, created_at, updated_at, sync_version, is_deleted)
@@ -1804,6 +1842,7 @@ function readBookFile(itemId) {
 
 // M6-2 修订（v28 PDF 原生阅读）：读取书架条目的 PDF 原文件（kind='pdf-original' → original.pdf），
 // 供 pdf.js 内核直接打开；封面与阅读共用原资产选择和路径校验。
+const { readMobiCover } = require("./ebookCover");
 const pdfCover = require("./pdfCover").createPdfCoverStore({
   dataDir, queryAll, run: (sql, params) => db.run(sql, params),
   withTransaction, readAppMeta, writeAppMeta, addAssetRow,
@@ -10894,6 +10933,7 @@ module.exports = {
   bookFileLocation,
   readBookFile,
   readPdfFile,
+  backfillEbookCovers,
   pdfCoverCandidates: pdfCover.candidates,
   pdfCoverSource: pdfCover.source,
   pdfCoverBackfillMark: pdfCover.mark,

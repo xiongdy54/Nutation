@@ -2360,6 +2360,8 @@ export const en: Record<string, string | { one: string; other: string }> = {
   "不支持的文件类型": "Unsupported file type",
   "读取文件失败": "Failed to read the file",
   "建册失败": "Failed to create the book",
+  "文件不完整或已损坏，请重新下载后再导入": "The file is incomplete or damaged. Download it again, then import it",
+  "（原文件不完整，有 {n} 章没能读出）": " (the file is incomplete; {n} chapters couldn't be read)",
   "未能提取到正文内容": "No body text could be extracted",
   "未能提取到内容": "No content could be extracted",
   "导入": "Import",
