@@ -14,6 +14,7 @@ import EditableField from "../editor/EditableField";
 import MarkdownEditor from "../editor/MarkdownEditor";
 import ReviewInlineEntry, { type InlineEntryDraft, type InlineEntrySuggestion } from "../ReviewInlineEntry";
 import { ExplainInput } from "./EdgePanel";
+import KpPicker from "./KpPicker";
 
 const RESTATE_GAP_MS = 90 * 86400000;
 const FACET_LABEL: Record<string, string> = { definition: "是什么", why: "为什么", example: "举例 / 应用", contrast: "区分", relation: "关系" };
@@ -60,6 +61,12 @@ function linkify(text: string, terms: KpPanelData["linkTerms"], onPeek: (t: { la
   return <Fragment>{out}</Fragment>;
 }
 
+/** 把卡挂到知识点；没有 kpId 时按名称找，找不到就新建 */
+async function attachToNew(cardId: string, label: string, kpId: string | null = null) {
+  const a = (window as unknown as { kgAPI: { attachCards(p: { label: string; kpId: string | null; definition: null; kind: null; cards: { cardId: string; facet: null }[] }): Promise<unknown> } }).kgAPI;
+  await a.attachCards({ label, kpId, definition: null, kind: null, cards: [{ cardId, facet: null }] });
+}
+
 export default function KpReviewPanel({ cardId, showBack, onLocate }: { cardId: string; showBack: boolean; onLocate?: (kpId: string) => void }) {
   const T = useT();
   const [data, setData] = useState<KpPanelData | null>(null);
@@ -67,8 +74,6 @@ export default function KpReviewPanel({ cardId, showBack, onLocate }: { cardId: 
   const [open, setOpen] = useState(false);
   const [peek, setPeek] = useState<{ label: string; definition: string } | null>(null);
   const [menu, setMenu] = useState<null | "move" | "merge" | "contrast">(null);
-  const [pickQuery, setPickQuery] = useState("");
-  const [picks, setPicks] = useState<{ id: string; label: string }[]>([]);
   const [restate, setRestate] = useState<null | { stage: "write" | "compare"; text: string }>(null);
   const [note, setNote] = useState<string | null>(null);
   // v49.148 / D317 §5 复习页关系提问：offer → write → done（与重述共用每会话一次的主动提问）
@@ -116,16 +121,6 @@ export default function KpReviewPanel({ cardId, showBack, onLocate }: { cardId: 
     return () => window.removeEventListener("keydown", onKey);
   }, [showBack, data]);
 
-  useEffect(() => {
-    if (!menu) return;
-    let alive = true;
-    void knowledgeApi.listPoints({ query: pickQuery, status: "active", limit: 12 }).then((r) => {
-      if (alive) setPicks((r.points || []).filter((p) => p.id !== data?.kp.id).map((p) => ({ id: p.id, label: p.canonicalLabel })));
-    });
-    return () => {
-      alive = false;
-    };
-  }, [menu, pickQuery, data]);
   const moreRef = useRef<HTMLDivElement>(null);
   // 知识点选择浮层：外部点击收起（与标签建议面板同语义）
   useEffect(() => {
@@ -153,23 +148,26 @@ export default function KpReviewPanel({ cardId, showBack, onLocate }: { cardId: 
   const ver = data.versions.length ? data.versions[data.versions.length - 1].seq : 0;
   const firstLine = (kp.definition || "").split(/\n/)[0];
 
-  const doPick = async (target: { id: string; label: string }) => {
-    try {
-      if (menu === "move") {
-        await api!.moveCard(cardId, target.id);
-        setNote(T("已把这张卡移到「{x}」", { x: target.label }));
-      } else if (menu === "merge") {
-        await knowledgeApi.mergePoints(kp.id, target.id);
-        setNote(T("已把「{a}」并入「{b}」，可在知识点管理里撤销", { a: kp.label, b: target.label }));
-      } else if (menu === "contrast") {
-        await knowledgeApi.createRelation({ fromKnowledgePointId: kp.id, toKnowledgePointId: target.id, relationType: "contrasts_with" });
-        setNote(T("已标记与「{x}」易混", { x: target.label }));
-      }
-      setMenu(null);
-      reload();
-    } catch (e) {
-      setNote(String((e as Error)?.message || e));
+  // 失败时抛给浮层就地显示，浮层保持打开
+  const doPick = async (mode: "move" | "merge" | "contrast", target: { id: string; label: string }) => {
+    if (mode === "move") {
+      await api!.moveCard(cardId, target.id);
+      setNote(T("已把这张卡移到「{x}」", { x: target.label }));
+    } else if (mode === "merge") {
+      await knowledgeApi.mergePoints(kp.id, target.id);
+      setNote(T("已把「{a}」并入「{b}」，可在知识点管理里撤销", { a: kp.label, b: target.label }));
+    } else {
+      await knowledgeApi.createRelation({ fromKnowledgePointId: kp.id, toKnowledgePointId: target.id, relationType: "contrasts_with" });
+      setNote(T("已标记与「{x}」易混", { x: target.label }));
     }
+    setMenu(null);
+    reload();
+  };
+  const createAndMove = async (label: string) => {
+    await attachToNew(cardId, label);
+    setNote(T("已把这张卡移到「{x}」", { x: label }));
+    setMenu(null);
+    reload();
   };
 
   const saveRestate = async (mode: "adopt" | "keep" | "both", selfRating: "clear" | "partial") => {
@@ -381,38 +379,28 @@ export default function KpReviewPanel({ cardId, showBack, onLocate }: { cardId: 
               </button>
             ))}
           </div>
-          <div ref={moreRef} className="kp-more kp-pop-anchor">
-            <button className="bar-btn ghost btn-sm" onClick={() => setMenu(menu === "move" ? null : "move")}>{T("移到别的知识点")}</button>
-            <button className="bar-btn ghost btn-sm" onClick={() => setMenu(menu === "merge" ? null : "merge")}>{T("与某个知识点合并")}</button>
-            <button className="bar-btn ghost btn-sm" onClick={() => setMenu(menu === "contrast" ? null : "contrast")}>{T("标记易混")}</button>
-            {onLocate && <button className="bar-btn ghost btn-sm" onClick={() => onLocate(kp.id)}>{T("在图谱中定位")}</button>}
-            {menu && (
-              <div className="kp-picker-pop" role="dialog" aria-label={T("搜索知识点")}>
-                <span className="tag-input-box expanded">
-                  <input
-                    value={pickQuery}
-                    autoFocus
-                    placeholder={T("搜索知识点")}
-                    aria-label={T("搜索知识点")}
-                    onChange={(e) => setPickQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (isImeComposing(e)) return;
-                      if (e.key === "Enter" && picks[0]) void doPick(picks[0]);
-                      if (e.key === "Escape") setMenu(null);
-                    }}
-                  />
-                </span>
-                <div className="kp-picker-list" role="listbox" aria-label={T("搜索知识点")}>
-                  {picks.map((p) => (
-                    <button key={p.id} type="button" role="option" aria-selected={false} className="tag-suggest-row" onClick={() => void doPick(p)}>
-                      <span className="tag-suggest-path">{p.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+          <div ref={moreRef} className="kp-more">
+            {([["move", "移到别的知识点"], ["merge", "与某个知识点合并"], ["contrast", "标记易混"]] as const).map(([mode, text]) => (
+              <span key={mode} className="kp-pop-anchor">
+                <button
+                  className={`kp-act${menu === mode ? " is-on" : ""}`}
+                  aria-haspopup="dialog"
+                  aria-expanded={menu === mode}
+                  onClick={() => {
+                    setNote(null);
+                    setMenu(menu === mode ? null : mode);
+                  }}
+                >
+                  {T(text)}
+                </button>
+                {menu === mode && (
+                  <KpPicker current={kp} label={T(text)} onPick={(t) => doPick(mode, t)} onCreate={mode === "move" ? createAndMove : undefined} onClose={() => setMenu(null)} />
+                )}
+              </span>
+            ))}
+            {onLocate && <button className="kp-act kp-act-locate" onClick={() => onLocate(kp.id)}>{T("在图谱中定位")}</button>}
           </div>
-          {note && <div className="kp-note">{note}</div>}
+          {note && <div className="kp-note" role="status">{note}</div>}
         </div>
       )}
     </div>
@@ -450,8 +438,7 @@ function AttachChip({ cardId, onDone }: { cardId: string; onDone: () => void }) 
   const submitAttach = async (drafts: InlineEntryDraft[]) => {
     const d = drafts[0];
     if (!d) return;
-    const a = (window as unknown as { kgAPI: { attachCards(p: { label: string; kpId: string | null; definition: null; kind: null; cards: { cardId: string; facet: null }[] }): Promise<unknown> } }).kgAPI;
-    await a.attachCards({ label: d.label, kpId: d.id ?? null, definition: null, kind: null, cards: [{ cardId, facet: null }] });
+    await attachToNew(cardId, d.label, d.id ?? null);
     setOpen(false);
     setQ("");
     onDone();

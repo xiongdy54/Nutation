@@ -9,6 +9,7 @@ import { addCard, askCard, blockOf, deckKey, maskCard, maskCue, maskText, syncSi
 import type { FieldPath } from "../../lib/genui/fields";
 import { cardNear, cardOn, coverRanges, figureOf, rangesOf, spotsAt, spotsOf } from "../../lib/genui/deckLink";
 import { hasPath, maskable } from "../../lib/genui/mask";
+import { plainMd } from "../../lib/genui/maskFace";
 import type { UIBlock } from "../../lib/genui/spec";
 import { glideTo } from "../../lib/glideTo";
 import { useT } from "../../lib/i18n";
@@ -329,8 +330,6 @@ function DeckBody({ deck, source, sourceTitle, onChange, onAccept, onUndo, onAsk
   );
 }
 
-/** 图上的文字原样显示，不当作 Markdown */
-const plainMd = (s: string) => s.replace(/[\\`*_[\]<>#|~$]/g, "\\$&");
 const canPick = (block: UIBlock): boolean => !["person", "entity", "dict", "speech", "html", "research", "image", "formula", "quiz", "parse"].includes(block.type);
 
 function Row({ card, done, busy, editing, linked, beacon, onHover, onEdit, onSave, onAccept, onUndo }: {
@@ -342,7 +341,7 @@ function Row({ card, done, busy, editing, linked, beacon, onHover, onEdit, onSav
   const masked = useMemo(() => (card.paths ? blockOf(draft.front) : null), [card.paths, draft.front]);
   // 遮挡卡与自拟问题的完整组件就在解释栏里，卡面只写所考的文字
   const face = useMemo<CardDraft>(() => {
-    if (masked && card.paths) return { ...draft, front: plainMd(maskCue(masked, card.paths)), back: plainMd(maskText(masked, card.paths)) };
+    if (masked && card.paths) return { ...draft, front: plainMd(maskCue(masked, card.paths)), back: draft.back };
     return card.ask ? { ...draft, back: T("完整内容") } : draft;
   }, [draft, masked, card.paths, card.ask, T]);
   const own = { "data-deck-card": card.id, onPointerEnter: () => onHover(true), onPointerLeave: () => onHover(false), onFocus: () => onHover(true), onBlur: () => onHover(false) };

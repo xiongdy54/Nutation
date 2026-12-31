@@ -32,6 +32,7 @@ import { buildLineageTree, type LineageExtractRow, type LineageNode } from "../l
 import CardFaceExtrasBlock from "./CardFaceExtras";
 import { CardCue } from "./genui/DraftFace";
 import { vocabFace } from "../lib/vocabFace";
+import { concealFront, followAnswer, revealFront, slimBack } from "../lib/genui/maskFace";
 import { TypedAnswerFace, TypedPrompt, type TypedSession } from "./TypedAnswer";
 import { typedOf } from "../lib/typedAnswer";
 // v48.63（D107）：标签功能总开关——批量打标/详情标签区/构建器标签条件受其控制
@@ -2791,6 +2792,15 @@ export function CardFace({
 
   // D88 §7.3 双面化：背面 = 题面（翻面前后视觉连续，用户反馈 #1）+ 答案；听音卡发音按钮
   // 随题面进背面（正面翻走后仍可播——单面时代它常驻在题面字段）。
+  // v49.306 / D479：组件遮挡卡——答案在题面的组件里原位揭开，背面只写答案文字，供补记
+  const shownFront = revealFront(face.front);
+  const masked = shownFront !== face.front;
+  const back = masked ? slimBack(frontText, card.backMarkdown) : card.backMarkdown;
+  const editFront = (t: string) => {
+    if (!masked) return onEdit?.({ frontMarkdown: t, noteText: t });
+    const next = concealFront(t);
+    return onEdit?.({ frontMarkdown: next, noteText: next, backMarkdown: followAnswer(frontText, next, card.backMarkdown) });
+  };
   return flipWrap(
     <>
       <div className="review-front">
@@ -2804,17 +2814,17 @@ export function CardFace({
       <div className="review-back-q">
         {cue}
         {onEdit ? (
-          <EditableField value={frontText} display={md(face.front)} required onCommit={(t) => onEdit({ frontMarkdown: t, noteText: t })} renderEditor={editMd} />
+          <EditableField value={masked ? revealFront(frontText) : frontText} display={md(shownFront)} required onCommit={(t) => void editFront(t)} renderEditor={editMd} />
         ) : (
-          md(face.front)
+          md(shownFront)
         )}
         {dj && isListeningVocab && speakBtn}
       </div>
       <div className="review-back-a">
         {onEdit ? (
-          <EditableField value={card.backMarkdown} onCommit={(t) => onEdit({ backMarkdown: t })} renderEditor={editMd} />
+          <EditableField value={back} onCommit={(t) => onEdit({ backMarkdown: t })} renderEditor={editMd} />
         ) : (
-          md(card.backMarkdown)
+          md(back)
         )}
         {/* v32（M7）：其余单词卡（中→外/外→中/挖空）发音按钮入答案字段 */}
         {dj && !isListeningVocab && speakBtn}

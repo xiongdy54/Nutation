@@ -253,6 +253,22 @@
      hover 只变底色/图标随动——§2.3-1 豁免件随之退役，瑞士「直角无阴影」再无例外）。 */
 }
 
+/* v49.299 / D472：成长勋章的金色。只用于极难达成的「珍稀」成就；日常成就的配色在 growth.css 各画法里 */
+:root {
+  --medal-gold-1: #fff1c4;
+  --medal-gold-2: #e3bd68;
+  --medal-gold-3: #b5832f;
+  --medal-gold-4: #6e4a17;
+  --medal-ink: #8a621a;                /* 金色文字与细线（浅底） */
+  --medal-line: #d9c492;               /* 浮层描边 */
+  --medal-night: #0b1512;              /* 投影与漆面的暗部 */
+  --medal-gloss: #ffffff;
+  --medal-glow: #e0a93a;
+  --dur-medal: 1100ms;                 /* 勋章翻面、茎的生长 */
+  --dur-scene: 1500ms;                 /* 小图描画总时长；各笔用 --at 错开 */
+  --dur-growth-stay: 8000ms;           /* 提示停留 */
+}
+
 /* 深色模式：只覆盖色值组，布局/字号/组件规则不变 */
 /* v49.90 / D257：瑞士皮肤暗色改用品牌设计系统「夜读」配色（tokens.css [data-theme="night"]）；
    浅色档保持既有基线。语义色 / 批注色 / 图表色 / 文件夹与暖纸封面不随主题改（沿用既有深色档）。 */
@@ -287,6 +303,9 @@ body.theme-dark {
   --accent: #cfc9b6;
   --accent-on: #0d1311;
   --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  --medal-ink: #e6c67c;
+  --medal-line: #5a4c2c;
+  --medal-glow: #f0c35c;
   --chart-2: #e0a64a;
   --chart-3: #7c9be0;
   --chart-4: #e0806f;
@@ -360,7 +379,8 @@ button { font-family: inherit; }
    base 层的 !important 按层叠层规则压过 skin 层的 !important（层序 vendor,base,skin 中 base 的
    important 强于 skin 的 important）——皮肤动效可被整体关停（A6）；默认「跟随系统」不命中本规则，
    默认皮肤零变化。0.01ms 而非 0：保留 animationend/transitionend 事件语义。 */
-body.motion-off *,
+/* 排除 .growth-toast-stay：成长提示的停留计时借动画走时，不是装饰动效；压成瞬间会让提示一闪即逝（D472） */
+body.motion-off *:not(.growth-toast-stay),
 body.motion-off *::before,
 body.motion-off *::after {
   animation-duration: 0.01ms !important;
@@ -11196,83 +11216,18 @@ html.wbw-occl-out .occlusion-editor-layer {
   bottom: var(--sp-4);
   z-index: var(--z-sticky);
   background: var(--surface-overlay);
-  border: var(--bw-hairline) solid var(--border-strong);
+  border: var(--bw-hairline) solid var(--gl-line, var(--border-strong));
   box-shadow: var(--shadow-popover);  /* 浮层唯一阴影，不混用 --shadow-hover（已废除） */
-  padding: var(--sp-2) var(--sp-4);
-  border-radius: var(--radius-popover); /* v49.1 / D175：随浮层家族统一消费 Token（原显式 0 退役） */
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--sp-1);
+  border-radius: var(--radius-popover); /* v49.1 / D175：随浮层家族统一消费 Token */
+  overflow: hidden;
 }
-.growth-toast-text { margin: 0; font-size: var(--fs-body, 14px); color: var(--ink); }
-/* 「证据」＝Meta 档 accent 文字按钮，hover 下划线（§5.4 跳转链接先例），无箭头字符；
-   单一焦点色仅此处（tier 不用颜色表达，§6.6.2） */
-.growth-toast-more {
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  font-family: inherit;
-  font-size: var(--fs-meta);
-  font-weight: 500;
-  color: var(--accent);
-  padding: 0;
-}
-.growth-toast-more:hover { text-decoration: underline; text-underline-offset: 3px; }
-.growth-toast-detail {
-  border-top: var(--bw-hairline) solid var(--border-subtle);
-  margin-top: var(--sp-2);
-  padding-top: var(--sp-2);
-}
-/* 证据折叠容器（§7 .collapse-clip）作为浮层 flex 子项需通栏 */
-.growth-toast > .collapse-clip { align-self: stretch; width: 100%; }
-.growth-toast-detail .mono { font-family: var(--font-mono); color: var(--grey-3); font-size: 12px; margin: 0; }
-@media (prefers-reduced-motion: no-preference) {
-  /* 进场：opacity 0→1 + translateY(--shift-sm)→0，--dur-enter(150ms) --ease-enter（§5.1 动效表）。
-     替换＝旧条直卸（单槽替换，无交叉出场——§9 单主角），由父组件 key 重挂实现。 */
-  .growth-toast { animation: growth-toast-in var(--dur-enter) var(--ease-enter) both; }
-  /* 消失（5s 计时到点 / 展开面板关闭后再计 5s）：--dur-exit(100ms) --ease-exit，动画完卸载（组件承担） */
-  .growth-toast.is-closing { animation: growth-toast-out var(--dur-exit) var(--ease-exit) forwards; }
-}
-@keyframes growth-toast-in {
-  from { opacity: 0; transform: translateY(var(--shift-sm)); }
-  to { opacity: 1; transform: none; }
-}
-@keyframes growth-toast-out {
-  from { opacity: 1; }
-  to { opacity: 0; }
-}
+/* v49.299 / D472：卡片内部（勋章、数字、小图）样式在 components/growth/growth.css */
 
-/* ---------- B3 会话成果汇总（§5.2）：无卡片化容器堆叠——Meta 档标题 + hairline 行；
-   层级（能力/结构/建制）用文字不用颜色 ---------- */
-.growth-session { width: 100%; margin-top: var(--sp-4); }
+/* ---------- B3 会话成果汇总（§5.2）：每条直接是一张勋章卡，hairline 分隔 ---------- */
+.growth-session { width: 100%; margin-top: var(--sp-6); text-align: start; }
 .growth-session-title { margin: 0 0 var(--sp-2); font-size: var(--fs-meta); color: var(--grey-3); }
 .growth-session-list { list-style: none; margin: 0; padding: 0; }
-.growth-row {
-  display: flex;
-  align-items: baseline;
-  gap: var(--sp-3);
-  padding: var(--sp-2) 0;
-  border-top: var(--bw-hairline) solid var(--border-subtle);
-  flex-wrap: wrap;
-}
-.growth-session-list > .growth-row:first-child { border-top: 0; }
-.growth-row-tier { font-family: var(--font-mono); font-size: 12px; color: var(--grey-3); flex: none; }
-.growth-row-text { flex: 1 1 auto; min-width: 0; font-size: var(--fs-body); color: var(--ink); }
-/* 汇总行内的证据折叠容器通栏换行 */
-.growth-row > .collapse-clip { flex-basis: 100%; min-width: 0; }
-.growth-fold-btn {
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  font-family: inherit;
-  font-size: var(--fs-meta);
-  color: var(--grey-3);
-  padding: 0;
-  text-align: left;
-}
-.growth-fold-btn:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
-.growth-fold-list { list-style: none; margin: 0; padding: var(--sp-1) 0 0 var(--sp-6); display: flex; flex-direction: column; }
+.growth-row { border-top: var(--bw-hairline) solid var(--border-subtle); }
 
 /* ---------- B4 仪表盘 growth-events（§5.3）：成长记录时间线 + totals 头部计数 ---------- */
 .growth-records { display: flex; flex-direction: column; gap: var(--sp-2); }
@@ -11393,8 +11348,6 @@ html.wbw-occl-out .occlusion-editor-layer {
    微反馈条显示/消失瞬时（功能性出现，无装饰位移——§5.1 reduce 行）；分段条无入场位移；
    territory 行 hover-dim 瞬时（§6.3 opacity 过渡免动；选择器与 hover-dim 规则同特异度，压得住后者） */
 @media (prefers-reduced-motion: reduce) {
-  .growth-toast,
-  .growth-toast.is-closing { animation: none; transition: none; }
   .territory-seg > i { animation: none; transition: none; }
   .territory-map .territory-row { transition: none; }
 }

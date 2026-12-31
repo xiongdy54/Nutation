@@ -1,11 +1,11 @@
-// v49.293 / D466：组件遮挡卡。遮挡随组件数据保存（mask），正反两面是同一个组件：
-// 正面把所考文字换成固定长度的空格，背面照常显示并高亮答案。绘制由 GenUIBlock 的高亮层完成。
+// v49.293 / D466：组件遮挡卡。遮挡随组件数据保存（mask）：
+// 翻面前把所考文字换成固定长度的空格，翻面后（show）在原位显示并高亮答案，见 maskFace.ts。绘制由 GenUIBlock 的高亮层完成。
 import { getField, listFields, type FieldPath } from "./fields";
 import type { UIBlock } from "./spec";
 
 export interface Mask {
   paths: FieldPath[];
-  /** 背面：显示答案并高亮 */
+  /** 翻面后：显示答案并高亮 */
   show?: boolean;
 }
 

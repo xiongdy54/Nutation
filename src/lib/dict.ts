@@ -69,6 +69,10 @@ export interface ReadingContext {
   pageIndex?: number | null;
   anchorText?: string | null;
   selectedText: string;
+  /** 句中词形的读音（与原形不同时） */
+  selectedReading?: string;
+  /** 已定位好的挖空原句；缺省按 selectedText 首次出现处挖空 */
+  cloze?: string | null;
   normalizedWord: string;
   sentence: string;
 }
@@ -303,6 +307,74 @@ export function clozeToInput(cloze: string): { front: string; answer: string } |
   return { front: cloze.replace(holes[0][0], () => BLANK), answer: holes[0][1] };
 }
 
+const CLAUSE_END = /(?:[、，；：。！？!?;—―…\n]|(?<!\d)[,:–]|[,:–](?!\d)|\s-\s)+[」』”’）)"']*\s*/g;
+
+/** D477：挖空句中考察词所在的一段（按逗号等切分），词以粗体标出。上下文太少时并入相邻段，先后再前；没有上下文 → null */
+export function clozeClause(cloze: string, lang: string): { text: string; marked: string } | null {
+  let plain = "";
+  let at = 0;
+  const holes: [number, number][] = [];
+  for (const m of cloze.matchAll(/\{\{c\d+::(.*?)(?:::.*?)?\}\}/g)) {
+    plain += cloze.slice(at, m.index);
+    holes.push([plain.length, plain.length + m[1].length]);
+    plain += m[1];
+    at = m.index! + m[0].length;
+  }
+  if (!holes.length) return null;
+  plain += cloze.slice(at);
+  const cuts = [0, ...[...plain.matchAll(CLAUSE_END)].map((m) => m.index! + m[0].length).filter((x) => x < plain.length), plain.length];
+  const first = holes[0][0];
+  const last = holes[holes.length - 1][1];
+  let a = cuts.filter((x) => x <= first).length - 1;
+  let b = cuts.findIndex((x) => x >= last);
+  const cjk = /^(?:ja|zh)\b/i.test(lang);
+  const context = () => {
+    let rest = "";
+    let from = cuts[a];
+    for (const [s, t] of holes) { rest += `${plain.slice(from, s)} `; from = t; }
+    rest += plain.slice(from, cuts[b]);
+    return (rest.match(cjk ? /[\p{L}\p{N}]/gu : /[\p{L}\p{N}][\p{L}\p{N}\p{M}'’-]*/gu) ?? []).length;
+  };
+  while (context() < (cjk ? 3 : 2) && (b < cuts.length - 1 || a > 0)) {
+    if (b < cuts.length - 1) b++;
+    else a--;
+  }
+  if (!context()) return null;
+  const tidy = (s: string) => s.trim().replace(/[\s、，；：,;:—―–-]+$/, "");
+  let marked = "";
+  let from = cuts[a];
+  for (const [s, t] of holes) { marked += `${plain.slice(from, s)}**${plain.slice(s, t)}**`; from = t; }
+  return { text: tidy(plain.slice(cuts[a], cuts[b])), marked: tidy(marked + plain.slice(from, cuts[b])) };
+}
+
+export interface SurfaceInfo {
+  /** 句中的实际词形与它的读音 */
+  surface: string;
+  reading?: string;
+  word: string;
+  lang: string;
+  /** 挖空后的原句；取不到真实上下文时为 null */
+  cloze: string | null;
+  label?: string;
+}
+const inflected = (i: SurfaceInfo) => !!i.surface.trim() && i.surface.trim().toLowerCase() !== i.word.trim().toLowerCase();
+
+/** D477：空里是变形时，先给所在分句及其发音，再标明原形；变形不单独发音。只差大小写不算变形 */
+export function surfaceNote(info: SurfaceInfo, back: string): string {
+  if (!inflected(info)) return back;
+  const clause = info.cloze ? clozeClause(info.cloze, info.lang) : null;
+  const href = clause && [...clause.text].length <= 200 ? buildNuispeakHref(dictLangTag(info.lang), clause.text) : null;
+  const line = clause ? [clause.marked, href ? buildAudioMarkdown("", href) : ""].filter(Boolean).join(" ") : "";
+  return [line, `${info.label ?? "原形"}：${back}`].filter(Boolean).join("\n\n");
+}
+
+/** 挖空卡背面：句中的实际词形在最前，其余同 surfaceNote */
+export function surfaceFirst(info: SurfaceInfo, back: string): string {
+  if (!inflected(info)) return back;
+  const s = info.surface.trim();
+  return `**${s}**${info.reading && info.reading !== s ? `（${info.reading}）` : ""}\n\n${surfaceNote(info, back)}`;
+}
+
 /** 拼写提示语用的语言文字名（用户定稿句式「请回忆英文拼写」中的「英文」）：英语→英文…未知→外文 */
 export function cueName(lang: string): string {
   const label = languageLabel(lang);
@@ -331,7 +403,8 @@ export function fmtPhonetic(p: string | null | undefined): string {
  *   ② 英语 → 释义 front `<词>` back 读法 / 音标 + 空行 + 释义（front 不带读音——读音是回忆目标）
  *   ③ 听音 → 英语 · 释义 front 仅发音令牌（不泄露答案） back 同① + 空行释义
  *   ④ 原句挖空 front 原句挖空 + 空行 `（提示：<释义>）`——挖空答案不唯一，用词义锁定（调研结论：
- *      不引本地翻译引擎，词义即查词所得，纯本地零依赖；整句译文入可选池） back 同① + 空行释义
+ *      不引本地翻译引擎，词义即查词所得，纯本地零依赖；整句译文入可选池） back 同① + 空行释义；
+ *      空里是变形时，先给句中词形与所在分句的发音，再标明原形（surfaceFirst，D477）
  * kinds：缺省=全部 4 种；传入子集则按全集顺序过滤（非法值忽略）。
  */
 export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, kinds?: VocabKind[]): VocabDraft[] {
@@ -362,6 +435,7 @@ export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, ki
   // D427：输入题的答案是第一段代码，读音 / 音标 / 发音 / 释义作为补充说明在核对后显示
   const sayLine = withToken([readingLine, phon].filter(Boolean).join(" "));
   const inSentence = sentence.trim() !== ctx.selectedText.trim() && sentence.includes(ctx.selectedText) ? clozeToInput(clozeText) : null;
+  const surface: SurfaceInfo = { surface: ctx.selectedText, reading: ctx.selectedReading, word: foreign, lang: entry.language, cloze: ctx.cloze ?? (inSentence ? clozeText : null) };
   const all: VocabDraft[] = [
     {
       kind: "zh2foreign",
@@ -395,7 +469,7 @@ export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, ki
       kind: "cloze",
       cardType: "cloze",
       front: `${clozeText}\n\n（提示：${zh}）`,
-      back: `${withToken(wordLine)}\n\n${zh}`,
+      back: surfaceFirst(surface, `${withToken(wordLine)}\n\n${zh}`),
       cloze: clozeText,
       contextPrefix: cueOf(lang, "cloze"),
       example: sentence,
@@ -424,7 +498,7 @@ export function buildVocabDrafts(entry: DictionaryEntry, ctx: ReadingContext, ki
       kind: "clozeInput" as const,
       cardType: "typed" as const,
       front: `${inSentence.front}\n\n（提示：${zh}）`,
-      back: wrapAnswer(inSentence.answer, inSentence.answer === foreign ? sayLine : withToken(wordLine)),
+      back: wrapAnswer(inSentence.answer, inSentence.answer === foreign ? sayLine : surfaceNote(surface, withToken(wordLine))),
       answerSpec: spellingSpec(entry.language, true),
       cloze: null,
       contextPrefix: cueOf(lang, "cloze"),

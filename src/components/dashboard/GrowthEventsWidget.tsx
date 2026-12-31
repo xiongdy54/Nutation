@@ -17,6 +17,7 @@ import {
   growthTotalsText
 } from "../../lib/growthStrings";
 import { useT } from "../../lib/i18n";
+import MedalCabinet from "./MedalCabinet";
 
 // 每页 6 条（v49.22 / D195）：数据页其余模块卡高 `min-height: 300px`，6 行 + 头部计数 + 分页条 ≈ 同量级高度。
 const PAGE_SIZE = 6;
@@ -59,6 +60,7 @@ export default function GrowthEventsWidget() {
 
   return (
     <div className="growth-records" data-widget-body>
+      {data && <MedalCabinet shelves={data.medals} />}
       {totals && <p className="growth-records-totals mono">{growthTotalsText(totals)}</p>}
       {events.length > 0 ? (
         <>

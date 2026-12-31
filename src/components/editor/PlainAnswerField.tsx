@@ -63,6 +63,9 @@ export function PlainAnswerEditor({ value, label, onDone }: { value: string; lab
           e.preventDefault();
           e.stopPropagation();
           commit();
+        } else if (e.key === "Tab" && !e.shiftKey && draft.includes("\n")) {
+          e.preventDefault(); // 多行答案：与作答框一致，缩进而不是移走焦点
+          document.execCommand("insertText", false, "    ");
         }
       }}
     />

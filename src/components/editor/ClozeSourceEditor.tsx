@@ -2,7 +2,7 @@
 // 文档只有一个文本块：普通字符逐字保存，媒体令牌是携带原始源码（attrs.raw）的行内原子节点。
 // 不经 Markdown 解析 / 序列化，故 {{cN::…}}、反斜杠、空行、列表符号都不会被改写。
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { baseKeymap } from "@milkdown/kit/prose/commands";
+import { baseKeymap, chainCommands } from "@milkdown/kit/prose/commands";
 import { history, redo, undo } from "@milkdown/kit/prose/history";
 import { keymap } from "@milkdown/kit/prose/keymap";
 import { Fragment, Schema, Slice, type Node as ProseNode } from "@milkdown/kit/prose/model";
@@ -16,6 +16,8 @@ import AudioChipPopover from "../media/AudioChipPopover";
 import { audioChipMenuPlugin, type AudioChipMenu } from "./audioChipMenu";
 import { addSpeech } from "./speakSelection";
 import { slashPlugin, type SlashBridge } from "./SlashMenu";
+import { useEditFrame } from "./editFrame";
+import { sourceEnter, sourceTabPlugin } from "./indent";
 import { createAudioChipDom } from "./MarkdownEditor";
 import { applyEdit, mountComponent } from "./componentView";
 import { decodeNuiHtml } from "../../lib/genui/copyLazy";
@@ -165,6 +167,7 @@ export const ClozeSourceEditor = forwardRef<ClozeSourceEditorApi, Props>(functio
   const propsRef = useRef(props);
   propsRef.current = props;
   const [chipMenu, setChipMenu] = useState<AudioChipMenu | null>(null);
+  useEditFrame(hostRef, () => viewRef.current);
 
   const selectionOf = (state: EditorState): ClozeSelection => ({
     text: sourceOf(state.doc),
@@ -199,11 +202,12 @@ export const ClozeSourceEditor = forwardRef<ClozeSourceEditorApi, Props>(functio
           history(),
           audioChipMenuPlugin(setChipMenu, updateChip),
           slashPlugin(propsRef.current.slash ?? { enabled: false }),
+          sourceTabPlugin(),
           keymap({
             "Mod-z": undo,
             "Mod-y": redo,
             "Shift-Mod-z": redo,
-            Enter: newline,
+            Enter: chainCommands(sourceEnter, newline),
             "Shift-Enter": newline,
             "Mod-Enter": () => true, // 宿主提交键：不换行
             Backspace: deleteMedia(-1),

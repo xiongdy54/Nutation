@@ -111,6 +111,8 @@ export default function KnowledgeGraphView({ onReview, initialFocusId, autoRepla
   const palRef = useRef<ResolvedPalette | null>(null);
   const playRef = useRef<{ clock: number } | null>(null);
   const placedRef = useRef(false);
+  /** v49.298 / D471：视野跟住这个节点（力模拟还在动、或节点稍后才出现时也能居中）；用户一动画布就放手 */
+  const followRef = useRef<string | null>(initialFocusId ?? null);
   const motion = motionOn();
   // v49.148 / D317 连线三层：点开连线、悬停连线、拖线连线、提示条
   const [edgeSel, setEdgeSel] = useState<{ a: string; b: string } | null>(null);
@@ -124,6 +126,7 @@ export default function KnowledgeGraphView({ onReview, initialFocusId, autoRepla
   const linkRef = useRef<{ x1: number; y1: number; x2: number; y2: number; snapped: boolean } | null>(null);
   useEffect(() => {
     if (focusId) setEdgeSel(null);
+    if (followRef.current !== focusId) followRef.current = null;
   }, [focusId]);
   // GUI 端到端用例的只读探针：节点的屏幕坐标（挂在画布元素上，不进全局；只读不写）
   useEffect(() => {
@@ -209,7 +212,7 @@ export default function KnowledgeGraphView({ onReview, initialFocusId, autoRepla
   const playT = beat == null ? null : beats[beat]?.end ?? null;
   const snap: GraphSnapshot | null = useMemo(() => (bundle ? (playT == null ? bundle.snapshot : foldAt(bundle, playT)) : null), [bundle, playT]);
 
-  const baseVisible = useMemo(() => {
+  const filtered = useMemo(() => {
     if (!snap) return [] as GraphNode[];
     if (playT != null) return snap.nodes.filter((n) => n.state !== "ghost");
     const confirmedDeg = new Map<string, number>();
@@ -226,6 +229,13 @@ export default function KnowledgeGraphView({ onReview, initialFocusId, autoRepla
       return true;
     });
   }, [snap, filter, showGhosts, playT]);
+  // v49.298 / D471：聚焦的知识点即使被筛选或「显示虚影」关着也要在图上——否则从复习页定位、从查找跳转都会扑空。
+  // 不缺时原样返回同一个数组，点选其他节点不会重启力模拟。
+  const baseVisible = useMemo(() => {
+    if (!snap || playT != null || !focusId || filtered.some((n) => n.id === focusId)) return filtered;
+    const hidden = snap.nodes.find((n) => n.id === focusId);
+    return hidden ? [...filtered, hidden] : filtered;
+  }, [filtered, snap, playT, focusId]);
   const baseById = useMemo(() => new Map(baseVisible.map((n) => [n.id, n])), [baseVisible]);
 
   // ---------------- v49.143 / D311 全谱：情境层 / 主题集群 / 学习路线（只在「现在」叠加，回放时不叠） ----------------
@@ -517,7 +527,7 @@ export default function KnowledgeGraphView({ onReview, initialFocusId, autoRepla
       if (fp) {
         const wrap = wrapRef.current;
         const k2 = Math.max(goalRef.current.k, 1.2);
-        goalRef.current = { k: k2, x: (wrap?.clientWidth || 800) / 2 - fp.x * k2, y: (wrap?.clientHeight || 600) / 2 - fp.y * k2 };
+        goalRef.current = { k: k2, x: (wrap?.clientWidth || 800) / 2 - 150 - fp.x * k2, y: (wrap?.clientHeight || 600) / 2 - fp.y * k2 };
         viewRef.current = { ...goalRef.current };
       }
       if (motion) {
@@ -555,6 +565,7 @@ export default function KnowledgeGraphView({ onReview, initialFocusId, autoRepla
     pinTweenRef.current = null;
     const paths = overlay.paths;
     if (paths.length) {
+      followRef.current = null;
       const fixed = new Map<string, Pt>();
       for (const p of paths) {
         const sn = sim.get(p[0]);
@@ -650,6 +661,11 @@ export default function KnowledgeGraphView({ onReview, initialFocusId, autoRepla
       }
       const v = viewRef.current;
       const g = goalRef.current;
+      const fo = followRef.current ? sim.get(followRef.current) : null;
+      if (fo) {
+        g.x = wrap.clientWidth / 2 - 150 - fo.x * g.k; // 左移 150：右侧留给详情卡，与 centerOn 一致
+        g.y = wrap.clientHeight / 2 - fo.y * g.k;
+      }
       const z = motion ? 1 - Math.exp(-dt / 70) : 1;
       for (const key of ["x", "y", "k"] as const) {
         const d = g[key] - v[key];
@@ -886,6 +902,7 @@ export default function KnowledgeGraphView({ onReview, initialFocusId, autoRepla
     kick();
   };
   const onPointerDown = (e: React.PointerEvent) => {
+    followRef.current = null;
     try {
       (e.target as Element).setPointerCapture?.(e.pointerId);
     } catch {
@@ -1026,6 +1043,7 @@ export default function KnowledgeGraphView({ onReview, initialFocusId, autoRepla
     kick();
   };
   const onWheel = (e: React.WheelEvent) => {
+    followRef.current = null;
     const [mx, my] = local(e);
     const g = goalRef.current;
     const k2 = clamp(g.k * Math.exp(-e.deltaY * 0.0018), 0.12, 6);
@@ -1036,9 +1054,11 @@ export default function KnowledgeGraphView({ onReview, initialFocusId, autoRepla
     kick();
   };
   const centerOn = (id: string) => {
+    followRef.current = id;
     const sn = simRef.current.get(id);
     const wrap = wrapRef.current;
     if (!sn || !wrap) {
+      goalRef.current = { ...goalRef.current, k: Math.max(goalRef.current.k, 1.4) };
       setFocusId(id);
       return;
     }
@@ -2035,6 +2055,7 @@ function NodeManage({ node, snap, onChanged, onJump, onLinkTo }: { node: GraphNo
                 </button>
               ))}
             </div>
+            {candidates.length === 0 && <div className="kp-picker-hint">{q.trim() ? T("没有找到「{x}」", { x: q.trim() }) : T("还没有其他知识点")}</div>}
           </div>
         )}
       </div>

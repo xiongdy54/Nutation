@@ -59,6 +59,8 @@ const COLOR_ALLOW = [
   // 知识图谱 canvas 渲染器：读主题 Token（--kg-*）后必须转成数值 RGB 才能在 canvas 上混色绘制；
   // 这里的字面量只是解析探针的复位值 "#000" 与把数值拼回 rgb() 字符串，不含任何业务配色
   /^src\/components\/kg\/graphRenderer\.ts$/,
+  // 勋章浮雕：把实物种类的编号写进离屏画布的红色通道再读回，只当数据用，不会显示出来
+  /^src\/components\/growth\/relief\.ts$/,
   // 图表复制成图片：贴进 Word、飞书等白底文档，要脱离当前主题固定用浅色，不能取 Token
   /^src\/components\/diagram\/picture\.ts$/,
 ];

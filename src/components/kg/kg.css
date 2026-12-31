@@ -420,7 +420,7 @@ body.motion-full .kg-replaybar { transition: opacity var(--dur-hover) var(--ease
   flex-direction: column;
   gap: var(--sp-3);
   margin-top: var(--sp-2);
-  padding: var(--sp-3);
+  padding: var(--sp-4) var(--sp-4) var(--sp-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-card);
   background: var(--surface-card);
@@ -458,7 +458,6 @@ body.motion-full .kg-replaybar { transition: opacity var(--dur-hover) var(--ease
   margin-right: var(--sp-1);
 }
 .kp-muted { color: var(--text-helper); font-size: var(--fs-meta); }
-.kp-more { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .kp-picker input {
   width: 100%;
   height: 28px;
@@ -469,28 +468,76 @@ body.motion-full .kg-replaybar { transition: opacity var(--dur-hover) var(--ease
   color: var(--text-primary);
   margin-bottom: var(--sp-2);
 }
-/* 知识点选择浮层：锚定操作行绝对定位，不参与文档流高度（开合不推动下方内容）；
-   输入与候选行沿用标签浮层语言（.tag-input-box 26px / .tag-suggest-row） */
+/* v49.298 / D471：操作行＝一条发丝线下的文字钮，不再是一排 40px 描边大按钮；
+   首个文字钮左缘与正文对齐（负外边距抵掉内边距），「在图谱中定位」是离开本页的动作，靠右单列 */
+.kp-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+  padding-top: var(--sp-2);
+  border-top: var(--bw-hairline) solid var(--border-subtle);
+}
+.kp-more > :first-child { margin-left: calc(-1 * var(--sp-2)); }
+.kp-act {
+  height: var(--control-h-compact);
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-hover) var(--ease-out-soft), color var(--dur-hover) var(--ease-out-soft);
+}
+.kp-act:hover { background: var(--accent-soft); color: var(--text-primary); }
+.kp-act.is-on { background: var(--accent-soft); color: var(--accent); }
+.kp-act-locate { margin-left: auto; margin-right: calc(-1 * var(--sp-2)); }
+/* 面板内其余按钮（重述 / 回答 / 跳过…）回到紧凑档：.bar-btn 的 40px 写在 .btn-sm 之后，会把它盖掉 */
+.kp-panel .bar-btn.btn-sm { height: var(--control-h-compact); padding: 0 var(--sp-3); font-size: var(--fs-meta); }
+/* 知识点选择浮层：锚定各自的按钮，不参与文档流高度；输入区无框，只用一条发丝线与候选分开 */
 .kp-pop-anchor { position: relative; }
+.kp-more .kp-pop-anchor { display: inline-flex; }
 .kp-picker-pop {
   position: absolute;
   top: calc(100% + var(--sp-1));
   left: 0;
   z-index: calc(var(--z-toast) - 3);
-  width: 280px;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  padding: var(--sp-2);
+  width: 300px;
+  max-width: 80vw;
   background: var(--surface-overlay);
-  border: var(--bw-hairline) solid var(--border-strong);
+  border: var(--bw-hairline) solid var(--border-subtle);
   border-radius: var(--radius-popover);
+  box-shadow: var(--shadow-float);
 }
-.kp-picker-pop .kg-speed { width: 100%; }
-.kp-picker-pop .tag-input-box { flex: none; width: 100%; min-width: 0; }
-.kp-picker-pop .tag-input-box input { width: 100%; }
-.kp-picker-list { display: flex; flex-direction: column; max-height: 220px; overflow-y: auto; margin: 0 calc(-1 * var(--sp-2)); }
-.kp-picker-list .tag-suggest-row { padding-left: var(--sp-3); padding-right: var(--sp-3); }
+.kp-picker-pop input {
+  display: block;
+  width: 100%;
+  height: 36px;
+  padding: 0 var(--sp-3);
+  border: 0;
+  border-bottom: var(--bw-hairline) solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--fs-secondary);
+}
+/* 节点详情「管理」里的同款浮层：多一行关系类型 */
+.kp-picker-pop .tag-input-box { display: flex; min-width: 0; }
+.kp-picker-pop .kg-speed { display: block; width: calc(100% - 2 * var(--sp-2)); margin: var(--sp-2) var(--sp-2) 0; }
+.kg-actions .kp-picker-pop { width: 280px; }
+.kp-picker-pop input::placeholder { color: var(--text-placeholder); }
+/* 焦点由底线变主题色表示（§5.1：不得无替代地移除焦点环） */
+.kp-picker-pop input:focus,
+.kp-picker-pop input:focus-visible { outline: none; border-bottom-color: var(--accent); }
+.kp-picker-list { display: flex; flex-direction: column; max-height: 240px; padding: var(--sp-1); overflow-y: auto; }
+.kp-picker-list:empty { display: none; }
+.kp-picker-list .tag-suggest-row { flex: none; border-left: 0; border-radius: var(--radius-xs); }
+.kp-picker-new { color: var(--accent); }
+.kp-picker-hint { padding: var(--sp-2) var(--sp-3); color: var(--text-helper); font-size: var(--fs-meta); }
+.kp-picker-hint.is-error { color: var(--error); }
 /* v49.150 / D319：拖线搜索框——未聚焦＝一根黑框（--border-input），聚焦＝同一根框变主题强调色，
    不再外挂全局 :focus-visible 的 2px 描边环（用户 2026-11-21：「大框套小框不好看」）。
    绿框本身即键盘焦点的可见替代（§5.1 不得移除焦点环且无替代），同 .tag-input-box input:focus 范式。 */
@@ -506,15 +553,19 @@ body.motion-full .kg-replaybar { transition: opacity var(--dur-hover) var(--ease
 .kp-facet-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); }
 .kp-facet-pick .kp-sec { margin: 0 var(--sp-2) 0 0; }
 .kp-facet-btn {
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-xs);
+  height: var(--control-h-compact);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--text-secondary);
+  font-family: inherit;
   font-size: var(--fs-meta);
-  padding: 1px var(--sp-2);
+  padding: 0 var(--sp-2);
   cursor: pointer;
+  transition: background-color var(--dur-hover) var(--ease-out-soft), color var(--dur-hover) var(--ease-out-soft);
 }
-.kp-facet-btn.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.kp-facet-btn:hover { background: var(--accent-soft); color: var(--text-primary); }
+.kp-facet-btn.active { color: var(--accent); background: var(--accent-soft); }
 
 /* v49.139 / D306：数据页知识图谱数字 */
 .kg-dash { display: flex; flex-direction: column; gap: var(--sp-2); }

@@ -67,7 +67,7 @@ export function GrowField({
   const timer = useRef<number | null>(null);
   useEffect(() => () => { if (timer.current) window.clearTimeout(timer.current); }, []);
   return (
-    <div className="wb-field" onFocus={onFocus}>
+    <div className="wb-field" data-edit-frame onFocus={onFocus}>
       <div className="wb-field-clip" ref={clipRef}>
         <div className="wb-field-inner" ref={innerRef}>{children}</div>
       </div>

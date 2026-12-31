@@ -429,7 +429,7 @@ export default function ExtractCardFace({
   const bodyText = String(extract.contentMarkdown || "");
 
   return (
-    <div className="extract-face" data-extract-id={extract.id} data-view-only={viewOnly ? "1" : undefined}>
+    <div className="extract-face" data-edit-frame data-extract-id={extract.id} data-view-only={viewOnly ? "1" : undefined}>
       {/* v48.41（D81）：卡面 meta 行整体移除——来源上移顶栏中间（onMaterialName 链路），
           右上「状态/优先级/下次推送」文字按用户指令删除（信息仍在卡片浏览器与批注栏）。
           D88 §6.4 卡面 ctas 化（本批白名单＝仅类名/节标签）：正文节挂 .sec.sec-quote + 节标签

@@ -7,7 +7,7 @@ import { cardsApi, hasSourceAnchor, type CardRecord, type TodayQueue } from "../
 import { playVocabAudio } from "../lib/dictClient";
 import { autoSpeakTarget } from "../lib/media/cardAudio";
 import { resolveAudioHref } from "../lib/media/audioRedirects";
-import { playAudioToken } from "../lib/media/player";
+import { playAudioToken, stopAudioToken } from "../lib/media/player";
 import { settingsStore } from "../lib/settings";
 import { eventBus } from "../lib/eventbus";
 import { useCommandActions } from "../lib/useCommands";
@@ -40,8 +40,11 @@ import { kgApi } from "../lib/kg";
 import { useTagsEnabled } from "../lib/tagSettings";
 // v48.85（D129，B2/B3）：成长反馈——评分成功边界后拉取微反馈 + 收尾页会话成果汇总（只读，零写路径）
 import { growthApi, readGrowthFeedbackEnabled, type GrowthEventHit, type GrowthFoldEntry, type GrowthSessionSummaryResult } from "../lib/growth";
-import { growthEventText, growthEvidenceLines, growthFoldText, growthTierLabel } from "../lib/growthStrings";
+import { growthFoldText, growthMedalName } from "../lib/growthStrings";
+import { newPace, paceToast } from "../lib/growthPacing";
 import GrowthToast from "./GrowthToast";
+import GrowthCard from "./growth/GrowthCard";
+import MedalStrip from "./growth/MedalStrip";
 import { useT } from "../lib/i18n";
 import { mediaPreviewText } from "../lib/media/mediaSegments";
 // D248（T8）：复习会话/呈现/揭示埋点（评分本身由主进程 tap 记）
@@ -59,50 +62,20 @@ function safePreviewItems(fsrs: unknown): ReturnType<typeof fsrsEngine.preview> 
 // ---------- v48.85（D129，B3 / 设计稿 §5.2）：会话成果汇总（本轮成果） ----------
 // 收尾页挂载时经 growthAPI.sessionSummary(sessionStartTs) 拉取一次；空命中零渲染（禁「今日无成长」
 // 类负面对照，§6.6.3）；行序 = §6.6.1 表序（主进程 foldSameDay/compareHits 已排好，禁第二套排序）；
-// hits 画可见行、folded 画折叠行（勿重复）；行内「证据」展开与折叠行展开均走 §7 折叠模式（.collapse-clip）。
+// hits 每条直接画成勋章卡，folded（同日同类）陈列成一排小勋章（v49.299 / D472，不再折叠）。
 
 function GrowthRow({ hit }: { hit: GrowthEventHit }) {
-  const [open, setOpen] = useState(false);
-  const lines = growthEvidenceLines(hit);
   return (
     <li className="growth-row" data-growth-row data-growth-event={hit.type} data-growth-tier={hit.tier}>
-      <span className="growth-row-tier mono">{growthTierLabel(hit.tier)}</span>
-      <span className="growth-row-text">{growthEventText(hit)}</span>
-      {lines.length > 0 && (
-        <button type="button" className="growth-toast-more" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-          证据
-        </button>
-      )}
-      <div className={`collapse-clip${open ? " is-open" : ""}`}>
-        <div className="collapse-inner">
-          <div className="growth-toast-detail">
-            {lines.map((l, i) => (
-              <p key={i} className="mono">{l}</p>
-            ))}
-          </div>
-        </div>
-      </div>
+      <GrowthCard hit={hit} size={112} animate />
     </li>
   );
 }
 
 function GrowthFoldRow({ fold }: { fold: GrowthFoldEntry }) {
-  const [open, setOpen] = useState(false);
   return (
-    <li className="growth-row" data-growth-fold>
-      <button type="button" className="growth-fold-btn" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        {growthFoldText(fold.count)}
-      </button>
-      <div className={`collapse-clip${open ? " is-open" : ""}`} data-growth-fold-list>
-        <div className="collapse-inner">
-          {/* 折叠明细：每条同 growth-row 结构（设计稿 §5.2） */}
-          <ul className="growth-fold-list">
-            {fold.hits.map((h) => (
-              <GrowthRow key={h.key} hit={h} />
-            ))}
-          </ul>
-        </div>
-      </div>
+    <li className="growth-row is-fold" data-growth-fold>
+      <MedalStrip hits={fold.hits} label={`${growthMedalName(fold.type)} · ${growthFoldText(fold.count)}`} rest={fold.count - fold.hits.length} />
     </li>
   );
 }
@@ -404,6 +377,7 @@ export default function ReviewView({
   // 再触发时强制 GrowthToast 重挂、重起 5s 计时）。设置关闭或 afterReview 失败 → 恒 null（零渲染）。
   const [growthToast, setGrowthToast] = useState<{ hit: GrowthEventHit; n: number } | null>(null);
   const growthToastSeqRef = useRef(0);
+  const growthPaceRef = useRef(newPace()); // D472：每轮最多 3 次、至少隔 8 张
   // 会话起点（§5.2：sessionStartTs = 会话首卡渲染时刻，组件 state 记录；会话成果汇总窗口起点）
   const [sessionStartTs, setSessionStartTs] = useState(() => Date.now());
 
@@ -433,6 +407,13 @@ export default function ReviewView({
   // v49.290（D463）：读什么、在哪一面读统一由 autoSpeakTarget 决定，与点击卡面按钮同源。
   // dictAutoSpeak 默认值随 D99 改为开（§7.4 v32 追记六「默认关」作废；显式存过 false 的库不受影响）
   const autoSpokenRef = useRef<string>("");
+  // D477：换卡即停止发音（含自动与手动播放），上一张还没开始的自动发音也不再播
+  const speakingCardRef = useRef(current?.id);
+  useEffect(() => {
+    if (speakingCardRef.current === current?.id) return;
+    speakingCardRef.current = current?.id;
+    stopAudioToken();
+  }, [current?.id]);
   useEffect(() => {
     if (!current) return;
     const face = showBack ? "back" : "front";
@@ -443,7 +424,7 @@ export default function ReviewView({
     if (autoSpokenRef.current === key) return;
     autoSpokenRef.current = key;
     void settingsStore.get<boolean>("app", "dictAutoSpeak", true).then((on) => {
-      if (!on) return;
+      if (!on || speakingCardRef.current !== current.id) return;
       if (target !== "dict") void playAudioToken({ id: `autospeak:${key}:${Date.now()}`, href: resolveAudioHref(target.href), title: target.title });
       else if (dj) void playVocabAudio(dj);
     });
@@ -607,11 +588,13 @@ export default function ReviewView({
       // toast 候选至多 1 条由主进程 pickTopEvent 选出（口径唯一居所 electron/growth.js）；单槽直接覆盖。
       if (growthEnabledRef.current) {
         const gradedCardId = current.id;
+        const graded = bdiDoneRef.current;
         void growthApi.afterReview(gradedCardId).then((r) => {
-          if (r.enabled && r.toast) {
-            growthToastSeqRef.current += 1;
-            setGrowthToast({ hit: r.toast, n: growthToastSeqRef.current });
-          }
+          if (!r.enabled) return;
+          const hit = paceToast(growthPaceRef.current, r.toast, graded);
+          if (!hit) return;
+          growthToastSeqRef.current += 1;
+          setGrowthToast({ hit, n: growthToastSeqRef.current });
         });
       }
       // Leech 检测（§8.7 + §11.4 字段级更新）
@@ -814,6 +797,8 @@ export default function ReviewView({
       let r: Awaited<ReturnType<typeof cardsApi.undoReview>>;
       try {
         r = await cardsApi.undoReview();
+        growthPaceRef.current.waiting = null; // 记着待弹的可能正是被撤销的这次
+        setGrowthToast(null);
       } catch {
         setSaveError(true);
         return;

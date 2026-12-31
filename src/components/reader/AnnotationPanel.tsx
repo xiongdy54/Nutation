@@ -251,7 +251,7 @@ export default function AnnotationPanel({
                 {/* 「没写批注就不显示批注行」（R33）：纯高亮与无批注条目只留引文 */}
                 {editingId === it.id ? (
                   <>
-                    <div className="annot-edit" data-annot-edit onClick={(e) => e.stopPropagation()}>
+                    <div className="annot-edit" data-edit-frame data-annot-edit onClick={(e) => e.stopPropagation()}>
                       <MarkdownEditor
                         ref={edRef}
                         value={draft}

@@ -5903,6 +5903,8 @@ function mapGrowthLogRow(r) {
     cardId: r.card_id,
     reviewSeq: r.review_seq,
     reviewedAt: r.reviewed_at,
+    rating: r.rating,
+    durationMs: r.duration_ms,
     before: j(r.fsrs_before_json),
     after: j(r.fsrs_after_json),
     leechBefore: j(r.leech_before_json)
@@ -5998,6 +6000,66 @@ function loadGrowthAggregateScope(seedCards) {
   return scope;
 }
 
+// ---------- v49.299（D472）：全库事件的轻量取数 ----------
+// 只取判定要用的列，不解析快照 JSON；调用方先用便宜的条件挡住，评分路径平时不走全库。
+const GROWTH_LIVE_CARD = "c.is_deleted = 0 AND COALESCE(c.status, 'active') != 'archived'";
+
+function loadGrowthRecalls() {
+  return queryAll(
+    `SELECT cardId, seq, at, rating, (at - prevAt) / 86400000.0 AS gap FROM (
+       SELECT r.card_id AS cardId, r.review_seq AS seq, r.reviewed_at AS at, r.rating AS rating,
+              LAG(r.reviewed_at) OVER (PARTITION BY r.card_id ORDER BY r.review_seq) AS prevAt
+       FROM review_logs r JOIN cards c ON c.id = r.card_id WHERE ${GROWTH_LIVE_CARD}
+     ) WHERE prevAt IS NOT NULL ORDER BY seq ASC`
+  );
+}
+
+// 每卡最早一次「进入长期记忆」（与 growth.isConsolidated 同口径：review ∧ stability>21）
+function loadGrowthAnchors() {
+  return queryAll(
+    `SELECT r.card_id AS cardId, MIN(r.review_seq) AS seq, r.reviewed_at AS at,
+            CASE WHEN json_valid(c.domain) THEN json_extract(c.domain, '$[0]') END AS domain
+     FROM review_logs r JOIN cards c ON c.id = r.card_id
+     WHERE ${GROWTH_LIVE_CARD} AND json_valid(r.fsrs_after_json)
+       AND json_extract(r.fsrs_after_json, '$.state') = 'review'
+       AND json_extract(r.fsrs_after_json, '$.stability') > ${growth.THRESHOLDS.consolidatedStabilityDays}
+     GROUP BY r.card_id ORDER BY seq ASC`
+  );
+}
+
+// 近 60 天的记住率是否可能触发「记得更牢了」：只看触发时刻一处，成立才去读全库历史
+function growthRetentionLikely(nowMs) {
+  const W = 30 * 86400000;
+  const [r] = queryAll(
+    `SELECT SUM(CASE WHEN reviewed_at > ? THEN 1 ELSE 0 END) AS n2, COUNT(*) AS n FROM review_logs WHERE reviewed_at > ? AND reviewed_at <= ?`,
+    [nowMs - W, nowMs - 2 * W, nowMs]
+  );
+  const min = growth.THRESHOLDS.retentionMinReviews;
+  return Number(r?.n2) >= min && Number(r?.n) - Number(r?.n2) >= min;
+}
+
+// 给命中补上勋章与小图数据；卡行按需补读（纪录卡可能不在当前范围里）
+function attachGrowthScenes(hits, cardMap, anchors) {
+  const missing = [...new Set(hits.flatMap((h) => h.evidence.cardIds || []).filter((id) => !cardMap.has(id)))];
+  const extra = new Map();
+  for (let i = 0; i < missing.length; i += 400) {
+    const chunk = missing.slice(i, i + 400);
+    mergeGrowthCards(extra, loadGrowthCardsWithLogs(`c.id IN (${chunk.map(() => "?").join(",")})`, chunk));
+  }
+  let rows = anchors || null;
+  return hits.map((h) => {
+    const id = (h.evidence.cardIds || [])[0];
+    const card = id ? cardMap.get(id) || extra.get(id) : null;
+    const hit = card && !h.evidence.docTitle && card.docTitle ? { ...h, evidence: { ...h.evidence, docTitle: card.docTitle } } : h;
+    let domains;
+    if (h.type === "domain-entry") {
+      rows = rows || loadGrowthAnchors();
+      domains = [...new Set(rows.filter((r) => r.domain && r.seq <= h.triggerSeq).map((r) => String(r.domain)))].slice(-12);
+    }
+    return growth.attachScene(hit, card, { domains });
+  });
+}
+
 // 对刚评分的卡派生全部记忆层命中并做防回灌过滤（§4.17-6③ / §3.2）：
 // 取该卡最新一条日志的 review_seq 为 triggerSeq，只保留 triggerSeq === 该 seq 的命中——
 // 存量历史跨越的 triggerSeq 更小，天然不命中（toast 只消费本出口，R4）。
@@ -6025,8 +6087,31 @@ function getGrowthAfterReview(cardId, now) {
     hits.push(...keep(growth.deriveDomainEvents(members, nowMs)));
     hits.push(...keep(growth.deriveMaterialEvents(members, nowMs)));
   }
+  // D472 全库事件：各自先过一道便宜的条件，平时的评分不读全库
+  const last = card.logs[card.logs.length - 1];
+  const prev = card.logs[card.logs.length - 2];
+  let anchors = null;
+  if (last) {
+    const gap = prev ? (last.reviewedAt - prev.reviewedAt) / 86400000 : 0;
+    const farPossible = gap >= growth.THRESHOLDS.farthestMinDays;
+    if (farPossible || (gap >= 0.8 && growthRetentionLikely(last.reviewedAt))) {
+      const recalls = loadGrowthRecalls();
+      if (farPossible) hits.push(...keep(growth.deriveFarthestEvents(recalls, (id) => (id === card.id ? card : null))));
+      hits.push(...keep(growth.deriveRetentionEvents(recalls)));
+    }
+    if (growth.isConsolidated(last.after) && card.logs.slice(0, -1).every((l) => !growth.isConsolidated(l.after))) {
+      anchors = loadGrowthAnchors();
+      hits.push(...keep(growth.deriveTotalEvents(anchors)));
+    }
+  }
   const picked = growth.pickTopEvent(hits);
-  return { enabled: true, toast: picked.toast, others: picked.others };
+  if (!hits.length) return { enabled: true, toast: null, others: [] };
+  const own = new Map([[card.id, card]]);
+  return {
+    enabled: true,
+    toast: picked.toast ? attachGrowthScenes([picked.toast], own, anchors)[0] : null,
+    others: attachGrowthScenes(picked.others, own, anchors)
+  };
 }
 
 // 会话成果汇总（§3.3）：窗口起点 fromTs（ms）→ {enabled, fromTs, hits, folded}。
@@ -6056,11 +6141,21 @@ function getGrowthSessionSummary(fromTs, now) {
   for (const c of cards) hits.push(...growth.deriveCardEvents(c, c.logs, nowMs));
   hits.push(...growth.deriveDomainEvents(cards, nowMs));
   hits.push(...growth.deriveMaterialEvents(cards, nowMs));
+  const recalls = loadGrowthRecalls();
+  const anchors = loadGrowthAnchors();
+  hits.push(...growth.deriveFarthestEvents(recalls), ...growth.deriveRetentionEvents(recalls), ...growth.deriveTotalEvents(anchors));
   const inWindow = hits.filter((h) => h.triggerAt >= from);
   // D236：日切点只读一次（dayStartMs 每次调用都读盘解析 settings.json，逐条命中调用代价随命中数线性增长）
   const cutoff = getCutoffHour();
   const folded = growth.foldSameDay(inWindow, (ts) => learningDayStartMs(ts, cutoff)); // 学习日口径 = D23 切点（N-10）
-  return { enabled: true, fromTs: from, hits: folded.visible, folded: folded.folded };
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  return {
+    enabled: true,
+    fromTs: from,
+    hits: attachGrowthScenes(folded.visible, byId, anchors),
+    // 折叠项只画得下这么多枚小勋章，count 仍是真实条数
+    folded: folded.folded.map((f) => ({ ...f, hits: attachGrowthScenes(f.hits.slice(0, GROWTH_MEDAL_KEEP), byId, anchors) }))
+  };
 }
 
 // 成长记录档案**白名单**（v49.23 / D196 取代 D195 的「剔除集」）：数据页「成长记录」只收聚合 / 稀有型
@@ -6068,6 +6163,26 @@ function getGrowthSessionSummary(fromTs, now) {
 // （leech-recovery / relearning-recovery / retention-60 / retention-180）只进提示条与会话汇总（用户 2026-10-19 裁定）。
 // 注意：仅影响成长记录列表（recentEvents）；判定口径仍在 electron/growth.js，本处只做投放面筛选。
 const GROWTH_ARCHIVE_TYPES = new Set(["material", "domain-entry"]);
+
+// v49.299（D472）：勋章柜每种只带最近这么多枚的图数据，枚数另给
+const GROWTH_MEDAL_KEEP = 12;
+
+function buildGrowthMedals(hits, cards, anchors) {
+  const byType = new Map();
+  for (const h of hits) {
+    if (!byType.has(h.type)) byType.set(h.type, []);
+    byType.get(h.type).push(h);
+  }
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const out = [];
+  for (const type of growth.TYPE_ORDER) {
+    const list = byType.get(type);
+    if (!list) continue;
+    const recent = list.sort((a, b) => b.triggerSeq - a.triggerSeq).slice(0, GROWTH_MEDAL_KEEP);
+    out.push({ type, count: list.length, items: attachGrowthScenes(recent, byId, anchors) });
+  }
+  return out;
+}
 
 // 成长总览 / 档案（§3.3）：全库 derive → 近期 L0–L2 档案 + totals + Territory。
 // 全库聚合**只**在仪表盘挂载时触发 + 事件驱动防抖刷新（§4.17-6⑥），不进评分路径、不做每评分全量重算。
@@ -6084,6 +6199,9 @@ function getGrowthOverview(opts, now) {
   for (const c of cards) hits.push(...growth.deriveCardEvents(c, c.logs, nowMs));
   hits.push(...growth.deriveDomainEvents(cards, nowMs));
   hits.push(...growth.deriveMaterialEvents(cards, nowMs));
+  const recalls = loadGrowthRecalls();
+  const anchors = loadGrowthAnchors();
+  hits.push(...growth.deriveFarthestEvents(recalls), ...growth.deriveRetentionEvents(recalls), ...growth.deriveTotalEvents(anchors));
   // 档案只收白名单类型（D196：material / domain-entry）；按 triggerSeq 倒序（近期在前），显式 limit 才截断
   const archive = hits.filter((h) => h.tier <= 2 && GROWTH_ARCHIVE_TYPES.has(h.type));
   const recentEvents = [...archive].sort((a, b) => b.triggerSeq - a.triggerSeq).slice(0, limit);
@@ -6096,6 +6214,7 @@ function getGrowthOverview(opts, now) {
     recentEvents,
     totals,
     territory: growth.buildTerritory(cards, nowMs),
+    medals: buildGrowthMedals(hits, cards, anchors),
     knowledge: null // GF-2 预留（§3.5）：阻塞于缺口 G1，契约修订前恒为 null
   };
 }

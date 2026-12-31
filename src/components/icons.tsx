@@ -30,7 +30,7 @@ type SvgProps = IconProps & {
   plain?: boolean;
 };
 
-function Svg({
+export function Svg({
   size = 16,
   strokeWidth = 1.5,
   className,

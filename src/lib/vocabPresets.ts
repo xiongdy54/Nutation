@@ -8,6 +8,8 @@ import {
   cueLang,
   englishStems,
   spellingSpec,
+  surfaceFirst,
+  surfaceNote,
   type DictionaryEntry,
   type PresetKind,
   type ReadingContext,
@@ -217,10 +219,12 @@ export function buildPresetDrafts(entry: DictionaryEntry, ctx: ReadingContext, k
   for (const kind of kinds) {
     if ((kind === "exampleCloze" || kind === "exampleInput") && hole?.at) {
       const full = `${hole.at.before}${hole.at.word}${hole.at.after}`;
-      const card = clozeDraft(kind, cueOf(lang, "example"), hole.at, hole.gloss, [head, spoken(hole, full)].filter(Boolean).join("\n\n"), full);
+      const back = [head, spoken(hole, full)].filter(Boolean).join("\n\n");
+      const info = { surface: hole.at.word, word, lang: entry.language, cloze: `${hole.at.before}{{c1::${hole.at.word}}}${hole.at.after}` };
+      const card = clozeDraft(kind, cueOf(lang, "example"), hole.at, hole.gloss, surfaceFirst(info, back), full);
       const input = kind === "exampleInput" ? clozeToInput(card.cloze!) : null;
       if (kind === "exampleCloze") out.push(card);
-      else if (input) out.push({ ...card, cardType: "typed", cloze: null, front: hole.gloss ? `${input.front}\n\n（提示：${hole.gloss}）` : input.front, back: wrapAnswer(input.answer, card.back), answerSpec: spellingSpec(entry.language, true) });
+      else if (input) out.push({ ...card, cardType: "typed", cloze: null, front: hole.gloss ? `${input.front}\n\n（提示：${hole.gloss}）` : input.front, back: wrapAnswer(input.answer, surfaceNote(info, back)), answerSpec: spellingSpec(entry.language, true) });
     } else if (kind === "exampleMeaning" && read?.at) {
       const full = `${read.at.before}${read.at.word}${read.at.after}`;
       out.push(qa(kind, cueOf(lang, "meaning", "example"), full, [read.say ? `${read.tr} ${read.say}` : read.tr, head].join("\n\n"), full));

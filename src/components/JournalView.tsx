@@ -356,7 +356,7 @@ export default function JournalView({ onJumpToDoc }: {
           )}
 
           {group.date === today && todayComposerVisible && (
-            <div className="journal-composer">
+            <div className="journal-composer" data-edit-frame>
               {/* §J P0：当日输入行统一 Markdown 编辑器（统一方案语义：Enter=换行段落，Esc/失焦/按钮提交） */}
               <MarkdownEditor
                 value={composerText}

@@ -13,6 +13,8 @@ import { DEFAULT_GROWTH_FEEDBACK, normalizeGrowthFeedback } from "./growthSettin
 export type GrowthEventType =
   | "transfer-first" | "application-first" | "kp-strong" | "kp-functional" // L0（GF-2）
   | "structure-link" | "domain-entry"                                       // L1（domain-entry GF-1 简化版已产出）
+  | "total-gate" | "retention-up" | "farthest-recall"                       // L2（v49.299 / D472）
+  | "lapse-surpass" | "turned-easy" | "recall-faster"                       // L2（v49.299 / D472）
   | "material" | "leech-recovery" | "relearning-recovery" | "retention-180" // L2（GF-1；group 已于 D196 退役）
   | "retention-60";                                                         // L3（GF-1，仅汇总）
 
@@ -27,7 +29,39 @@ export interface GrowthEventEvidence {
   groupSize?: number;
   stabilityDays?: number;
   lapses?: number;
+  // —— v49.299 / D472：各事件自己的数 ——
+  count?: number;                          // material / total-gate：达到的张数
+  series?: { at: number; n: number }[];    // 同上：累计曲线（抽样）
+  failDays?: number;                       // lapse-surpass：上次忘掉时隔的天数
+  passDays?: number;                       // lapse-surpass：这次答对时隔的天数
+  hardCount?: number;                      // turned-easy：此前「忘记 / 困难」次数
+  fromMs?: number;                         // recall-faster：最初三次用时中位数
+  toMs?: number;                           // recall-faster：最近三次用时中位数
+  days?: number;                           // farthest-recall：这次隔的天数
+  prevDays?: number;                       // farthest-recall：此前最远纪录
+  records?: number[];                      // farthest-recall：此前拿到勋章的几次纪录
+  before?: number;                         // retention-up：前 30 天记住率
+  after?: number;                          // retention-up：近 30 天记住率
+  beforeCount?: number;
+  afterCount?: number;
+  beforeCurve?: number[];
+  afterCurve?: number[];
 }
+
+// 一次复习（勋章年轮的一圈）；gap = 与上一次相隔的天数，s = 评分后的稳定度（天）
+export interface GrowthStep { gap: number | null; r: string; lapse: boolean; s: number | null }
+
+// 勋章与小图数据：主进程整理好的既有日志，渲染层只画不判
+export interface GrowthViz {
+  steps: GrowthStep[];
+  total: number;       // 截至当时的复习次数（steps 最多带最近 36 次）
+  nextDays?: number;   // 下次见面隔几天
+  lapse?: { ordinal: number; gap: number | null; stability: number | null; recoverMs: number };
+  domains?: string[];  // domain-entry：当时已有的领域（按进入先后）
+}
+
+// 勋章柜的一格：某种勋章的总枚数 + 最近几枚
+export interface GrowthMedalShelf { type: GrowthEventType; count: number; items: GrowthEventHit[] }
 
 // 命中对象（§3.1 GrowthEventHit；key = `${type}:${entityId}:${dimension}`，§4.17-6①）
 export interface GrowthEventHit {
@@ -41,6 +75,7 @@ export interface GrowthEventHit {
   triggerAt: number;                 // 该日志 reviewed_at
   surface: ("toast" | "summary")[];  // §6.6.1 投放面列的机读形式（L3 = ["summary"]）
   evidence: GrowthEventEvidence;
+  viz: GrowthViz;
 }
 
 // L2 单日折叠条目（foldSameDay 输出；hits = 被折叠的完整命中，供 G-9 折叠行展开明细）
@@ -85,6 +120,7 @@ export type GrowthOverviewResult =
       cutoffHour: number;
       recentEvents: GrowthEventHit[];   // L0–L2 档案（triggerSeq 倒序，limit 截断）
       totals: GrowthTotals;
+      medals: GrowthMedalShelf[];       // v49.299 / D472：按类型归好的勋章
       territory: { rows: GrowthTerritoryRow[] };
       knowledge: null;                  // GF-2 预留（§3.5），契约修订前恒为 null
     };

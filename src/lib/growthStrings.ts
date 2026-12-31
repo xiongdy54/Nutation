@@ -13,11 +13,6 @@ import { udcLabel } from "./udc";
 
 type Hit = GrowthEventHit;
 
-// tier 标签（§6.6.1 级别列；汇总行 tier 标签用文字不用颜色——设计稿 §5.2 样式纪律）
-export function growthTierLabel(tier: Hit["tier"]): string {
-  return t({ 0: "能力", 1: "结构", 2: "建制", 3: "次要" }[tier] ?? "");
-}
-
 // 材料 / 领域名（v49.23 / D196）：书维 = evidence.docTitle（书名）；领域维 = UDC 主领域码 → udcLabel（领域名）
 function materialName(h: Hit): string {
   if (h.evidence.docTitle) return String(h.evidence.docTitle);
@@ -31,7 +26,7 @@ function materialGate(h: Hit): number {
 }
 
 // —— §6.6.1 文案列（示例即定稿，随稿登记；插值参数 = hit 的结构化字段） ——
-// 11 个键 ≡ 11 个事件类型（v49.23 / D196：`group` 退役，不再是枚举成员）。
+// 键 ≡ 事件类型（v49.23 / D196：`group` 退役；v49.299 / D472：新增六种）。
 const GROWTH_EVENT_TEMPLATES: Record<GrowthEventType, (h: Hit) => string> = {
   // —— L0 能力（GF-2 预留：类型在场、判定阻塞于缺口 G1，出现即按表渲染） ——
   "transfer-first": (h) => t("首次迁移成功：你把『{name}』用到了新情境里", { name: h.entityLabel }),
@@ -49,6 +44,14 @@ const GROWTH_EVENT_TEMPLATES: Record<GrowthEventType, (h: Hit) => string> = {
       ? t("《{name}》已有 {n} 张卡进入长期记忆", { name: materialName(h), n })
       : t("『{label}』已有 {n} 张卡进入长期记忆", { label: materialName(h), n });
   },
+  "total-gate": (h) => t("长期记忆里已经有 {n} 张卡了", { n: h.evidence.count ?? 0 }),
+  "retention-up": () => t("最近一个月，你记得更牢了"),
+  "farthest-recall": (h) => h.evidence.prevDays
+    ? t("隔了这么久还记得，这是你最远的一次回忆")
+    : t("第一次隔了一个多月，仍然记得"),
+  "lapse-surpass": () => t("上次在这里忘了，这次隔得更久，还记得"),
+  "turned-easy": () => t("这张难卡，你开始答得轻松了"),
+  "recall-faster": () => t("这张卡，你答得更快了"),
   "leech-recovery": () => t("那张总记不住的卡稳住了"),
   "relearning-recovery": () => t("这张卡遗忘后又回来了"),
   "retention-180": () => t("这张卡半年不用复习了"),
@@ -61,23 +64,90 @@ export function growthEventText(h: Hit): string {
   return tpl ? tpl(h) : "";
 }
 
-// L2 单日折叠行文案（§4.17-6⑤ 契约原文示例：「今天另有 3 张卡进入长期维持」）
+// L2 单日折叠行文案（§4.17-6⑤；v49.299 / D472 起折叠项直接陈列成小勋章）
 export function growthFoldText(count: number): string {
-  return t("今天另有 {n} 张卡进入长期维持", { n: count });
+  return t("今天还有 {n} 枚", { n: count });
 }
 
-// 证据链 mono 摘要行（§5.1 detail / §5.2 行内「证据」展开共用；可追溯 §4.17-4③）
-export function growthEvidenceLines(h: Hit): string[] {
-  const lines: string[] = [];
-  const fronts = h.evidence.cardFronts ?? [];
-  for (const f of fronts.slice(0, 4)) lines.push(t("卡面：{text}", { text: f }));
-  if (h.evidence.groupSize != null) lines.push(t("组内 {n} 张卡", { n: h.evidence.groupSize }));
-  if (h.evidence.docTitle) lines.push(t("来源：《{name}》", { name: h.evidence.docTitle }));
-  if (h.evidence.stabilityDays != null) lines.push(t("稳定度 {n} 天", { n: Math.round(h.evidence.stabilityDays) }));
-  if (h.evidence.lapses != null) lines.push(t("遗忘 {n} 次", { n: h.evidence.lapses }));
-  if (h.evidence.documentId && h.evidence.anchorText) lines.push(t("原文锚：{text}", { text: String(h.evidence.anchorText).slice(0, 24) }));
-  return lines;
+// ---------- 勋章（v49.299 / D472） ----------
+
+const MEDAL_NAMES: Record<GrowthEventType, () => string> = {
+  "transfer-first": () => t("能力"), "application-first": () => t("能力"), "kp-strong": () => t("能力"), "kp-functional": () => t("能力"),
+  "structure-link": () => t("结构"),
+  "domain-entry": () => t("破土"),
+  "total-gate": () => t("结籽"),
+  "retention-up": () => t("深根"),
+  "farthest-recall": () => t("长虹"),
+  "material": () => t("藏书印"),
+  "leech-recovery": () => t("磐石"),
+  "lapse-surpass": () => t("越坎"),
+  "turned-easy": () => t("花开"),
+  "recall-faster": () => t("一念"),
+  "relearning-recovery": () => t("续生"),
+  "retention-180": () => t("半年"),
+  "retention-60": () => t("六十日")
+};
+export const growthMedalName = (type: GrowthEventType): string => MEDAL_NAMES[type]?.() ?? "";
+
+// 勋章柜陈列的种类与获得条件（GF-2 未实现的类型不陈列）；顺序 = 陈列顺序
+const MEDAL_HINTS: [GrowthEventType, () => string][] = [
+  ["relearning-recovery", () => t("忘记的卡重新记住")],
+  ["lapse-surpass", () => t("隔得比上次忘记时更久，仍然记得")],
+  ["recall-faster", () => t("答题用时降到最初的一半")],
+  ["turned-easy", () => t("难卡连续 3 次轻松答对")],
+  ["leech-recovery", () => t("反复忘记的卡稳定下来")],
+  ["retention-60", () => t("一张卡能记住 60 天")],
+  ["retention-180", () => t("一张卡能记住 180 天")],
+  ["farthest-recall", () => t("隔 30 天以上仍记得，并刷新纪录")],
+  ["material", () => t("一本书有 50 张卡进入长期记忆")],
+  ["domain-entry", () => t("在新领域形成第一段长期记忆")],
+  ["retention-up", () => t("一个月的记住率明显提高")],
+  ["total-gate", () => t("100 张卡进入长期记忆")]
+];
+export const growthMedalKinds = (): { type: GrowthEventType; hint: string }[] => MEDAL_HINTS.map(([type, hint]) => ({ type, hint: hint() }));
+
+export function growthDuration(ms: number): string {
+  if (ms < 60_000) return t("{n} 秒", { n: ms < 9_950 ? (ms / 1000).toFixed(1) : Math.round(ms / 1000) });
+  if (ms < 3_600_000) return t("{n} 分钟", { n: Math.round(ms / 60_000) });
+  if (ms < 86_400_000) return t("{n} 小时", { n: Math.round(ms / 3_600_000) });
+  return t("{n} 天", { n: Math.round(ms / 86_400_000) });
 }
+export const growthDays = (days: number): string => growthDuration(days * 86_400_000);
+
+// 卡片上的那个大数字：每种只取最能说明变化的一个；没有可靠数据就不显示
+export function growthFigure(h: Hit): { value: string; unit: string } | null {
+  const ev = h.evidence;
+  const days = (n: number | undefined, unit: string) => (n && n >= 1 ? { value: String(Math.round(n)), unit } : null);
+  switch (h.type) {
+    case "relearning-recovery": {
+      const ms = h.viz.lapse?.recoverMs;
+      if (!ms || ms < 60_000) return null;
+      if (ms < 3_600_000) return { value: String(Math.round(ms / 60_000)), unit: t("分钟后找回") };
+      if (ms < 86_400_000) return { value: String(Math.round(ms / 3_600_000)), unit: t("小时后找回") };
+      return { value: String(Math.round(ms / 86_400_000)), unit: t("天后找回") };
+    }
+    case "leech-recovery": return days(h.viz.nextDays, t("天后再见"));
+    case "retention-60":
+    case "retention-180": return days(ev.stabilityDays, t("天", { n: Math.round(ev.stabilityDays ?? 0) }));
+    case "farthest-recall": return days(ev.days, t("天", { n: Math.round(ev.days ?? 0) }));
+    case "material":
+    case "total-gate": return ev.count ? { value: String(ev.count), unit: t("张", { n: ev.count }) } : null;
+    case "domain-entry": return h.viz.domains?.length ? { value: String(h.viz.domains.length), unit: t("个领域") } : null;
+    case "lapse-surpass": return ev.failDays && ev.passDays ? { value: (ev.passDays / ev.failDays).toFixed(1), unit: t("倍的间隔") } : null;
+    case "recall-faster": return ev.toMs ? { value: (ev.toMs / 1000).toFixed(1), unit: t("秒") } : null;
+    case "turned-easy": return { value: "3", unit: t("次连续答对") };
+    case "retention-up": return ev.after && ev.before ? { value: `+${Math.round((ev.after - ev.before) * 100)}`, unit: t("个百分点") } : null;
+    default: return null;
+  }
+}
+
+export function growthRecordFullDate(ts: number): string {
+  const d = new Date(Number(ts));
+  if (!Number.isFinite(d.getTime())) return "";
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())}`;
+}
+export const growthShortDate = (ts: number): string => growthRecordFullDate(ts).slice(0, 7);
 
 // ---------- 仪表盘 growth-events widget（§5.3） ----------
 

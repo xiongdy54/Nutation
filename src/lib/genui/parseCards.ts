@@ -2,7 +2,7 @@
 // 基础卡只读取 text / form / reading / pos / meaning / rule；warn 与细讲内容不得出现在卡面上。
 // 卡面与词典卡片（dict.ts buildVocabDrafts）同口径：题头写明语言与作答方向，题面只放内容本身。
 import type { CardDraft } from "../cards";
-import { buildVocabCardDrafts, clozeToInput, cueLang, normalizeWord, spellingSpec, type DictionaryEntry } from "../dict";
+import { buildVocabCardDrafts, clozeToInput, cueLang, normalizeWord, spellingSpec, surfaceFirst, type DictionaryEntry } from "../dict";
 import { extractAnswer, wrapAnswer } from "../typedAnswer";
 import { cueOf } from "../vocabFace";
 import { t } from "../i18n";
@@ -82,8 +82,8 @@ function wordDrafts(block: ParseBlock, item: CheckedItem, lang: string, opts: { 
     normalizedWord: normalizeWord(word),
     capabilities: ["definition"]
   };
-  const drafts = buildVocabCardDrafts(entry, { selectedText: item.text, normalizedWord: entry.normalizedWord, sentence: block.sentence }, { sourceTitle: opts.sourceTitle });
   const cloze = clozeSentence(block.sentence, item.text, item.at);
+  const drafts = buildVocabCardDrafts(entry, { selectedText: item.text, selectedReading: item.check?.surfaceReading, cloze, normalizedWord: entry.normalizedWord, sentence: block.sentence }, { sourceTitle: opts.sourceTitle });
   const input = cloze ? clozeToInput(cloze) : null;
   return drafts
     .filter((d) => (d.cardType !== "cloze" || cloze) && (!d.answerSpec?.inline || input))
@@ -136,7 +136,7 @@ function usageDrafts(block: ParseBlock, item: CheckedItem, lang: string, sourceT
     }
   ];
   const cloze = clozeSentence(block.sentence, item.text, item.at);
-  if (cloze) out.push({ ...base, cardType: "cloze", contextPrefix: cueOf(name, "cloze"), front: `${cloze}\n\n（提示：${item.meaning}）`, back: head, cloze });
+  if (cloze) out.push({ ...base, cardType: "cloze", contextPrefix: cueOf(name, "cloze"), front: `${cloze}\n\n（提示：${item.meaning}）`, back: surfaceFirst({ surface: item.text, reading: item.check?.surfaceReading, word: form, lang: parseLangTag(block), cloze, label: pattern ? "句型" : undefined }, head), cloze });
   // D427：搭配写法唯一，可以逐字输入；句型含变项，不出输入题
   if (!pattern) out.push({ ...base, cardType: "typed", contextPrefix: cueOf(name, "form", side), front: item.meaning, back: wrapAnswer(form, [item.reading, audio].filter(Boolean).join(" ")), answerSpec: spellingSpec(lang), cloze: null });
   if (pattern && item.rule) out.push({ ...base, cardType: "qa", contextPrefix: cueOf(name, "rule", side), front: form, back: item.rule, cloze: null });

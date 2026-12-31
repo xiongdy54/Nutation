@@ -10,6 +10,54 @@ import type { ChangelogEntry } from "./index";
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.0.30",
+    date: "2027-01-01",
+    items: [
+      {
+        kind: "new",
+        text: {
+          zh: "复习中的成长提示换成了勋章：每枚都由你的真实复习记录长成一株茎，常常还会开花，有樱、百合、牡丹、郁金香、鸢尾等二十五种，再按这次复习生成独有的画面，画法有一百多种，从镜面铬、玉石、苏绣、透明玻璃，到化石、苔藓、极光、梵高厚涂和极简线条，底与图案还会用不同材质搭配，几乎不会重样；材质有真实的光影，移动指针时反光会跟着流转。金色只留给极难达成的成就；旁边直接画出这次进步，不用再点开。新增六种提示，例如跨过上次忘记的坎、答得更快了、最远的一次回忆。",
+          en: "Growth notes during review are now medals: each one grows a stem from your actual review history, often opening into one of twenty-five flowers such as cherry blossom, lily, peony, tulip or iris, then generates its own picture in one of more than a hundred styles, from mirror chrome, jade, silk embroidery and clear glass to fossils, moss, aurora, Van Gogh impasto and minimal line art, sometimes inlaying one material in another, so repeats are rare. Materials are truly lit, and their reflections move with your pointer, with gold kept for the hardest achievements. A chart of the progress is shown right beside it. Six new kinds were added, such as getting past the gap where you last forgot, answering faster, and your longest recall yet."
+        }
+      },
+      {
+        kind: "new",
+        text: {
+          zh: "数据页的成长记录里新增勋章柜：已获得的可以逐枚翻看，未获得的写明条件。",
+          en: "The growth record on the Stats page now has a medal cabinet: browse the ones you've earned, and see what it takes to earn the rest."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "关闭动画后，复习中的成长提示不再一闪即逝。",
+          en: "With animations turned off, growth notes during review no longer vanish instantly."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "复习时把卡片移到别的知识点：没有同名知识点时可以直接新建并移过去，找不到也会说明，不再毫无反应。",
+          en: "When moving a card to another knowledge point during review, you can now create the point on the spot if it doesn't exist, and you're told when nothing matches."
+        }
+      },
+      {
+        kind: "fixed",
+        text: {
+          zh: "「在图谱中定位」现在总能显示并居中对应的知识点，包括还没点亮的。",
+          en: "“Locate in graph” now always shows and centers the knowledge point, even if it isn't lit yet."
+        }
+      },
+      {
+        kind: "improved",
+        text: {
+          zh: "复习页的知识点面板重新排版，按钮和搜索框更小、更清爽。",
+          en: "The knowledge point panel in review has a cleaner layout with smaller buttons and search box."
+        }
+      }
+    ]
+  },
+  {
     version: "0.0.29",
     date: "2026-12-31",
     items: [

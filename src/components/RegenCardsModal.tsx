@@ -15,7 +15,7 @@ import { useDialogA11y } from "../lib/dialogA11y";
 import { useOverlayBackdrop } from "../lib/overlayDismiss";
 import { useT } from "../lib/i18n";
 import DraftFace from "./genui/DraftFace";
-import { IconAlert } from "./icons";
+import { IconAlert, IconClose } from "./icons";
 
 const KNOWN_SCOPES: ReadonlySet<string> = new Set([
   "card-generation",
@@ -135,10 +135,7 @@ export default function RegenCardsModal({
         <div className="modal-header">
           <h2>{T("用当前提示词重新生成")}</h2>
           <button className="icon-btn modal-close" title={T("关闭")} onClick={onClose}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-              <path d="M18 6 6 18" />
-              <path d="m6 6 12 12" />
-            </svg>
+            <IconClose size={18} />
           </button>
         </div>
         <div className="modal-scroll">

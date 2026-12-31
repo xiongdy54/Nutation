@@ -1,4 +1,4 @@
-// v49.293 / D466：制卡浮窗的候选卡（纯函数）。遮挡卡的正反两面都是完整组件，只差 mask；
+// v49.293 / D466：制卡浮窗的候选卡（纯函数）。遮挡卡的题面是完整组件，背面只写所考文字（v49.306 / D479）；
 // 同一组件的卡共用同源键，错开日期复习。
 import type { CardDraft } from "../cards";
 import { t } from "../i18n";
@@ -6,6 +6,7 @@ import { DIAGRAMS } from "./diagram";
 import { diagramOf } from "./diagramFrom";
 import { getField, listFields, type FieldPath } from "./fields";
 import { hasPath, maskAnswers, maskable } from "./mask";
+import { answerOf, followAnswer } from "./maskFace";
 import { componentFence, parseUIBlock, type UIBlock } from "./spec";
 
 export interface DeckCard {
@@ -44,13 +45,14 @@ export const maskId = (paths: readonly FieldPath[]): string => `mask:${paths.map
 export function maskCard(block: UIBlock, paths: readonly FieldPath[], opts: { sourceTitle?: string | null; own?: boolean; ai?: boolean } = {}): DeckCard | null {
   const ok = paths.filter((p) => maskable(block, p));
   if (!ok.length) return null;
+  const front = componentFence({ ...bare(block), mask: { paths: ok } });
   return {
     id: maskId(ok),
     paths: ok,
     draft: {
       ...base(block, opts.sourceTitle),
-      front: componentFence({ ...bare(block), mask: { paths: ok } }),
-      back: componentFence({ ...bare(block), mask: { paths: ok, show: true } })
+      front,
+      back: answerOf(front) ?? ""
     },
     ...(opts.own ? { own: true } : {}),
     ...(opts.ai ? { ai: true } : {})
@@ -129,18 +131,9 @@ export function blockOf(markdown: string): UIBlock | null {
   return r?.ok ? r.block : null;
 }
 
-/** 编辑遮挡卡时，改动过的一面里的组件文字同步到另一面 */
+/** 编辑遮挡卡：题面里的答案改了，没动过的背面跟着改 */
 export function syncSides(old: Pick<CardDraft, "front" | "back">, next: Pick<CardDraft, "front" | "back">): Pick<CardDraft, "front" | "back"> {
-  const text = (md: string) => { const b = blockOf(md); return b ? JSON.stringify(bare(b)) : null; };
-  const put = (md: string, from: string) => {
-    const mask = blockOf(md)?.mask;
-    const b = blockOf(from);
-    return b && mask ? md.replace(FENCE, () => componentFence({ ...bare(b), mask })) : md;
-  };
-  if (!blockOf(next.front) || !blockOf(next.back)) return next;
-  if (text(next.front) !== text(old.front)) return { front: next.front, back: put(next.back, next.front) };
-  if (text(next.back) !== text(old.back)) return { front: put(next.front, next.back), back: next.back };
-  return next;
+  return next.back === old.back ? { front: next.front, back: followAnswer(old.front, next.front, next.back) } : next;
 }
 
 /** 固定卡型（正反两面各不相同）直接带草稿 */

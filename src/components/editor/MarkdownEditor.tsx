@@ -3,7 +3,7 @@
 // 源文 markdown 出」是它的原生路径；编辑中零写库，提交由宿主走各自既有落库链（零新写通道）。
 // 工具条（v49.289 / D462）：命令见 mdCommands.ts，外观与横向滚动见 EditorToolbar.tsx；显示方式随全局设置
 // （固定底部 / 固定顶部 / 按需出现 / 不显示），宿主传 toolbar={false} 整行关闭。
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Milkdown, MilkdownProvider, useEditor } from "@milkdown/react";
 import {
@@ -30,6 +30,8 @@ import { Fragment, Slice, type Node as ProseNode } from "@milkdown/kit/prose/mod
 import { decodeNuiHtml } from "../../lib/genui/copyLazy";
 import { audioBlockItems, blockToMarkdown, componentFence, parseUIBlock } from "../../lib/genui/spec";
 import { applyEdit, mountComponent } from "./componentView";
+import { useEditFrame } from "./editFrame";
+import { listEnterPlugin, richTabPlugin } from "./indent";
 import katex from "katex";
 import remarkMath from "remark-math";
 import type { PopoverRect } from "../../lib/popoverPlace";
@@ -612,6 +614,8 @@ export function createExtractEditor(
     }
   }));
   const slash = $prose(() => slashPlugin(opts?.slash ?? { enabled: false }));
+  const tab = $prose(() => richTabPlugin());
+  const listEnter = $prose(() => listEnterPlugin());
   const chipMenu = $prose(() =>
     audioChipMenuPlugin(
       (menu) => opts?.onAudioChipMenu?.(menu),
@@ -649,6 +653,8 @@ export function createExtractEditor(
     .use(mediaPaste)
     .use(chipMenu)
     .use(slash)
+    .use(tab)
+    .use(listEnter)
     .use(barProbe)
     .use(history)
     .use(listener);
@@ -914,26 +920,11 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
     getText: computeCommitText
   }));
 
-  /**
-   * D269（用户实测）：编辑态点正文下方空白必须落文末，而不是失焦退出编辑。
-   * 只接管「最后一块内容底缘以下、且落在编辑面（.milkdown）内」的按下：文本行内仍走 ProseMirror 原生落点。
-   * mousedown capture + preventDefault + stopPropagation：既不让默认聚焦把焦点挪出编辑器（blur→提交），
-   * 也不让 ProseMirror 再按点击 x 坐标把光标放到末行中间。工具条 / 页脚 / 表单控件不在此列。
-   */
-  const onWrapMouseDownCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
-    const target = e.target as HTMLElement | null;
-    if (!target) return;
-    if (target.closest(".extract-face-toolbar, .md-tb-menu, [data-noedit], button, a, input, textarea, select")) return;
-    const surface = target.closest(".milkdown");
-    const pm = surface?.querySelector<HTMLElement>(".ProseMirror");
-    if (!surface || !pm) return;
-    const last = pm.lastElementChild as HTMLElement | null;
-    const contentBottom = last ? last.getBoundingClientRect().bottom : pm.getBoundingClientRect().top;
-    if (e.clientY <= contentBottom + 2) return; // 末行行内：原生落点
-    e.preventDefault();
-    e.stopPropagation();
-    focusEnd();
-  };
+  // D269 / D478：边框内的空白（内距、标签、正文下方）按下不退出编辑
+  useEditFrame(wrapRef, () => {
+    const editor = editorInstanceRef.current;
+    return editor?.status === EditorStatus.Created ? editor.action((ctx) => ctx.get(editorViewCtx)) : null;
+  });
 
   // 失焦提交（§D.5 语义：点编辑区外 → blur → 提交；工具条 mousedown preventDefault 不会触发）。
   // 必须同步：blur 由点击宿主动作引起时，click 处理器在 blur 之后执行——若推迟到宏任务，
@@ -1077,7 +1068,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorApi, MarkdownEditorProps>(f
       aria-label={ariaLabel}
       onFocus={group.activate}
       onBlur={onRootBlur}
-      onMouseDownCapture={onWrapMouseDownCapture}
       onKeyDown={onRootKeyDown}
       style={minRows ? ({ ["--md-editor-min-rows" as string]: String(minRows) } as CSSProperties) : undefined}
     >

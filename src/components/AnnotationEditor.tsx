@@ -385,7 +385,7 @@ export default function AnnotationEditor({
           </span>
         )}
       </div>
-      <div className="annot-body">
+      <div className="annot-body" data-edit-frame>
         <div className="annot-ta" onBlur={handleBlur}>
           <MarkdownEditor
             ref={edRef}

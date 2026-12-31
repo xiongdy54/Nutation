@@ -46,8 +46,14 @@ const TYPE_ORDER = [
   "kp-functional",       // L0（GF-2）
   "structure-link",      // L1（GF-2）
   "domain-entry",        // L1（GF-1 简化版已产出；GF-2 升级为 Frontier 口径）
+  "total-gate",          // L2（D472，全库长期记忆总数关口）
+  "retention-up",        // L2（D472，近 30 天记住率明显高于前 30 天）
+  "farthest-recall",     // L2（D472，全库「隔最久仍记得」纪录）
   "material",            // L2（GF-1，累计巩固关口）
   "leech-recovery",      // L2（GF-1）
+  "lapse-surpass",       // L2（D472，跨过上次忘掉的间隔）
+  "turned-easy",         // L2（D472，难卡首次连续三次良好以上）
+  "recall-faster",       // L2（D472，答题用时明显缩短）
   "relearning-recovery", // L2（GF-1）
   "retention-180",       // L2（GF-1）
   "retention-60"         // L3（GF-1，仅汇总）
@@ -57,6 +63,8 @@ const TYPE_ORDER = [
 const TIER_BY_TYPE = {
   "transfer-first": 0, "application-first": 0, "kp-strong": 0, "kp-functional": 0,
   "structure-link": 1, "domain-entry": 1,
+  "total-gate": 2, "retention-up": 2, "farthest-recall": 2,
+  "lapse-surpass": 2, "turned-easy": 2, "recall-faster": 2,
   "material": 2, "leech-recovery": 2, "relearning-recovery": 2, "retention-180": 2,
   "retention-60": 3
 };
@@ -78,8 +86,26 @@ const THRESHOLDS = Object.freeze({
   materialHalfRatio: 0.5, // Territory 现状标记 crossedHalf（保留；现状口径，非事件口径）
   materialFullRatio: 1,   // Territory 现状标记 crossedFull（保留；现状口径，非事件口径）
   materialStep: 50,     // v49.23（D196）：材料累计巩固关口步长——每 50 一档、无上限
-  leechRecoveryStabilityDays: 21
+  leechRecoveryStabilityDays: 21,
+  // —— D472 新增六种 ——
+  surpassFailMinDays: 2,      // 上次忘掉时的间隔至少 2 天才算「坎」
+  surpassPassMinDays: 7,      // 这次的间隔至少 7 天
+  surpassRatio: 1.5,          // 且至少是上次的 1.5 倍
+  easyHardMin: 3,             // 历史上至少 3 次「忘记 / 困难」
+  easyStreak: 3,              // 随后首次连续 3 次「良好」以上（每次至少隔 1 天）
+  fasterRatio: 0.5,           // 用时中位数降到最初的一半以下
+  fasterMinDropMs: 3000,      // 且至少快 3 秒
+  fasterValidMs: [800, 60000], // 有效用时区间：排除误触与走神
+  farthestMinDays: 30,        // 纪录自 30 天起
+  farthestStep: 1.2,          // 每次须比上一枚勋章的纪录再远两成，避免逐天刷新
+  retentionMinReviews: 60,    // 两个 30 天窗口各自的最少复习次数
+  retentionMinGain: 0.04,     // 至少提高 4 个百分点
+  retentionZ: 1.645,          // 两比例检验单侧 95%：排除随机波动
+  retentionCooldownDays: 60,  // 两次之间窗口不重叠
+  totalGates: [100, 250, 500, 1000] // 其后每 1000 一档
 });
+
+const DAY_MS = 86400000;
 
 // ---------- 通用底座 ----------
 
@@ -274,11 +300,214 @@ function deriveCardEvents(card, logs, now) {
     }
   }
 
+  // —— D472：lapse-surpass / turned-easy / recall-faster（每卡至多一次，取首次成立）——
+  hits.push(...deriveCardProgress(card, all));
+
   // ===== 取消项（§6.6.1 序 13/14）——显式不产事件，禁加回（见文件头登记）=====
   // "learning-graduate"（before.state==="learning" && after.state==="review"）：学习步毕业，零信息量——不产事件。
   // "consolidate-21d"（stability 首过 21）：上面对 stability 的判定只挂 60/180 两档，21 天档不存在——不产事件。
 
   return hits.sort(compareHits);
+}
+
+// ---------- D472：单卡进步（逐次评分序列） ----------
+
+const ratingOf = (l) => String((l && l.rating) || "").toLowerCase();
+const median = (xs) => {
+  const a = [...xs].sort((x, y) => x - y);
+  const m = a.length >> 1;
+  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+};
+
+// 逐次评分序列：gap = 与上一次评分相隔的天数（首次为 null）；评分缺失的旧日志不参与。
+function reviewSteps(logs) {
+  const sorted = (logs || []).filter((l) => l && Number.isFinite(l.reviewSeq)).sort((a, b) => a.reviewSeq - b.reviewSeq);
+  return sorted.map((l, i) => ({
+    seq: l.reviewSeq,
+    at: Number(l.reviewedAt),
+    rating: ratingOf(l),
+    gap: i === 0 ? null : Math.max(0, (Number(l.reviewedAt) - Number(sorted[i - 1].reviewedAt)) / DAY_MS),
+    ms: Number(l.durationMs) || 0,
+    stability: l.after && Number.isFinite(Number(l.after.stability)) ? Number(l.after.stability) : null,
+    // 学习步内答错不算遗忘：只有隔了至少一天、或评分前已在长期复习状态才算
+    lapse: ratingOf(l) === "again" && ((l.before && l.before.state === "review") || (i > 0 && Number(l.reviewedAt) - Number(sorted[i - 1].reviewedAt) >= DAY_MS))
+  }));
+}
+
+function deriveCardProgress(card, logs) {
+  const T = THRESHOLDS;
+  const steps = reviewSteps(logs);
+  const hits = [];
+  const push = (type, dimension, s, evidence) => hits.push(makeHit({
+    type, entityId: card.id, entityLabel: frontSummary(card), dimension,
+    triggerSeq: s.seq, triggerAt: s.at, evidence: cardEvidence(card, evidence)
+  }));
+  const passed = (s) => s.rating !== "" && s.rating !== "again";
+
+  // 跨过上次的坎：最近一次遗忘的间隔 → 之后首次以 ≥1.5 倍的间隔答对
+  let failGap = null;
+  for (const s of steps) {
+    if (s.lapse) { failGap = s.gap; continue; }
+    if (failGap !== null && failGap >= T.surpassFailMinDays && passed(s) && s.gap !== null
+        && s.gap >= T.surpassPassMinDays && s.gap >= failGap * T.surpassRatio) {
+      push("lapse-surpass", "surpass", s, { failDays: failGap, passDays: s.gap });
+      break;
+    }
+  }
+
+  // 终于不难了
+  let hard = 0, run = 0;
+  for (const s of steps) {
+    if (s.rating === "again" || s.rating === "hard") { hard += 1; run = 0; continue; }
+    if (s.rating !== "good" && s.rating !== "easy") continue;
+    if (hard < T.easyHardMin) continue;
+    if (s.gap !== null && s.gap >= 1) run += 1;
+    if (run >= T.easyStreak) { push("turned-easy", "easy", s, { hardCount: hard }); break; }
+  }
+
+  // 答得更快了：最初三次与最近三次有效用时的中位数
+  const timed = steps.filter((s) => passed(s) && s.ms >= T.fasterValidMs[0] && s.ms <= T.fasterValidMs[1]);
+  if (timed.length >= 6) {
+    const from = median(timed.slice(0, 3).map((s) => s.ms));
+    for (let i = 5; i < timed.length; i++) {
+      const to = median(timed.slice(i - 2, i + 1).map((s) => s.ms));
+      if (to <= from * T.fasterRatio && from - to >= T.fasterMinDropMs) {
+        push("recall-faster", "faster", timed[i], { fromMs: from, toMs: to });
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
+// ---------- D472：全库事件 ----------
+// 输入均为主进程聚合出口给出的轻量行（不含快照 JSON），按 seq 升序：
+//   recalls = [{cardId, seq, at, rating, gap}]（gap = 与该卡上一次评分相隔的天数）
+//   anchors = [{cardId, seq, at, domain}]（每卡最早一次「进入长期记忆」）
+
+// 隔最久仍记得：首枚自 30 天起，此后每枚须再远两成；prevDays = 此前真实最远纪录
+function deriveFarthestEvents(recalls, cardOf) {
+  const T = THRESHOLDS;
+  const hits = [];
+  const records = [];
+  let medal = 0, best = 0;
+  for (const r of recalls || []) {
+    const rating = String(r.rating || "").toLowerCase();
+    if (!rating || rating === "again" || !(r.gap >= T.farthestMinDays)) continue;
+    if (medal === 0 || r.gap >= medal * T.farthestStep) {
+      const card = (cardOf && cardOf(r.cardId)) || { id: r.cardId };
+      hits.push(makeHit({
+        type: "farthest-recall", entityId: r.cardId, entityLabel: frontSummary(card), dimension: `days:${Math.round(r.gap)}`,
+        triggerSeq: r.seq, triggerAt: r.at,
+        evidence: cardEvidence(card, { days: r.gap, prevDays: best || undefined, records: records.slice(-4) })
+      }));
+      medal = r.gap;
+      records.push(r.gap);
+    }
+    best = Math.max(best, r.gap);
+  }
+  return hits;
+}
+
+// 记得更牢了：只数隔天以上的复习（当天重学不算回忆）；窗口 = 触发时刻往前 30 天 vs 再往前 30 天
+function deriveRetentionEvents(recalls) {
+  const T = THRESHOLDS;
+  const rows = (recalls || [])
+    .filter((r) => r.gap >= 0.8 && r.rating)
+    .map((r) => ({ seq: r.seq, at: r.at, ok: String(r.rating).toLowerCase() === "again" ? 0 : 1 }))
+    .sort((a, b) => a.at - b.at || a.seq - b.seq);
+  const sum = [0];
+  for (const r of rows) sum.push(sum[sum.length - 1] + r.ok);
+  const hits = [];
+  const W = 30 * DAY_MS;
+  let a = 0, b = 0, last = -Infinity;
+  for (let i = 0; i < rows.length; i++) {
+    const t = rows[i].at;
+    while (rows[b].at <= t - W) b++;
+    while (rows[a].at <= t - 2 * W) a++;
+    const n1 = b - a, n2 = i + 1 - b;
+    if (n1 < T.retentionMinReviews || n2 < T.retentionMinReviews) continue;
+    if (t - last < T.retentionCooldownDays * DAY_MS) continue;
+    const p1 = (sum[b] - sum[a]) / n1, p2 = (sum[i + 1] - sum[b]) / n2;
+    if (p2 - p1 < T.retentionMinGain) continue;
+    const p = (sum[i + 1] - sum[a]) / (n1 + n2);
+    const se = Math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2));
+    if (!(se > 0) || (p2 - p1) / se < T.retentionZ) continue;
+    last = t;
+    // 曲线：每 3 天一点，取该点往前 10 天的记住率（无复习则沿用上一点）
+    const curve = (start) => {
+      const out = [];
+      let prev = null;
+      for (let k = 1; k <= 10; k++) {
+        const end = start + k * 3 * DAY_MS;
+        const w = rows.filter((r) => r.at > Math.max(start, end - 10 * DAY_MS) && r.at <= end);
+        if (w.length) prev = w.reduce((s, r) => s + r.ok, 0) / w.length;
+        out.push(prev);
+      }
+      const first = out.find((v) => v !== null);
+      return out.map((v) => (v === null ? first : v));
+    };
+    hits.push(makeHit({
+      type: "retention-up", entityId: "library", entityLabel: "", dimension: `at:${rows[i].seq}`,
+      triggerSeq: rows[i].seq, triggerAt: t,
+      evidence: { before: p1, after: p2, beforeCount: n1, afterCount: n2, beforeCurve: curve(t - 2 * W), afterCurve: curve(t - W) }
+    }));
+  }
+  return hits;
+}
+
+// 累计曲线抽样：最多 40 点，首末必含
+function sampleSeries(anchors, n) {
+  const k = Math.min(40, n);
+  const out = [];
+  for (let i = 0; i < k; i++) {
+    const idx = k === 1 ? 0 : Math.round((i * (n - 1)) / (k - 1));
+    out.push({ at: anchors[idx].at, n: idx + 1 });
+  }
+  return out;
+}
+
+function deriveTotalEvents(anchors) {
+  const rows = [...(anchors || [])].sort((x, y) => x.seq - y.seq);
+  const gates = THRESHOLDS.totalGates.filter((g) => g <= rows.length);
+  for (let g = 2000; g <= rows.length; g += 1000) gates.push(g);
+  return gates.map((g) => makeHit({
+    type: "total-gate", entityId: "library", entityLabel: "", dimension: `total:${g}`,
+    triggerSeq: rows[g - 1].seq, triggerAt: rows[g - 1].at,
+    evidence: { count: g, series: sampleSeries(rows, g) }
+  }));
+}
+
+// ---------- D472：勋章与小图的数据（只整理既有日志，不做判定） ----------
+
+const STEP_CAP = 36; // 图上最多画最近 36 次复习
+
+// 给命中补 viz：截至触发那一刻的逐次复习（勋章里茎的形状）与该事件自己的几个数
+function attachScene(hit, card, extra) {
+  const viz = { steps: [], total: 0 };
+  if (card) {
+    const steps = reviewSteps(card.logs).filter((s) => s.seq <= hit.triggerSeq);
+    viz.total = steps.length;
+    viz.steps = steps.slice(-STEP_CAP).map((s) => ({
+      gap: s.gap === null ? null : Math.round(s.gap * 100) / 100,
+      r: s.rating, lapse: s.lapse, s: s.stability === null ? null : Math.round(s.stability * 10) / 10
+    }));
+    const trigger = (card.logs || []).find((l) => l.reviewSeq === hit.triggerSeq);
+    const due = trigger && trigger.after ? new Date(trigger.after.due).getTime() : NaN;
+    if (Number.isFinite(due) && due > hit.triggerAt) viz.nextDays = (due - hit.triggerAt) / DAY_MS;
+    let li = -1;
+    steps.forEach((s, i) => { if (s.lapse) li = i; });
+    if (li >= 0) {
+      viz.lapse = {
+        ordinal: li + 1,
+        gap: steps[li].gap,
+        stability: li > 0 ? steps[li - 1].stability : null,
+        recoverMs: Math.max(0, hit.triggerAt - steps[li].at)
+      };
+    }
+  }
+  if (extra && hit.type === "domain-entry") viz.domains = extra.domains || [];
+  return { ...hit, viz };
 }
 
 // ---------- 领域进入（GF-1 简化版，§3.2 deriveDomainEvents） ----------
@@ -379,7 +608,7 @@ function materialCrossings(entityId, members, kind) {
       dimension: `${kind}:${n}`,
       triggerSeq: a.seq,
       triggerAt: a.at,
-      evidence
+      evidence: { ...evidence, count: n, series: sampleSeries(anchors, n) }
     }));
   }
   return hits;
@@ -506,6 +735,12 @@ module.exports = {
   deriveDomainEvents,
   deriveMaterialEvents,
   buildTerritory,
+  // 逐卡新增三种、全库事件与图数据（D472）
+  deriveCardProgress,
+  deriveFarthestEvents,
+  deriveRetentionEvents,
+  deriveTotalEvents,
+  attachScene,
   // 选级 / 折叠
   pickTopEvent,
   foldSameDay,

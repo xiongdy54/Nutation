@@ -1,6 +1,6 @@
 // v49.266 / D439：需要 AI 的预制卡（近义辨析 / 常用搭配 / 情景造句）——组请求与解析返回（纯函数）+ 小型执行器。
 // AI 只提供素材，卡面由本地模板拼出；返回不合格（没挖到词、没有实际差别）就不出卡。
-import { cueLang, type DictionaryEntry, type PresetKind, type ReadingContext, type VocabDraft } from "./dict";
+import { cueLang, surfaceFirst, type DictionaryEntry, type PresetKind, type ReadingContext, type VocabDraft } from "./dict";
 import { isKana, toHiragana } from "./jaInflect";
 import { cueOf } from "./vocabFace";
 import { clozeDraft, headAndGloss, locateHeadword, splitWords } from "./vocabPresets";
@@ -139,7 +139,7 @@ export function aiCardJobs(entry: DictionaryEntry, ctx: ReadingContext, kinds: P
         const sentence = str(o?.sentence, 240);
         const h = locateHeadword(sentence, word, entry.language);
         if (!h || !/\p{L}/u.test(h.before + h.after)) return [];
-        return [clozeDraft("aiScene", cueOf(lang, "scene"), h, gloss, [head, str(o?.translation, 240)].filter(Boolean).join("\n\n"), sentence)];
+        return [clozeDraft("aiScene", cueOf(lang, "scene"), h, gloss, surfaceFirst({ surface: h.word, word: entry.word, lang: entry.language, cloze: `${h.before}{{c1::${h.word}}}${h.after}` }, [head, str(o?.translation, 240)].filter(Boolean).join("\n\n")), sentence)];
       },
     });
   }
